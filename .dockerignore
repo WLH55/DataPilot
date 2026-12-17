@@ -1,0 +1,34 @@
+# Version control & local tooling
+.git/
+.github/
+.agents/
+openspec/
+
+# Virtual environments
+.venv/
+venv/
+
+# Python & tool caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Secrets & local IDE artifacts
+.env
+.env.*
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Docs & exploratory scripts not needed in runtime container
+ARCHITECTURE.md
+README.md
+handwrite_agent.py
+tests/
