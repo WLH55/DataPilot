@@ -1,0 +1,47 @@
+# Spec Delta
+
+## Purpose
+
+Defines the continuous integration pipeline that enforces code style, formatting, static type safety, offline test execution, secret scanning, workflow validation, and non-pushing container build checks on pull requests and `master`.
+
+## ADDED Requirements
+
+### Requirement: Trunk-based CI triggers and concurrency control
+The CI workflow SHALL trigger on pull requests targeting `master`, pushes to `master`, and manual dispatch, and SHALL cancel superseded in-progress runs for the same pull request while preserving `master` branch runs.
+
+#### Scenario: New pull request commit cancels stale CI run
+- **WHEN** a new commit is pushed to an open pull request targeting `master` while an earlier CI run for that pull request is still executing
+- **THEN** the superseded pull request CI run is canceled and the latest commit's CI run executes
+
+#### Scenario: Concurrent pushes to master are not canceled
+- **WHEN** two commits are pushed to `master` in quick succession
+- **THEN** the `master` CI runs are preserved rather than canceled mid-flight
+
+### Requirement: Python 3.12 static quality and offline test gates
+The CI workflow SHALL execute on Python 3.12 using locked dependencies and SHALL enforce linting, formatting verification, static type checking, and offline test execution (excluding `eval` and `integration` tests) with a test coverage summary.
+
+#### Scenario: Lint, format, or type violation fails CI
+- **WHEN** a pull request introduces an unformatted file, lint violation, or static type error inside checked paths
+- **THEN** the CI job exits non-zero and reports the failing check before merge
+
+#### Scenario: Baseline offline CI run succeeds and outputs coverage summary
+- **WHEN** a commit with valid formatting, types, and smoke tests runs CI
+- **THEN** the workflow completes with zero errors and emits a coverage summary for the executed tests
+
+### Requirement: Secret leak scanning and workflow static validation
+The CI workflow SHALL scan repository changes for exposed credentials or API keys and SHALL statically validate GitHub Actions workflow files for syntax, expression, and runner errors.
+
+#### Scenario: Hardcoded secret triggers CI failure
+- **WHEN** a commit introduces a recognized API key or credential secret pattern
+- **THEN** the secret scanning job fails and blocks the CI check
+
+#### Scenario: Malformed workflow YAML fails validation
+- **WHEN** a pull request introduces invalid GitHub Actions syntax or an invalid context expression in `.github/workflows/`
+- **THEN** workflow linting fails and surfaces the diagnostic error
+
+### Requirement: Non-pushing container build verification
+The CI workflow SHALL build the `linux/amd64` container image on CI runs to verify buildability without authenticating to or pushing images to any remote registry.
+
+#### Scenario: Broken Dockerfile blocks CI without registry side effects
+- **WHEN** a pull request breaks the container build instructions
+- **THEN** the container build verification job fails on CI and performs no image push to GHCR
