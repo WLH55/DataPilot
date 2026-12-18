@@ -40,6 +40,7 @@ DataPilot 是面向企业级只读数仓（**Apache Doris + MySQL**）的智能�
 - 整体七层架构：[docs/06-datapilot-architecture-design.md](docs/06-datapilot-architecture-design.md)
 - 核心架构决策（ADR-01 ~ ADR-10）：[docs/07-datapilot-architecture-decisions.md](docs/07-datapilot-architecture-decisions.md)
 - 项目结构框架与技术选型：[docs/08-datapilot-project-structure-and-tech-stack.md](docs/08-datapilot-project-structure-and-tech-stack.md)
+- 自动化测试与分级审查体系：[docs/09-datapilot-testing-and-review-strategy.md](docs/09-datapilot-testing-and-review-strategy.md)
 
 ---
 
@@ -100,7 +101,30 @@ DataPilot/
 
 ---
 
-## 6. 验证与提交门禁
+## 6. 测试规范、分级审查与提交门禁
+
+### 6.1 测试分层与测试方法
+
+所有代码改动必须按模块性质补齐对应层级的自动化测试（完整体系见 `docs/09-datapilot-testing-and-review-strategy.md`）：
+
+1. **L1 离线单元测试（`tests/unit/`，CI 必跑，零网络/秒级完成）**：
+   - **架构红线测试**：通过 `tests/unit/test_architecture_boundaries.py` 自动检查模块 `import` 边界与禁用技术栈。
+   - **护栏安全红队测试**（修改 `data/guardrails/` 必写）：直接运行真实 `sqlglot` 解析，覆盖写操作拦截、带 `OR`/`CTE`/`UNION ALL`/`LEFT JOIN` 的 RLS 穿透反例、禁查列侧信道、函数/OR 绕过分区裁剪、三态可加性与双事实表扇出。
+   - **本地引擎实跑测试**（修改 Parquet/DuckDB/血缘必写）：使用 `pytest` `tmp_path` 真跑 Parquet 读写与瞬时 `:memory:` DuckDB 二次 Join 及血缘失效重算，不做虚假 Mock。
+   - **契约与安全校验测试**：验证 Pydantic 拦截含 JS 函数的 `ChartSpec` / Skill 非法脚本，以及图表资格矩阵。
+   - **Agent 内核测试（边界 Mock LLM）**：仅在 LLM/数仓外部边界注入轻量假对象（Fake/Stub），实测 5 类硬刹车、悬挂 `tool_calls` 终态归一、上下文预算与 `Fail-Closed` 拒答。
+2. **L2 实库集成测试（`tests/integration/`，标记 `@pytest.mark.integration`）**：
+   - 修改 `db/`、`semantic/`、`data/adapters/` 时运行，对接真实 PostgreSQL 17（`pgvector`）或 MySQL 验证迁移、连接池、断点续传、混合检索与只读超时。
+3. **L3 黄金评测回归（`evals/`，标记 `@pytest.mark.eval`）**：
+   - 调整语义层、提示词、护栏策略或核心 Skill 时运行，严格隔离 `dev_tuning` 与 `heldout_golden`，产出逐题 `fixed / broke` 翻转账本。
+
+### 6.2 测试编写纪律
+
+- **同步交付**：新增核心逻辑或修复 Bug 时，必须同步补充对应的测试（优先覆盖关键不变量、边界输入与安全失败路径）。
+- **拒绝凑数与假测**：不为凑覆盖率写无意义的 getter/setter 废测试，也不要过度 Mock 导致测试脱离真实逻辑。
+- **离线隔离**：未打 `integration` / `eval` 标记的测试严禁依赖公网、真实模型 API 或外部运行中的数据库实例。
+
+### 6.3 提交前门禁与分级代码审查
 
 每次提交代码改动前，必须按顺序通过以下全部离线检查（与 `.github/workflows/ci.yml` 保持一致）：
 
@@ -119,5 +143,7 @@ uv run mypy
 uv run pytest -m "not eval and not integration" --cov --cov-report=term-missing
 ```
 
+- **本地 AI 委托初审**：提 PR 前优先使用本地 OpenCodeReview 委托模式（`ocr delegate preview` + `ocr delegate rule`，自动读取 `.opencodereview/rule.json`）先修完所有 High/Critical 告警再交人审。
+- **红区重点标注**：PR 改动尽量控制在 400 行以内；触及红区（`data/guardrails/`、`data/adapters/`、沙箱、`core/security`、`agent/`、`db/`、CI/Dockerfile）时，必须在 PR 说明中交代改动点与对应测试验证证据。
 - 禁止在代码、日志、测试样例或配置文件中硬编码任何真实密钥、Token 或数据库密码（CI 已启用 `gitleaks` 扫描）。
 - 涉及架构、模块边界或核心技术选型调整时，同步更新 `docs/07-datapilot-architecture-decisions.md`（ADR）。

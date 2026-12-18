@@ -1,0 +1,44 @@
+{
+  "rules": [
+    {
+      "path": "src/datapilot/data/guardrails/**/*.py",
+      "rule": "【红区高危：SQL 确定性护栏】审查时必须严格检查以下全部红线：\n1. 只读防线：必须基于 sqlglot AST 拦截一切非 SELECT/WITH 语句、多语句与危险系统函数，严禁仅靠正则判断。\n2. RLS 防穿透：行级权限改写必须采用物理表节点的子查询包裹替换（Subquery Wrapping），严禁直接向 WHERE 追加 AND（会导致 OR/CTE/UNION/LEFT JOIN 权限穿透）。\n3. 列级封锁：禁止列与 is_pii 列必须在执行前拦截其出现在 SELECT/WHERE/GROUP BY/ORDER BY/HAVING 任意位置。\n4. 分区裁剪：分区列必须在 WHERE 顶层 AND 合取链中做裸列比较，严禁放行套函数（如 DATE_FORMAT(dt)）或混入 OR 分支。\n5. 三态可加性与扇出：校验 non_additive 禁 AVG、semi_additive 禁沿时间列 SUM、双事实表未预聚合禁直连。\n6. 引擎解耦：严禁在本目录出现 `if engine == 'doris'` 等引擎特判，引擎差异必须下沉到 data/adapters/。\n7. 缓存安全：SQL 缓存 Key 必须绑定权限策略哈希与语义版本，且缓存命中必须重过最新护栏。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src/datapilot/data/adapters/**/*.py",
+      "rule": "【红区高危：数仓只读适配器】审查时必须严格检查：\n1. 所有数仓连接必须强制只读会话、明确查询超时与内存上限，严禁允许写操作。\n2. Doris 适配器必须拦截外部 mysql_catalog.* 联邦查询以防穿透拖垮在线 MySQL。\n3. 数据源账号密码严禁明文打进日志、异常堆栈或硬编码。\n4. 连接池、游标与临时资源必须在异常路径可靠释放，避免连接泄漏。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src/datapilot/core/**/*.py",
+      "rule": "【红区高危：全局内核与安全模型】审查时必须严格检查：\n1. core/ 必须保持零外部框架与业务模块依赖（禁引 FastAPI、SQLAlchemy、数仓驱动、LangGraph）。\n2. 鉴权、RBAC 判定与凭据加解密必须 Fail-Closed（异常或缺失默认拒绝，严禁静默降级放行）。\n3. ChartSpec 模型必须为纯数据声明式字段，严禁接收或透传含 JS 函数字符串的配置以防 XSS。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src/datapilot/agent/**/*.py",
+      "rule": "【红区高危：Agent 核心循环与策略】审查时必须严格检查：\n1. 业务无关铁律：严禁在内核代码里硬编码具体业务规则（如归因天数、特定时区、币种禁忌、具体物理表名），业务细节必须由语义层配置供给。\n2. 防失控与断点安全：必须受外置硬刹车（步数/连错/复读上限）约束，Checkpoint 恢复必须处理悬挂 tool_calls 终态归一。\n3. 依赖红线：仅使用 langgraph 编排，严禁引入重型 langchain 封装，严禁直接 import 数仓驱动或 FastAPI 对象。\n4. 并行子体必须隔离对象命名空间并受全局预算与并发信号量限制。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src/datapilot/db/**/*.py",
+      "rule": "【红区高危：PostgreSQL 持久化底层】审查时必须严格检查：\n1. 必须统一使用 SQLAlchemy 2.0 Core + psycopg3，严禁引入 ORM 模型（sqlalchemy.orm）或混用 asyncpg。\n2. 检查事务边界、连接池归还与锁竞争风险，避免长事务或死锁。\n3. 数据库迁移脚本必须检查对已有数据的破坏性变更风险与索引锁表影响。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "skills/**/*",
+      "rule": "【安全红线：技能与图表模板】审查时必须确认：\n1. 严禁包含任何可执行 Python 脚本、Shell 命令或 ECharts JavaScript 函数（如 formatter: function）。\n2. 仅允许纯文本 Markdown 指南与经 Schema 校验的纯数据 JSON 映射，且分析 SOP 不得硬编码具体物理表名。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "web/**/*.{ts,tsx}",
+      "rule": "【前端可视化安全审查】重点检查：\n1. 严禁使用 eval、new Function 或未净化的 dangerouslySetInnerHTML 渲染 AI 返回的图表或报告文本。\n2. ECharts 渲染必须由纯数据 ChartSpec 映射生成，并遵守图表资格矩阵（禁止将不可加比率列切换为饼图或堆叠图）。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src/datapilot/**/*.py",
+      "rule": "【DataPilot Python 通用工程规范】对照 AGENTS.md 重点审查真实缺陷而非风格琐事：\n1. 反防御性编程：严禁在强类型内部链路里堆砌无意义空值兜底或宽泛 `except Exception` 静默吞异常；外部边界（用户输入、LLM、数仓/HTTP）必须显式校验报错。\n2. 反过度工程与代码密度：拦截为假设的未来需求预留空壳开关，以及只用一次却无端拆碎的冗余封装。\n3. 状态纪律：中间大查询结果必须外置不可变 Parquet，DuckDB 现拉现毁严禁常驻进程内存。\n4. 静态规范：所有函数与方法须具备完整 Python 3.12 类型注解，命名符合 snake_case / PascalCase。",
+      "merge_system_rule": true
+    }
+  ]
+}

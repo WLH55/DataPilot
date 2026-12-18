@@ -2,6 +2,7 @@
 .git/
 .github/
 .agents/
+.opencodereview/
 openspec/
 
 # Virtual environments
