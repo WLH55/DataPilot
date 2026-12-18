@@ -27,8 +27,13 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-# Docs & exploratory scripts not needed in runtime container
+# Docs, frontend, evals, sandbox & exploratory scripts not needed in backend container
 ARCHITECTURE.md
-README.md
+AGENTS.md
+deploy/
+docs/
+evals/
 handwrite_agent.py
+sandbox/
 tests/
+web/
