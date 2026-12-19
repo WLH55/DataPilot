@@ -1,6 +1,6 @@
 # DataPilot MVP 架构设计与开发问答手册（Q&A）
 
-> **文档定位**：本文完整沉淀 DataPilot 在 Step 1（数据执行与护栏）与 Step 2（PG 17 底座、语义层、大模型网关、血缘与偏好记忆）设计、评审与落地过程中产生的所有核心技术问答与大白话案例，便于后续回顾架构权衡及推进 Step 3（Agent 内核）与 Step 4（API 与 Web 工作台）。  
+> **文档定位**：本文完整沉淀 DataPilot 在 Step 1（数据执行与护栏）、Step 2（PG 17 底座、语义层、大模型网关、血缘与偏好记忆）、Step 3（Agent 编排内核）与 Step 4（认证权限、FastAPI 接入与 Web 工作台）设计、评审与落地过程中产生的所有核心技术问答与大白话案例，便于后续回顾架构权衡与工程细节。  
 > **关联权威文档**：[整体七层架构](./06-datapilot-architecture-design.md) ｜ [架构决策 ADR](./07-datapilot-architecture-decisions.md) ｜ [项目结构与选型](./08-datapilot-project-structure-and-tech-stack.md) ｜ [Cappy 调研](./01-cappy-deep-research.md) ｜ [NVIDIA Auto-Ontology 调研](./04-nvidia-auto-ontology-deep-research.md)
 
 ---
@@ -32,7 +32,13 @@
 - **六、血缘记忆与显式偏好防篡改红线（Step 2：`memory/`）**
   - [Q18：局部 DAG 复用/失效规划怎么工作？为什么既要「24h TTL」又要「跨天标脏」？](#q18局部-dag-复用失效规划怎么工作为什么既要24h-ttl又要跨天标脏)
   - [Q19：显式偏好是全量召回吗？生命周期、优先级金字塔以及「硬拦截企图覆盖企业指标或 RLS」到底在什么场景触发？](#q19显式偏好是全量召回吗生命周期优先级金字塔以及硬拦截企图覆盖企业指标或-rls到底在什么场景触发)
-  - [Q20：偏好表与语义表分开存储，门禁在代码里怎么发现越界？换无害 Key 或差一个字母怎么办？（含待决策项）](#q20偏好表与语义表分开存储门禁在代码里怎么发现越界换无害-key-或差一个字母怎么办含待决策项)
+  - [Q20：偏好表与语义表分开存储，门禁在代码里怎么发现越界？换无害 Key 或差一个字母怎么办？（已定案）](#q20偏好表与语义表分开存储门禁在代码里怎么发现越界换无害-key-或差一个字母怎么办已定案)
+- **七、认证权限、历史报告快照、Web 工作台与网络安全（Step 4：`api/` + `web/`）**
+  - [Q21：Step 4 的登录注册、权限体系（RBAC + 行级 RLS）和 Web 工作台交互是怎么定稿的？](#q21step-4-的登录注册权限体系rbac--行级-rls和-web-工作台交互是怎么定稿的)
+  - [Q22：点历史报告时「原始 Parquet 过了 24 小时，自动无缝切到保存的快照并显示温和提示」是什么意思？](#q22点历史报告时原始-parquet-过了-24-小时自动无缝切到保存的快照并显示温和提示是什么意思)
+  - [Q23：接口请求时怎么携带鉴权？是 Token 还是 Cookie Session？为什么最终不留 `Authorization: Bearer`？](#q23接口请求时怎么携带鉴权是-token-还是-cookie-session为什么最终不留-authorization-bearer)
+  - [Q24：什么是「Next.js 同源转发」？配了 Nginx 后还需要 Next.js 转发吗？](#q24什么是nextjs-同源转发配了-nginx-后还需要-nextjs-转发吗)
+  - [Q25：什么是「防 CSRF 配套」？为什么说 `Bearer` 不会中 CSRF，钓鱼网站不能先偷 Token 再调接口吗？](#q25什么是防-csrf-配套为什么说-bearer-不会中-csrf钓鱼网站不能先偷-token-再调接口吗)
 
 ---
 
@@ -58,8 +64,8 @@
 | :--- | :--- | :--- | :--- |
 | **Step 1** | `data-execution-and-guardrails` | `src/datapilot/data/`：5 层 SQL AST 护栏 + Doris/MySQL 只读适配器 + Zstd Parquet + 瞬时 `:memory:` DuckDB + 0-Token 数字溯源 | 已完成并提交 |
 | **Step 2** | `db-semantic-and-llm-foundation` | `deploy/` PG 17 + `db/` + `observability/` + `llm/` + `semantic/` + `skills/` + `memory/` | 已完成并提交 |
-| **Step 3** | `agent-core-orchestrator` | `src/datapilot/agent/`：LangGraph 内核 + PG 断点续传 + 60% 三级上下文减负 + 5 类硬刹车 + 7 个原子工具 + Fast/Deep 策略 + HITL 大纲确认 + 独立 `Self-Judge` | 待推进 |
-| **Step 4** | `api-and-web-workbench` | `src/datapilot/api/`（FastAPI REST/SSE）+ `web/`（Next.js + ECharts 双栏工作台 + 0ms 合法切图 + Deep 大纲确认） | 待推进 |
+| **Step 3** | `agent-core-orchestrator` | `src/datapilot/agent/`：LangGraph 内核 + PG 断点续传 + 60% 三级上下文减负 + 5 类硬刹车 + 7 个原子工具 + Fast/Deep 策略 + HITL 大纲确认 + 独立 `Self-Judge` | 已完成并提交 |
+| **Step 4** | `api-and-web-workbench` | `src/datapilot/api/`（FastAPI REST/SSE + 认证审批 + RBAC/RLS）+ `web/`（Next.js + ECharts 自适应分屏报告工作台 + 0ms 切图 + 历史报告快照 + 管理员页） | 设计定稿，待提议开发 |
 
 ---
 
@@ -522,7 +528,7 @@ obj_2 (MySQL 订阅收入表)  ──┘
 
 ---
 
-### Q20：偏好表与语义表分开存储，门禁在代码里怎么发现越界？换无害 Key 或差一个字母怎么办？（含待决策项）
+### Q20：偏好表与语义表分开存储，门禁在代码里怎么发现越界？换无害 Key 或差一个字母怎么办？（已定案）
 
 #### 1. 当前代码的真实边界（坦白说清，不夸大）
 
@@ -553,4 +559,104 @@ obj_2 (MySQL 订阅收入表)  ──┘
 > **待拍板的设计落点（两种方案权衡）**：
 > - **方案 A（底层收紧）**：直接把 4 类安全前缀白名单和短值校验补进 [`src/datapilot/memory/preferences.py`](../src/datapilot/memory/preferences.py)，连同单测一起收口，从存储层彻底杜绝非白名单键写入；
 > - **方案 B（分层解耦，Step 3 落地）**：保持 `memory/` 作为通用偏好存储组件（保留当前敏感命名空间黑名单兜底），把 **4 类业务白名单 Schema + `semantic_metrics` 跨表核对 + Prompt 隔离**统一放在 Step 3 的 `agent/` `propose_memory` 工具层实现。
-> *(在推进 Step 3 提案时确认采用方案 A 还是方案 B。)*
+> **最终落地定案（Step 3 已完成）**：采用 **方案 B**——保持 `memory/preferences.py` 通用底层解耦，在 Step 3 [`src/datapilot/agent/tools.py`](../src/datapilot/agent/tools.py) 的 `propose_memory` 工具中完整落了 4 类安全前缀白名单、短值/禁多句 prose 校验、NFKC + 零宽字符清理后的已认证 `semantic_metrics` 跨表撞库核对，以及 `PromptComposer` 作用域隔离。
+
+---
+
+## 七、认证权限、历史报告快照、Web 工作台与网络安全（Step 4：`api/` + `web/`）
+
+### Q21：Step 4 的登录注册、权限体系（RBAC + 行级 RLS）和 Web 工作台交互是怎么定稿的？
+
+通过 7 轮 `/grill-me` 逐项决策，Step 4（`api-and-web-workbench`）锁定以下核心设计：
+
+| 决策项 | 最终定稿方案 | 核心理由与红线 |
+| :--- | :--- | :--- |
+| **1. 登录与注册** | 开放账号密码自助注册，新账号默认 `pending_approval`（待审批、零表权限）；`dev`/`test` 环境可初始化演示账号，生产环境关闭 | 兼顾自助申请便利与数仓核心数据安全；密码用 Python 原生 `hashlib.scrypt` + 随机盐存储；未审批账号访问查数接口一律 `Fail-Closed` 拦截；底层预留 `AuthProvider` 接口便于后续零改造接入飞书/钉钉/OIDC SSO |
+| **2. 权限模型（RBAC + RLS）** | **角色管表/列/PII/功能权限 + 用户级数据范围管行级 RLS**，并配极简 Web 审批与权限页 | 避免按国家/业务线裂出几十个细碎角色（如统一用 `投放运营` 角色，审批小李时只需配 `country = US`）；若表要求行级过滤而用户既无「全区」又无范围值，**直接从 `UserContext` 剔除该表（Fail-Closed）**；依赖 PG 不透明 Session 每次请求实时查库，改权或禁用秒级生效 |
+| **3. 视觉风格** | **极简专业浅色数据工作台**（参考 Linear / Stripe / Hex：冷白 `#F8FAFC` + 卡片白 `#FFFFFF` + 极细边框 + 克制深青蓝主色 `#0F766E` + 等宽数字 `tabular-nums` + 出版级低饱和图表色板） | 彻底告别“黑底霓虹 AI 玩具感”，第一眼建立严谨可信的分析工具心智，截图可直接贴进周报 PPT；底层全量 CSS Token 化为日后暗色模式留口 |
+| **4. 工作台布局** | **自适应分屏工作台**：可折叠左侧栏（历史对话 / 我的报告）+ 对话区（空态居中优雅开场）+ 出图/报告时丝滑展开的右侧可拖拽交互画布（支持一键全屏） | 既不让空态右侧大块留白，又不把宽图表和 10+ 列数据表挤死在窄聊天气泡里 |
+| **5. 左右分工、溯源与导出** | **右侧做「完整交互报告画布」**（含琥珀色 `Self-Judge` 风险横幅 + 可点击数字溯源高亮正文 + 12 类纯数据防 XSS ECharts + 0ms 合法切图条 + 禁用图原因悬浮提示 + 可排序搜索明细表 + 一键导出 PNG/CSV/Markdown），左侧保持利落（精简问答 + 折叠式 SQL 透明胶囊 + Deep 大纲/追问/偏好审批卡） | 不在左右重复贴两遍长文；业务同学看清爽结论、点数字溯源即可验真，分析师点开 SQL 胶囊即可核对原始 SQL vs RLS 改写后 SQL；且每轮报告自动落库 PG 永久回看 |
+| **6. 管理员后台范围** | 仅 `admin` 可见，包含「待审批与用户权限/RLS 调整 + 角色表列策略查看」+「只读审计与资产状态页签（SQL 审计日志、Token 统计、数据源与语义表清单）」 | 满足审批闭环与上线排错验真，同时把复杂的语义在线编辑、Skill 上传与 Evolution 留到 MVP 之后，控制变更体积 |
+| **7. 前端技术栈** | **`Next.js` (App Router) + `React` + `TypeScript` + `Tailwind CSS` + `Apache ECharts` + `pnpm`** | 与 [08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md) 完全一致，支持同源流式转发与完整类型安全 |
+
+---
+
+### Q22：点历史报告时「原始 Parquet 过了 24 小时，自动无缝切到保存的快照并显示温和提示」是什么意思？
+
+**大白话结论**：你周一让 AI 做出来的图文分析报告，哪怕放到周五再点开给老板看，**图表照样完好无损、照样能 0ms 把折线图切柱状图、照样能看明细和导出，绝不会变成一片空白或报错“文件已过期”**。
+
+#### 用一个具体时间线讲透
+
+1. **周一上午 10:00（生成报告）**：
+   - 你问“上周美区 Google 投放 ROAS 为什么跌了？出份分析报告”。
+   - AI 查出的全量结果落成服务器硬盘上的临时数据文件 `obj_1.parquet`（相当于**“服务器临时草稿箱里的超大原始 Excel”**）。为了不撑爆硬盘、也防止拿旧草稿误当最新数继续二次计算，这套临时文件定有 **24 小时自动过期清理（24h TTL）** 的规矩。
+2. **如果没有「历史快照」会怎样？**
+   - 周五下午开周会时，你从左侧「我的报告」点开周一那份报告——网页去硬盘找周一的 `obj_1.parquet`，发现过了 24 小时已经被清掉了，整份报告里的图表全部报错碎掉。
+3. **有了「历史快照」以后怎么运作？**
+   - 周一生成报告的那一刻，后端除了把报告文字、SQL 证据链、图表配置存入 PG `chat_turns`，还会顺手把**画这些图真正用到的数据行**（例如按天/按渠道汇总出的几十行，上限保护 2,000 行，体积很小）作为**轻量保鲜快照**一并存进 PG。
+   - **24 小时内（比如周一下午）打开**：硬盘原 Parquet 还在，直接读原文件（哪怕 10,000 行全明细都能翻，也能继续追问让 DuckDB 复用算）。
+   - **超过 24 小时（比如周五）打开**：后端发现硬盘原文件已过期，**自动悄悄改读 PG 里随报告存的快照数据**来渲染画布——你看到的图完全正常，鼠标悬停、0ms 切图、看明细、查 SQL、导 PNG/CSV/Markdown 全都照常工作；只是画布右上角多一行温和提示 **`历史快照 · 生成于 12-15`**，提醒大家这是当时拍下的定格数据，而非刚刚重查的最新数。
+   - **诚实边界**：若某次原始查询有 10,000 行超大明细，快照为保护 PG 体积只留前 2,000 行（画图与常规预览绰绰有余）；24 小时后若要翻第 2,001 行以后，界面会明确提示“原文件已过 24 小时保留期，如需全量明细请重新运行查询”。
+
+---
+
+### Q23：接口请求时怎么携带鉴权？是 Token 还是 Cookie Session？为什么最终不留 `Authorization: Bearer`？
+
+**结论**：Step 4 统一收口为 **「`HttpOnly Cookie` 装 PG 不透明 Session Token（随机长串，不用 JWT）」**，不再额外留多余的 `Authorization: Bearer` 分支。
+
+#### 1. 先破除误解：`Bearer` ≠ JWT
+- `Authorization: Bearer <内容>` 只是“装凭证的信封格式”；信封里既可以装 JWT，也可以装我们 PG 里那个纯随机 Session 串。
+- 我们**全栈不用自包含 JWT**，因为 JWT 在过期前无法及时撤销——管理员一旦禁用账号或收紧行级 RLS，旧 JWT 仍能继续查数，对企业数仓风险太高。
+
+#### 2. 完整请求链路
+1. **登录成功（`POST /api/v1/auth/login`）**：后端生成 32 字节加密随机串（不透明 Session Token），**只把 SHA-256 哈希存进 PG `user_sessions` 表**，并通过响应头下发安全 Cookie（响应体不吐明文 Token）：
+   ```http
+   Set-Cookie: dp_session=<随机串>; HttpOnly; SameSite=Lax; Path=/
+   ```
+   （生产 HTTPS 自动附加 `Secure`）。
+2. **后续所有接口与 SSE 流式请求**：浏览器在同源地址下**自动携带 `Cookie: dp_session=...`**，前端 JS 读不到也偷不走。
+3. **后端验权**：取 Cookie 算一次 SHA-256 查 PG `user_sessions`（确认未过期、未注销），再实时关联 `users + roles + user_rls_scopes` 拼出最新 `UserContext`——改权/禁用下一毫秒即生效。
+4. **退出登录**：PG 中将该条 session 标为 `revoked_at = now()` 并清除浏览器 Cookie。
+
+#### 3. 为什么 Step 4 干脆砍掉 `Authorization: Bearer` 兼容分支？
+- Step 4 的主入口就是 Web 浏览器，且自动化测试（`httpx`）与 `curl` 原生支持 Cookie；
+- 砍掉后登录接口绝不返回明文 Token，彻底杜绝前端误存 `localStorage` 的隐患，也符合仓库“只写当前必需最小代码”原则；
+- 未来建设只读 MCP Server 或外部程序接入时，再单独设计专门的「个人 API Key / OAuth 令牌」，把“人用浏览器登录”和“程序调接口”物理隔离更安全。
+
+---
+
+### Q24：什么是「Next.js 同源转发」？配了 Nginx 后还需要 Next.js 转发吗？
+
+#### 1. 什么是「同源」与「同源转发」？
+浏览器的安全铁律：**协议（http/https）+ 域名/IP + 端口号** 三个完全一样才算“自家人（同源）”；前端跑在 `localhost:3000`、后端跑在 `localhost:8000`，端口号不同就被浏览器当成“跨域”，会触发繁琐的 CORS 限制和 Cookie 传不过去的玄学 401。
+
+**Next.js 同源转发**就是：浏览器永远只请求前端自己的地址（`http://localhost:3000/api/...`），Next.js 服务端充当“门口前台”，看到 `/api/*` 就自己在内网转手发给 FastAPI（`http://127.0.0.1:8000/api/...`），再把响应原样传回给浏览器。对浏览器来说全程 100% 同源，Cookie 自动携带零折腾。
+- *(避坑细节：普通 Next.js 静态 `rewrites` 有时会缓冲流式响应影响 AI 打字感，因此实际用轻量流式代理路由 `app/api/[...path]/route.ts` 原样透传 `ReadableStream` 和 `Set-Cookie`，确保 SSE 步骤毫秒级实时推送。)*
+
+#### 2. 配了 Nginx 之后还需要 Next.js 转发吗？
+**不需要了！** 因为前端代码只写相对路径 `/api/v1/...`，同一套代码自动适配两种环境、一行不用改：
+- **本地开发 / 内部小团队直跑（零 Nginx）**：`浏览器 ──▶ Next.js (:3000) ──▶ 内网转发 /api/* ──▶ FastAPI (:8000)`；
+- **正式生产上线（挂 Nginx / 云网关管 HTTPS 证书）**：`浏览器 ──▶ Nginx (:443 HTTPS)`，由 Nginx 直接把 `/api/*` 拐给 FastAPI（省掉多绕一跳 Next.js，SSE 长连接更省资源），把页面请求给 Next.js。Next.js 里的转发路由在有 Nginx 时根本不会被触发，完全无害。
+
+---
+
+### Q25：什么是「防 CSRF 配套」？为什么说 `Bearer` 不会中 CSRF，钓鱼网站不能先偷 Token 再调接口吗？
+
+这是两个常被混淆的攻击战场——**CSRF 是“偷不到钥匙、借你的手去按按钮”**，而**“把钥匙偷走”叫 XSS**：
+
+#### 1. 钓鱼网站 `evil.com` 偷得到你的 Token 吗？
+**偷不到！** 浏览器有严格的**同源隔离墙**：`evil.com` 的代码绝对读不到 `datapilot.com` 里的任何数据（无论是 Cookie 还是 `localStorage` 里的 Token，它一个字都看不见）。
+
+#### 2. 那既然都偷不到，为什么 Cookie 会中 CSRF，而 `Bearer` 不会？
+- **Cookie 会中 CSRF（借刀杀人）**：假如你是 DataPilot 管理员，开着系统没退出，在隔壁标签页误点了钓鱼网页 `evil.com`。`evil.com` 里藏了一个自动提交的隐形表单，偷偷往 `POST https://datapilot.com/api/v1/admin/users/坏人/approve` 发请求。虽然坏人不知道你的 Cookie，但浏览器有个历史“热心肠”——发请求时会**自动把你存着的 Cookie 偷偷捎上去**，门卫误以为是你本人点的批准！
+- **`Bearer` 不会中 CSRF**：浏览器绝不会帮任何网站自动填 `Authorization: Bearer` 头，必须靠网页 JS 自己读出 Token 填进去；外站 `evil.com` 既偷不到 Token 就填不进去，所以天然免疫 CSRF。
+
+#### 3. 那坏人什么时候真能“偷走你的 Token”？（XSS 攻击）
+当黑客把一段恶意 JS 注入到了 **DataPilot 自己网页里面**（此时恶意代码已经在“自家屋里”了）：
+- 如果你用 `Bearer` 且把 Token 存在 `localStorage`：屋里的恶意 JS 一行 `localStorage.getItem(...)` 就把**明文 Token 整个偷走**带回老家；
+- 如果你用 **`HttpOnly Cookie`**：哪怕屋里真混进了恶意 JS，浏览器也死活不让 JS 读取 `HttpOnly Cookie`，**凭证本身偷不走**！
+
+#### 4. DataPilot 的「三道锁」完整防线（对用户完全无感）
+1. **`HttpOnly Cookie`** → 防 **XSS** 偷凭证（JS 读不到）；
+2. **`SameSite=Lax` + 写接口（POST/PUT/PATCH/DELETE）校验同源 `Origin` 与自定义暗号头 `X-Requested-With: DataPilot`** → 防 **CSRF** 借刀杀人（`SameSite=Lax` 让跨站提交根本不带 Cookie；双重保险校验来源和外站表单绝对伪造不了的自定义头，不符直接 403 拦死）；
+3. **PG 查表验不透明 Session** → 管理员点禁用或改 RLS 权限，下一毫秒立即踢下线/生效。
