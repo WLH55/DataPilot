@@ -1,0 +1,91 @@
+# DataPilot 独立测试数仓编排（MySQL 8.2 + 单机 Apache Doris 3.0 FE/BE）
+#
+# 启动前（Linux / WSL2 宿主机）请先设置内核参数，否则 Doris BE 会启动失败：
+#   sudo sysctl -w vm.max_map_count=2000000
+#
+# 启动方式：
+#   cd deploy/test-warehouse
+#   cp .env.example .env
+#   docker compose up -d
+#
+# 说明：仅绑定宿主机 127.0.0.1，避免误暴露至局域网；端口与密码均仅用于隔离测试。
+
+services:
+  test-mysql:
+    image: mysql:8.2
+    container_name: datapilot-test-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${TEST_MYSQL_PASSWORD:-datapilot_test}
+      MYSQL_DATABASE: ${TEST_MYSQL_DB:-tianji_bi}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_general_ci
+      - --max-connections=100
+    ports:
+      - "127.0.0.1:${TEST_MYSQL_PORT:-13306}:3306"
+    volumes:
+      - test-mysql-data:/var/lib/mysql
+      - ./schema/mysql/01_tianji_bi_schema.sql:/docker-entrypoint-initdb.d/01_tianji_bi_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      test_warehouse_net:
+        ipv4_address: 172.28.80.10
+
+  test-doris-fe:
+    image: ${TEST_DORIS_FE_IMAGE:-apache/doris:fe-3.0.5}
+    container_name: datapilot-test-doris-fe
+    hostname: doris-fe
+    restart: unless-stopped
+    environment:
+      FE_ID: 1
+      FE_SERVERS: fe1:172.28.80.2:9010
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:${TEST_DORIS_HTTP_PORT:-18030}:8030"
+      - "127.0.0.1:${TEST_DORIS_PORT:-19030}:9030"
+    volumes:
+      - test-doris-fe-meta:/opt/apache-doris/fe/doris-meta
+      - test-doris-fe-log:/opt/apache-doris/fe/log
+    networks:
+      test_warehouse_net:
+        ipv4_address: 172.28.80.2
+
+  test-doris-be:
+    image: ${TEST_DORIS_BE_IMAGE:-apache/doris:be-3.0.5}
+    container_name: datapilot-test-doris-be
+    hostname: doris-be
+    restart: unless-stopped
+    depends_on:
+      - test-doris-fe
+    environment:
+      FE_SERVERS: fe1:172.28.80.2:9010
+      BE_ADDR: 172.28.80.3:9050
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:${TEST_DORIS_BE_HTTP_PORT:-18040}:8040"
+    volumes:
+      - test-doris-be-storage:/opt/apache-doris/be/storage
+      - test-doris-be-log:/opt/apache-doris/be/log
+    networks:
+      test_warehouse_net:
+        ipv4_address: 172.28.80.3
+
+volumes:
+  test-mysql-data:
+  test-doris-fe-meta:
+  test-doris-fe-log:
+  test-doris-be-storage:
+  test-doris-be-log:
+
+networks:
+  test_warehouse_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.80.0/24
