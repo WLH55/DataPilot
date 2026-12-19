@@ -31,3 +31,12 @@ htmlcov/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Frontend (Next.js / Node)
+node_modules/
+web/.next/
+web/out/
+web/coverage/
+web/next-env.d.ts
+*.tsbuildinfo
+.env.local

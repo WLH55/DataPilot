@@ -2206,3 +2206,145 @@ async def test_turn2_retains_two_part_fqn_visible_table_with_short_name_grant(
     assert r2.sql_logs[0].decision == "allowed"
     turn2_working_board = llm.calls[2].messages[1]["content"]
     assert "analytics.fact_ads" in turn2_working_board
+
+
+async def test_resume_enforces_fresh_user_context_rls_and_table_revocation(
+    tmp_path: Path,
+) -> None:
+    """[H1] Resuming a HITL turn must apply fresh UserContext RLS and scrub revoked tables."""
+    outline_json = json.dumps(
+        {
+            "objective": "分析广告花费波动原因",
+            "planned_steps": ["查询广告花费并核对归因"],
+            "target_tables": ["analytics.fact_ads", "analytics.dim_channel"],
+            "target_metrics": ["roas"],
+            "planned_charts": ["bar"],
+            "caveats": ["近3天归因未成熟"],
+        },
+        ensure_ascii=False,
+    )
+
+    # Part 1: Narrow RLS from country='US' -> country='UK' between outline_interrupt and resume.
+    llm_rls = ScriptedLlmRouter(
+        {
+            ModelRole.FAST: [_llm_text(ModelRole.FAST, outline_json)],
+            ModelRole.REASONING: [
+                _llm_tools(
+                    (
+                        "c_sql",
+                        "run_warehouse_sql",
+                        {
+                            "sql": (
+                                "SELECT channel, SUM(spend) AS spend FROM analytics.fact_ads "
+                                "WHERE dt >= '2026-06-14' AND dt <= '2026-06-15' GROUP BY channel"
+                            ),
+                            "obj_id": "obj_uk",
+                        },
+                    )
+                ),
+                _llm_text(
+                    ModelRole.REASONING,
+                    "UK 渠道 search 花费 88.5。提示：近3天归因未成熟，出价调整仅作待核实线索。",
+                ),
+            ],
+            ModelRole.JUDGE: [
+                _llm_text(ModelRole.JUDGE, json.dumps({"passed": True, "findings": []}))
+            ],
+        }
+    )
+    wh_rls = FakeWarehouseAdapter(
+        columns=("channel", "spend"),
+        rows=[{"channel": "search", "spend": 88.5}],
+    )
+    deps_rls, _, _, audit_rls, _ = _build_deps(tmp_path / "h1_rls", llm_rls, adapter=wh_rls)
+    orch_rls = AgentOrchestrator(deps_rls, checkpointer=InMemorySaver())
+
+    us_ctx = _sample_user_context()
+    paused = await orch_rls.run(
+        AgentTurnRequest(
+            session_id="sess-h1-rls",
+            question="为什么上周 ROAS 跌了？帮我出份分析报告",
+            user_context=us_ctx,
+            mode="deep",
+            auto_approve_outline=False,
+        ),
+        trace_id="trace-h1-rls",
+    )
+    assert paused.status == "interrupted"
+    assert wh_rls.executed_sqls == []
+
+    uk_ctx = UserContext(
+        user_id=us_ctx.user_id,
+        dept_id="growth_eu",
+        roles=us_ctx.roles,
+        table_grants={
+            "analytics.fact_ads": TableGrant(
+                allowed_columns=frozenset({"dt", "channel", "spend", "revenue", "country"}),
+                pii_columns=frozenset({"phone"}),
+                row_filters=(RowFilter(column="country", op="eq", values=("UK",)),),
+            ),
+        },
+    )
+    resumed = await orch_rls.resume(
+        session_id="sess-h1-rls",
+        resume_payload=OutlineDecision(action="approve"),
+        user_context=uk_ctx,
+    )
+    assert resumed.status == "ok"
+    assert len(wh_rls.executed_sqls) == 1
+    executed_sql = wh_rls.executed_sqls[0]
+    assert "'UK'" in executed_sql
+    assert "'US'" not in executed_sql
+
+    # Revoked analytics.dim_channel must be scrubbed from resumed working board prompt.
+    reasoning_prompt = llm_rls.calls[1].messages[1]["content"]
+    assert "analytics.dim_channel" not in reasoning_prompt
+    trace_row = await audit_rls.get_trace("trace-h1-rls")
+    assert trace_row is not None
+    assert trace_row.dept_id == "growth_eu"
+
+    # Part 2: Revoking a table entirely between interrupt and resume fails closed on SQL attempt.
+    llm_revoke = ScriptedLlmRouter(
+        {
+            ModelRole.FAST: [_llm_text(ModelRole.FAST, outline_json)],
+            ModelRole.REASONING: [
+                _llm_tools(
+                    (
+                        "c_revoked",
+                        "run_warehouse_sql",
+                        {
+                            "sql": "SELECT channel FROM analytics.dim_channel LIMIT 5",
+                            "obj_id": "obj_revoked",
+                        },
+                    )
+                ),
+            ],
+        }
+    )
+    wh_revoke = FakeWarehouseAdapter(columns=("channel",), rows=[{"channel": "search"}])
+    deps_rev, _, _, _, _ = _build_deps(tmp_path / "h1_rev", llm_revoke, adapter=wh_revoke)
+    orch_rev = AgentOrchestrator(deps_rev, checkpointer=InMemorySaver())
+
+    paused_rev = await orch_rev.run(
+        AgentTurnRequest(
+            session_id="sess-h1-revoke",
+            question="为什么上周 ROAS 跌了？帮我出份分析报告",
+            user_context=us_ctx,
+            mode="deep",
+            auto_approve_outline=False,
+        )
+    )
+    assert paused_rev.status == "interrupted"
+
+    revoked_events = [
+        ev
+        async for ev in orch_rev.resume_stream(
+            session_id="sess-h1-revoke",
+            resume_payload=OutlineDecision(action="approve"),
+            user_context=uk_ctx,
+        )
+    ]
+    assert wh_revoke.executed_sqls == []
+    assert revoked_events[-1].event_type is AgentEventType.FINAL_REPORT
+    assert revoked_events[-1].payload["status"] == "refused"
+    assert revoked_events[-1].payload["error_code"] == "TABLE_ACCESS_DENIED"

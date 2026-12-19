@@ -414,6 +414,59 @@ class PreferenceManager:
             result = await conn.execute(stmt)
         return int(result.rowcount or 0) > 0
 
+    async def list_scoped_preferences(
+        self,
+        scope: PreferenceScope,
+        owner_id: str,
+        *,
+        statuses: Sequence[PreferenceStatus] | None = None,
+        limit: int = 100,
+    ) -> list[UserPreference]:
+        """List persisted preferences for one scope/owner ordered newest-updated first."""
+        clean_owner = strip_required(owner_id, "owner_id")
+        if limit < 1:
+            raise ValueError("limit must be >= 1.")
+        status_set = frozenset(statuses) if statuses is not None else None
+        if status_set is not None and not status_set:
+            return []
+
+        if self._engine is None:
+            matched = [
+                pref
+                for pref in self._records.values()
+                if pref.scope is scope
+                and pref.owner_id == clean_owner
+                and (status_set is None or pref.status in status_set)
+            ]
+            matched.sort(
+                key=lambda pref: (
+                    -ensure_aware_datetime(pref.updated_at).timestamp(),
+                    pref.preference_key,
+                    pref.id,
+                )
+            )
+            return matched[:limit]
+
+        conditions: list[Any] = [
+            user_preferences.c.scope == scope.value,
+            user_preferences.c.owner_id == clean_owner,
+        ]
+        if status_set is not None:
+            conditions.append(user_preferences.c.status.in_(sorted(st.value for st in status_set)))
+        stmt = (
+            select(user_preferences)
+            .where(*conditions)
+            .order_by(
+                user_preferences.c.updated_at.desc(),
+                user_preferences.c.preference_key.asc(),
+                user_preferences.c.id.asc(),
+            )
+            .limit(limit)
+        )
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(stmt)).mappings().all()
+        return [_row_to_preference(row) for row in rows]
+
     async def load_active_preferences(
         self,
         user_id: str,

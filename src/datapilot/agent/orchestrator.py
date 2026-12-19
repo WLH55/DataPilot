@@ -49,6 +49,7 @@ from datapilot.agent.state import (
 from datapilot.agent.tools import AgentToolExecutor
 from datapilot.core.errors import DataPilotError, FailClosedError
 from datapilot.core.policy import DEEP_POLICY
+from datapilot.core.security import UserContext
 from datapilot.observability.audit import AuditTraceRecord
 from datapilot.observability.logging import bind_trace_context, clear_trace_context
 from datapilot.observability.tracing import (
@@ -64,6 +65,57 @@ from datapilot.observability.tracing import (
 )
 
 _DEFAULT_RECURSION_LIMIT = max(200, DEEP_POLICY.max_steps * 6)
+
+
+def _is_table_authorized(table_fqn: str, user_context: UserContext) -> bool:
+    normalized = table_fqn.strip().lower()
+    if not normalized:
+        return False
+    if user_context.get_table_grant(normalized) is not None:
+        return True
+    parts = normalized.split(".")
+    return len(parts) == 2 and user_context.get_table_grant(parts[1]) is not None
+
+
+def _reintersect_working_memory(
+    working_memory: ProtectedWorkingMemory,
+    user_context: UserContext,
+) -> ProtectedWorkingMemory:
+    authorized_tables = tuple(
+        tbl for tbl in working_memory.tables if _is_table_authorized(tbl.table_fqn, user_context)
+    )
+    authorized_specs = {
+        fqn: spec
+        for fqn, spec in working_memory.table_specs.items()
+        if _is_table_authorized(fqn, user_context)
+    }
+    retrieved_lower = {tbl.table_fqn.strip().lower() for tbl in authorized_tables} | {
+        fqn.strip().lower() for fqn in authorized_specs
+    }
+    authorized_visible = tuple(
+        name
+        for name in working_memory.visible_tables
+        if _is_table_authorized(name, user_context) and name.strip().lower() in retrieved_lower
+    )
+    authorized_anchors = tuple(
+        anchor
+        for anchor in working_memory.value_anchors
+        if _is_table_authorized(anchor.table_fqn, user_context)
+    )
+    authorized_directory = tuple(
+        entry
+        for entry in working_memory.catalog_directory
+        if _is_table_authorized(entry.split(":", 1)[0], user_context)
+    )
+    return working_memory.model_copy(
+        update={
+            "tables": authorized_tables,
+            "visible_tables": authorized_visible,
+            "table_specs": authorized_specs,
+            "value_anchors": authorized_anchors,
+            "catalog_directory": authorized_directory,
+        }
+    )
 
 
 def _extract_interrupt_payload(raw_output: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -448,6 +500,7 @@ class AgentOrchestrator:
         session_id: str,
         resume_payload: Mapping[str, Any] | OutlineDecision | AskUserDecision,
         trace_id: str | None,
+        user_context: UserContext | None = None,
     ) -> tuple[Command[Any], str, str, str, str, str, str]:
         clean_session = session_id.strip()
         if not clean_session:
@@ -467,15 +520,30 @@ class AgentOrchestrator:
         stored_trace_id = str(values.get("trace_id") or "").strip()
         explicit_trace = trace_id.strip() if trace_id and trace_id.strip() else None
         effective_trace_id = explicit_trace or stored_trace_id or uuid.uuid4().hex
-        command_update = {"trace_id": effective_trace_id} if explicit_trace is not None else None
-        command: Command[Any] = Command(resume=normalized_payload, update=command_update)
+        command_update: dict[str, Any] = {}
+        if explicit_trace is not None:
+            command_update["trace_id"] = effective_trace_id
 
-        raw_user_ctx = values.get("user_context")
-        user_id = (
-            str(raw_user_ctx.get("user_id") or "") if isinstance(raw_user_ctx, Mapping) else ""
-        )
-        dept_id = (
-            str(raw_user_ctx.get("dept_id") or "") if isinstance(raw_user_ctx, Mapping) else ""
+        if user_context is not None:
+            command_update["user_context"] = user_context.model_dump(mode="json")
+            wm = ProtectedWorkingMemory.from_state_dict(values.get("working_memory"))
+            command_update["working_memory"] = _reintersect_working_memory(
+                wm, user_context
+            ).to_state_dict()
+            user_id = user_context.user_id
+            dept_id = user_context.dept_id
+        else:
+            raw_user_ctx = values.get("user_context")
+            user_id = (
+                str(raw_user_ctx.get("user_id") or "") if isinstance(raw_user_ctx, Mapping) else ""
+            )
+            dept_id = (
+                str(raw_user_ctx.get("dept_id") or "") if isinstance(raw_user_ctx, Mapping) else ""
+            )
+
+        command: Command[Any] = Command(
+            resume=normalized_payload,
+            update=command_update or None,
         )
         request_text = str(values.get("question") or "")
         resolved_mode = str(values.get("resolved_mode") or "fast")
@@ -517,6 +585,7 @@ class AgentOrchestrator:
         session_id: str,
         resume_payload: Mapping[str, Any] | OutlineDecision | AskUserDecision,
         trace_id: str | None = None,
+        user_context: UserContext | None = None,
     ) -> AgentTurnResult:
         """Resume a paused Deep outline or ask_user interrupt on an existing session thread."""
         (
@@ -531,6 +600,7 @@ class AgentOrchestrator:
             session_id=session_id,
             resume_payload=resume_payload,
             trace_id=trace_id,
+            user_context=user_context,
         )
         return await self._invoke_with_observability(
             graph_input=command,
@@ -622,6 +692,7 @@ class AgentOrchestrator:
         session_id: str,
         resume_payload: Mapping[str, Any] | OutlineDecision | AskUserDecision,
         trace_id: str | None = None,
+        user_context: UserContext | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Yield real-time AgentEvent objects while resuming a paused HITL interrupt."""
         (
@@ -636,6 +707,7 @@ class AgentOrchestrator:
             session_id=session_id,
             resume_payload=resume_payload,
             trace_id=trace_id,
+            user_context=user_context,
         )
         async for event in self._stream_execution(
             graph_input=command,

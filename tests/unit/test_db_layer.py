@@ -51,6 +51,14 @@ EXPECTED_TABLES = frozenset(
         "skills",
         "audit_traces",
         "sql_audit_logs",
+        "users",
+        "user_sessions",
+        "roles",
+        "role_table_grants",
+        "user_roles",
+        "user_rls_scopes",
+        "chat_sessions",
+        "chat_turns",
     }
 )
 
@@ -160,12 +168,16 @@ def _sample_datasource_row(
     }
 
 
-def test_metadata_defines_all_15_foundation_tables_and_types() -> None:
+def test_metadata_defines_all_23_tables_and_types() -> None:
+    assert len(EXPECTED_TABLES) == 23
     assert frozenset(METADATA.tables.keys()) == EXPECTED_TABLES
     for table_name, table in METADATA.tables.items():
         pk_cols = list(table.primary_key.columns)
-        assert len(pk_cols) == 1, f"{table_name} must have a single opaque Text PK"
-        assert isinstance(pk_cols[0].type, Text), f"{table_name} PK must be Text"
+        expected_pk_len = 2 if table_name == "user_roles" else 1
+        assert len(pk_cols) == expected_pk_len, (
+            f"{table_name} must have {expected_pk_len} opaque Text PK column(s)"
+        )
+        assert all(isinstance(col.type, Text) for col in pk_cols), f"{table_name} PK must be Text"
         for col in table.columns:
             if isinstance(col.type, DateTime):
                 assert col.type.timezone is True, f"{table_name}.{col.name} must be tz-aware"

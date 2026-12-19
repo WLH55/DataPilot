@@ -1,4 +1,4 @@
-"""Single source of truth SQLAlchemy 2.0 Core schema for all 15 foundation tables."""
+"""Single source of truth SQLAlchemy 2.0 Core schema for all 23 DataPilot tables."""
 
 from __future__ import annotations
 
@@ -439,11 +439,195 @@ sql_audit_logs = Table(
     Index("ix_sql_audit_logs_decision_created", "decision", "created_at"),
 )
 
+users = Table(
+    "users",
+    METADATA,
+    Column("id", Text, primary_key=True),
+    Column("email", Text, nullable=False, unique=True),
+    Column("display_name", Text, nullable=False),
+    Column("password_hash", Text, nullable=False),
+    Column("dept_id", Text, nullable=False, server_default=text("''")),
+    Column("requested_dept", Text, nullable=False, server_default=text("''")),
+    Column("apply_reason", Text, nullable=False, server_default=text("''")),
+    Column("is_admin", Boolean, nullable=False, server_default=text("false")),
+    Column("status", Text, nullable=False, server_default=text("'pending_approval'")),
+    Column("approved_by", Text, nullable=True),
+    Column("approved_at", DateTime(timezone=True), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Index("ix_users_status", "status"),
+    Index("ix_users_dept_id", "dept_id"),
+)
+
+user_sessions = Table(
+    "user_sessions",
+    METADATA,
+    Column("token_hash", Text, primary_key=True),
+    Column(
+        "user_id",
+        Text,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+    Column("last_seen_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("user_agent", Text, nullable=False, server_default=text("''")),
+    Column("ip_addr", Text, nullable=False, server_default=text("''")),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Index("ix_user_sessions_user_id", "user_id"),
+    Index("ix_user_sessions_expires_at", "expires_at"),
+)
+
+roles = Table(
+    "roles",
+    METADATA,
+    Column("id", Text, primary_key=True),
+    Column("role_key", Text, nullable=False, unique=True),
+    Column("display_name", Text, nullable=False),
+    Column("description", Text, nullable=False, server_default=text("''")),
+    Column("is_system", Boolean, nullable=False, server_default=text("false")),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+role_table_grants = Table(
+    "role_table_grants",
+    METADATA,
+    Column("id", Text, primary_key=True),
+    Column(
+        "role_id",
+        Text,
+        ForeignKey("roles.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("table_fqn", Text, nullable=False),
+    Column("allowed_columns", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("pii_columns", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("required_rls_columns", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("fixed_row_filters", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("allow_all_rows", Boolean, nullable=False, server_default=text("false")),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("role_id", "table_fqn", name="uq_role_table_grants_role_table"),
+    Index("ix_role_table_grants_role_id", "role_id"),
+)
+
+user_roles = Table(
+    "user_roles",
+    METADATA,
+    Column(
+        "user_id",
+        Text,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column(
+        "role_id",
+        Text,
+        ForeignKey("roles.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("assigned_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Index("ix_user_roles_role_id", "role_id"),
+)
+
+user_rls_scopes = Table(
+    "user_rls_scopes",
+    METADATA,
+    Column("id", Text, primary_key=True),
+    Column(
+        "user_id",
+        Text,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("table_fqn", Text, nullable=False, server_default=text("'*'")),
+    Column("column_name", Text, nullable=False),
+    Column("op", Text, nullable=False, server_default=text("'eq'")),
+    Column("values_json", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("allow_all_rows", Boolean, nullable=False, server_default=text("false")),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint(
+        "user_id",
+        "table_fqn",
+        "column_name",
+        name="uq_user_rls_scopes_user_table_col",
+    ),
+    Index("ix_user_rls_scopes_user_id", "user_id"),
+)
+
+chat_sessions = Table(
+    "chat_sessions",
+    METADATA,
+    Column("session_id", Text, primary_key=True),
+    Column(
+        "user_id",
+        Text,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("dept_id", Text, nullable=False, server_default=text("''")),
+    Column("title", Text, nullable=False, server_default=text("''")),
+    Column("last_mode", Text, nullable=False, server_default=text("'auto'")),
+    Column("status", Text, nullable=False, server_default=text("'active'")),
+    Column("pending_interrupt_json", JSONB, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Index("ix_chat_sessions_user_updated", "user_id", "updated_at"),
+)
+
+chat_turns = Table(
+    "chat_turns",
+    METADATA,
+    Column("id", Text, primary_key=True),
+    Column(
+        "session_id",
+        Text,
+        ForeignKey("chat_sessions.session_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("user_id", Text, nullable=False),
+    Column("turn_index", Integer, nullable=False, server_default=text("1")),
+    Column("trace_id", Text, nullable=False, server_default=text("''")),
+    Column("question", Text, nullable=False),
+    Column("requested_mode", Text, nullable=False, server_default=text("'auto'")),
+    Column("resolved_mode", Text, nullable=False, server_default=text("'fast'")),
+    Column("status", Text, nullable=False, server_default=text("'ok'")),
+    Column("summary_text", Text, nullable=False, server_default=text("''")),
+    Column("report_markdown", Text, nullable=False, server_default=text("''")),
+    Column("is_report", Boolean, nullable=False, server_default=text("false")),
+    Column("report_title", Text, nullable=False, server_default=text("''")),
+    Column("judge_status", Text, nullable=False, server_default=text("'skipped'")),
+    Column("risk_banner", Text, nullable=True),
+    Column("sql_events_json", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("chart_blocks_json", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("chart_snapshots_json", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("provenance_json", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column(
+        "proposed_preferences_json",
+        JSONB,
+        nullable=False,
+        server_default=text("'[]'::jsonb"),
+    ),
+    Column("active_obj_ids_json", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("token_usage_json", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("latency_ms", Float, nullable=False, server_default=text("0")),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Index("ix_chat_turns_session_turn", "session_id", "turn_index"),
+    Index("ix_chat_turns_user_reports", "user_id", "is_report", "created_at"),
+)
+
 __all__ = [
     "METADATA",
     "audit_traces",
+    "chat_sessions",
+    "chat_turns",
     "data_objects",
     "datasources",
+    "role_table_grants",
+    "roles",
     "semantic_columns",
     "semantic_embeddings",
     "semantic_events",
@@ -455,5 +639,9 @@ __all__ = [
     "skills",
     "sql_audit_logs",
     "user_preferences",
+    "user_rls_scopes",
+    "user_roles",
+    "user_sessions",
+    "users",
     "value_anchors",
 ]
