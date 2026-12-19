@@ -1,0 +1,30 @@
+# DataPilot PostgreSQL 17 single-instance metadata & hybrid retrieval database
+#
+# Usage:
+#   docker compose -f deploy/docker-compose.yml up -d
+#
+# Bound exclusively to 127.0.0.1 for local development; isolated from deploy/test-warehouse/.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: datapilot-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: datapilot
+      POSTGRES_USER: datapilot
+      POSTGRES_PASSWORD: ${DATAPILOT_PG_PASSWORD:-datapilot_dev_local}
+      TZ: UTC
+    ports:
+      - "127.0.0.1:${DATAPILOT_PG_PORT:-15432}:5432"
+    volumes:
+      - datapilot-pg-data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/01_init_extensions.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U datapilot -d datapilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  datapilot-pg-data:

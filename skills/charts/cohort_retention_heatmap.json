@@ -1,0 +1,15 @@
+{
+  "chart_type": "heatmap",
+  "palette": ["#EFF6FF", "#93C5FD", "#3B82F6", "#1D4ED8"],
+  "legend_position": "right",
+  "show_data_labels": true,
+  "x_axis_label": "Lifecycle Offset",
+  "y_axis_label": "Retention Rate",
+  "y2_axis_label": "",
+  "y_axis_format": "percent",
+  "y2_axis_format": null,
+  "required_encodings": ["x", "y", "series"],
+  "stack": false,
+  "sort_order": "none",
+  "color_scale": ["#EFF6FF", "#BFDBFE", "#60A5FA", "#2563EB", "#1E3A8A"]
+}

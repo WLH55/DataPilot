@@ -59,6 +59,10 @@ class FakeWarehouseAdapter:
         self.execute_max_rows.append(max_rows)
         return self._handler(sql, max_rows)
 
+    async def show_create_table(self, table_fqn: str) -> str:
+        self.events.append(("show_create_table", table_fqn))
+        return f"CREATE TABLE `{table_fqn}` (`id` BIGINT)"
+
 
 def _ads_context(
     *,

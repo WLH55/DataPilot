@@ -195,6 +195,7 @@ async def test_corrupt_ciphertext_fails_closed_before_connecting() -> None:
         adapter.ping(),
         adapter.check_cost("SELECT 1 FROM dws_ads"),
         adapter.execute_query("SELECT 1 FROM dws_ads"),
+        adapter.show_create_table("dws_ads"),
     ):
         with pytest.raises(FailClosedError) as exc_info:
             await coro
@@ -732,3 +733,117 @@ def test_map_warehouse_error_tiers_and_secret_scrubbing() -> None:
         assert "TopSecretPW" not in str(mapped)
 
     assert isinstance(pymysql.connect, object)
+
+
+@pytest.mark.asyncio
+async def test_show_create_table_valid_identifiers_and_mapping_extraction() -> None:
+    """show_create_table quotes validated table / db.table on read-only sessions and closes."""
+    cipher, doris_cfg, _ = _make_cipher_and_config(workload_group="bi_ro_group")
+    doris_ddl = "CREATE TABLE `dws_ads` (`dt` DATE) UNIQUE KEY(`dt`) PARTITION BY RANGE(`dt`) ()"
+    doris_cursor = _FakeCursor(rows=[("dws_ads", doris_ddl)])
+    doris_conn = _FakeConnection(doris_cursor)
+    doris = DorisAdapter(doris_cfg, cipher, connect_fn=lambda **_kw: doris_conn)
+
+    got_doris = await doris.show_create_table("dws_ads")
+    assert got_doris == doris_ddl
+    assert doris_cursor.executed == [
+        "SET query_timeout = 20",
+        "SET exec_mem_limit = 1073741824",
+        "SET workload_group = 'bi_ro_group'",
+        "SHOW CREATE TABLE `dws_ads`",
+    ]
+    assert doris_cursor.fetchmany_sizes == [2]
+    assert not doris_cursor.fetchall_called
+    assert doris_cursor.closed and doris_conn.closed
+
+    mysql_cipher, mysql_cfg, _ = _make_cipher_and_config(port=3306)
+    mysql_ddl = "CREATE TABLE `projects` (`id` BIGINT NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB"
+    mysql_cursor = _FakeCursor(rows=[{"Table": "projects", "Create Table": mysql_ddl}])
+    mysql_conn = _FakeConnection(mysql_cursor)
+    mysql = MySQLAdapter(mysql_cfg, mysql_cipher, connect_fn=lambda **_kw: mysql_conn)
+
+    got_mysql = await mysql.show_create_table("analytics_dw.projects")
+    assert got_mysql == mysql_ddl
+    assert mysql_cursor.executed == [
+        "SET SESSION TRANSACTION READ ONLY",
+        "SET SESSION max_execution_time = 20000",
+        "SHOW CREATE TABLE `analytics_dw`.`projects`",
+    ]
+    assert mysql_cursor.fetchmany_sizes == [2]
+    assert mysql_cursor.closed and mysql_conn.closed
+
+    # execute_query must remain strictly SELECT/WITH-only even though show_create_table exists.
+    with pytest.raises(FailClosedError) as exec_err:
+        await mysql.execute_query("SHOW CREATE TABLE `projects`")
+    assert exec_err.value.code == "READ_ONLY_VIOLATION"
+
+    empty_cursor = _FakeCursor(rows=[])
+    empty_conn = _FakeConnection(empty_cursor)
+    empty_adapter = MySQLAdapter(mysql_cfg, mysql_cipher, connect_fn=lambda **_kw: empty_conn)
+    with pytest.raises(RecoverableToolError) as empty_err:
+        await empty_adapter.show_create_table("projects")
+    assert empty_err.value.code == "SHOW_CREATE_TABLE_EMPTY"
+    assert empty_cursor.closed and empty_conn.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_fqn",
+    [
+        "",
+        "   ",
+        "orders; DROP TABLE users",
+        "orders -- comment",
+        "`orders`",
+        "db.table.extra",
+        "123_orders",
+        ".orders",
+        "db.",
+        "orders\n",
+        "orders\n; SELECT 1",
+        "orders WHERE 1=1",
+    ],
+)
+async def test_show_create_table_blocks_injected_and_malformed_identifiers(bad_fqn: str) -> None:
+    """Malformed or injected table_fqn fails closed before opening any warehouse connection."""
+    cipher, config, _ = _make_cipher_and_config()
+    connect_calls = 0
+
+    def _connect(**_kwargs: Any) -> Any:
+        nonlocal connect_calls
+        connect_calls += 1
+        return _FakeConnection()
+
+    adapter = DorisAdapter(config, cipher, connect_fn=_connect)
+    with pytest.raises(FailClosedError) as exc_info:
+        await adapter.show_create_table(bad_fqn)
+    assert exc_info.value.code == "INVALID_TABLE_IDENTIFIER"
+    assert connect_calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "forbidden_fqn",
+    [
+        "mysql_catalog.orders",
+        "MYSQL_CATALOG.orders",
+        "mysql_catalog.prod_db.orders",
+    ],
+)
+async def test_show_create_table_blocks_forbidden_catalog_before_connecting(
+    forbidden_fqn: str,
+) -> None:
+    """Forbidden catalog qualifiers in show_create_table raise FORBIDDEN_CATALOG_ACCESS."""
+    cipher, config, _ = _make_cipher_and_config()
+    connect_calls = 0
+
+    def _connect(**_kwargs: Any) -> Any:
+        nonlocal connect_calls
+        connect_calls += 1
+        return _FakeConnection()
+
+    adapter = DorisAdapter(config, cipher, connect_fn=_connect)
+    with pytest.raises(FailClosedError) as exc_info:
+        await adapter.show_create_table(forbidden_fqn)
+    assert exc_info.value.code == "FORBIDDEN_CATALOG_ACCESS"
+    assert connect_calls == 0

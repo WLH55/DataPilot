@@ -1,0 +1,15 @@
+{
+  "chart_type": "dual_axis",
+  "palette": ["#2563EB", "#F59E0B", "#10B981", "#6366F1"],
+  "legend_position": "top",
+  "show_data_labels": false,
+  "x_axis_label": "Period",
+  "y_axis_label": "Volume / Spend",
+  "y2_axis_label": "Efficiency Rate",
+  "y_axis_format": "compact",
+  "y2_axis_format": "percent",
+  "required_encodings": ["x", "y", "y2"],
+  "stack": false,
+  "sort_order": "none",
+  "color_scale": []
+}

@@ -22,7 +22,8 @@ from datapilot.core.security import CredentialCipher
 
 _WORKLOAD_GROUP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _CATALOG_IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
-_PURE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PURE_IDENT_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
+_SHOW_CREATE_FQN_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?\Z")
 _SQL_LEXER_RE = re.compile(
     r"(?P<backtick>`(?:``|[^`])*`)"
     r"|(?P<dquote>\"(?:\\.|\"\"|[^\"\\])*\")"
@@ -165,6 +166,8 @@ class WarehouseAdapter(Protocol):
 
     async def execute_query(self, sql: str, *, max_rows: int = 10_000) -> RawQueryResult: ...
 
+    async def show_create_table(self, table_fqn: str) -> str: ...
+
 
 def redact_secrets(text: str, secrets: Sequence[str] = ()) -> str:
     """Replace any known plaintext or ciphertext secret substrings with '***'."""
@@ -287,6 +290,20 @@ def _extract_errno_and_message(exc: BaseException) -> tuple[int | None, str]:
     if exc.args:
         return None, str(exc.args[0])
     return None, type(exc).__name__
+
+
+def _extract_create_table_ddl(row: Any) -> str:
+    if isinstance(row, Mapping):
+        for key, value in row.items():
+            if str(key).strip().lower() in ("create table", "create view") and value is not None:
+                return str(value)
+        values = list(row.values())
+        if len(values) >= 2 and values[1] is not None:
+            return str(values[1])
+        return ""
+    if isinstance(row, (tuple, list)) and len(row) >= 2 and row[1] is not None:
+        return str(row[1])
+    return ""
 
 
 def map_warehouse_error(
@@ -512,3 +529,45 @@ class BaseWarehouseAdapter:
             raise ValueError("max_rows must be >= 1.")
         clean_sql = self._validate_sql_pre_execution(sql)
         return await asyncio.to_thread(self._execute_query_sync, clean_sql, max_rows)
+
+    def _validate_show_create_table_fqn(self, table_fqn: str) -> str:
+        cleaned = table_fqn.strip(" \t")
+        parts = cleaned.split(".")
+        if (
+            len(parts) >= 2
+            and all(_PURE_IDENT_RE.fullmatch(part) for part in parts)
+            and parts[0].lower() in self._config.forbidden_catalogs
+        ):
+            catalog = parts[0].lower()
+            raise FailClosedError(
+                "FORBIDDEN_CATALOG_ACCESS",
+                f"Access to forbidden external catalog '{catalog}' is blocked.",
+                details={"dialect": self.dialect, "catalog": catalog},
+            )
+        if not _SHOW_CREATE_FQN_RE.fullmatch(cleaned):
+            raise FailClosedError(
+                "INVALID_TABLE_IDENTIFIER",
+                f"Invalid table identifier for SHOW CREATE TABLE: {table_fqn!r}.",
+                details={"dialect": self.dialect},
+            )
+        return ".".join(f"`{part}`" for part in parts)
+
+    def _show_create_table_sync(self, quoted_fqn: str, raw_fqn: str) -> str:
+        def _run(cursor: Any) -> str:
+            cursor.execute(f"SHOW CREATE TABLE {quoted_fqn}")
+            fetched = cursor.fetchmany(2)
+            ddl = _extract_create_table_ddl(fetched[0]) if fetched else ""
+            if not ddl.strip():
+                raise RecoverableToolError(
+                    "SHOW_CREATE_TABLE_EMPTY",
+                    f"SHOW CREATE TABLE returned no DDL for '{raw_fqn}'.",
+                    details={"dialect": self.dialect, "table_fqn": raw_fqn},
+                )
+            return ddl
+
+        return self._run_with_cursor(_run)
+
+    async def show_create_table(self, table_fqn: str) -> str:
+        """Fetch table DDL via strictly identifier-validated SHOW CREATE TABLE."""
+        quoted_fqn = self._validate_show_create_table_fqn(table_fqn)
+        return await asyncio.to_thread(self._show_create_table_sync, quoted_fqn, table_fqn.strip())
