@@ -1,7 +1,7 @@
-"""Deterministic architectural import boundary tests for DataPilot.
+"""Deterministic architectural boundary tests for DataPilot.
 
-Enforces the dependency rules declared in AGENTS.md using stdlib AST parsing
-so violations fail fast in offline CI before human code review.
+Enforces the dependency and engine-decoupling rules declared in AGENTS.md using
+stdlib AST parsing so violations fail fast in offline CI before human code review.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ AGENT_FORBIDDEN_IMPORTS = frozenset(
 GUARDRAILS_FORBIDDEN_IMPORTS = frozenset(
     {"aiomysql", "datapilot.data.adapters", "psycopg", "pymysql"}
 )
+GUARDRAILS_FORBIDDEN_ENGINES = frozenset({"doris", "mysql"})
 
 
 def _resolve_import_from(rel: str, node: ast.ImportFrom) -> set[str]:
@@ -49,8 +50,7 @@ def _resolve_import_from(rel: str, node: ast.ImportFrom) -> set[str]:
     return {f"{base}.{alias.name}" for alias in node.names}
 
 
-def _extract_imports(py_file: Path, rel: str) -> set[str]:
-    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+def _extract_imports(tree: ast.AST, rel: str) -> set[str]:
     imports: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -59,6 +59,62 @@ def _extract_imports(py_file: Path, rel: str) -> set[str]:
         elif isinstance(node, ast.ImportFrom):
             imports.update(_resolve_import_from(rel, node))
     return imports
+
+
+def _extract_engine_literals(node: ast.expr) -> set[str]:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        val = node.value.lower()
+        return {val} if val in GUARDRAILS_FORBIDDEN_ENGINES else set()
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        found: set[str] = set()
+        for elt in node.elts:
+            found.update(_extract_engine_literals(elt))
+        return found
+    if isinstance(node, ast.Dict):
+        found = set()
+        for key in node.keys:
+            if key is not None:
+                found.update(_extract_engine_literals(key))
+        return found
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"frozenset", "list", "set", "tuple"}
+    ):
+        found = set()
+        for arg in node.args:
+            found.update(_extract_engine_literals(arg))
+        return found
+    return set()
+
+
+def _find_engine_branch_violations(tree: ast.AST, rel: str) -> list[str]:
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            operands = [node.left, *node.comparators]
+            for idx, op in enumerate(node.ops):
+                if not isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn, ast.Is, ast.IsNot)):
+                    continue
+                matched = _extract_engine_literals(operands[idx]) | _extract_engine_literals(
+                    operands[idx + 1]
+                )
+                for engine in sorted(matched):
+                    violations.append(
+                        f"{rel}:{node.lineno}: data/guardrails/ forbids engine branch "
+                        f"comparison against '{engine}'"
+                    )
+        elif isinstance(node, ast.match_case):
+            matched_case: set[str] = set()
+            for sub in ast.walk(node.pattern):
+                if isinstance(sub, ast.MatchValue):
+                    matched_case.update(_extract_engine_literals(sub.value))
+            for engine in sorted(matched_case):
+                violations.append(
+                    f"{rel}:{node.pattern.lineno}: data/guardrails/ forbids engine match/case "
+                    f"branch on '{engine}'"
+                )
+    return violations
 
 
 def _matches_forbidden(imported: str, forbidden: frozenset[str]) -> bool:
@@ -75,7 +131,8 @@ def _find_violations(package_root: Path) -> list[str]:
     violations: list[str] = []
     for py_file in sorted(package_root.rglob("*.py")):
         rel = py_file.relative_to(package_root).as_posix()
-        for imp in sorted(_extract_imports(py_file, rel)):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for imp in sorted(_extract_imports(tree, rel)):
             if _matches_forbidden(imp, FORBIDDEN_GLOBAL_IMPORTS):
                 violations.append(f"{rel}: forbidden global import '{imp}'")
             if rel.startswith("core/"):
@@ -89,6 +146,8 @@ def _find_violations(package_root: Path) -> list[str]:
                 imp, GUARDRAILS_FORBIDDEN_IMPORTS
             ):
                 violations.append(f"{rel}: data/guardrails/ must stay engine-agnostic, got '{imp}'")
+        if rel.startswith("data/guardrails/"):
+            violations.extend(_find_engine_branch_violations(tree, rel))
     return violations
 
 
@@ -137,3 +196,60 @@ def test_boundary_checker_catches_forbidden_imports(tmp_path: Path) -> None:
     assert any("core/bad_sibling.py" in item and "datapilot.db" in item for item in violations)
     assert any("core/bad_relative.py" in item and "datapilot.db" in item for item in violations)
     assert any("core/bad_relative.py" in item and "datapilot.agent" in item for item in violations)
+
+
+def test_boundary_checker_catches_guardrails_engine_branches(tmp_path: Path) -> None:
+    """Self-test ensuring guardrails engine-specific branch comparisons are caught."""
+    guardrails_dir = tmp_path / "data" / "guardrails"
+    guardrails_dir.mkdir(parents=True)
+    (guardrails_dir / "good.py").write_text(
+        (
+            "from typing import Literal\n"
+            "DEFAULT_DIALECT: Literal['doris', 'mysql'] = 'mysql'\n"
+            "FORBIDDEN_CATALOGS = frozenset({'mysql_catalog'})\n"
+            "def parse_sql(sql: str, dialect: str = 'mysql') -> tuple[str, str]:\n"
+            "    return (sql, dialect)\n"
+        ),
+        encoding="utf-8",
+    )
+    (guardrails_dir / "bad_eq.py").write_text(
+        (
+            "def check(dialect: str) -> bool:\n"
+            '    if dialect == "doris":\n'
+            "        return True\n"
+            '    return dialect != "MySQL"\n'
+        ),
+        encoding="utf-8",
+    )
+    (guardrails_dir / "bad_in.py").write_text(
+        (
+            "def check(engine: str) -> bool:\n"
+            '    if engine in ("doris", "mysql"):\n'
+            "        return True\n"
+            '    return engine not in frozenset({"doris"})\n'
+        ),
+        encoding="utf-8",
+    )
+    (guardrails_dir / "bad_match.py").write_text(
+        (
+            "def check(dialect: str) -> int:\n"
+            "    match dialect:\n"
+            '        case "doris":\n'
+            "            return 1\n"
+            '        case "mysql":\n'
+            "            return 2\n"
+            "        case _:\n"
+            "            return 0\n"
+        ),
+        encoding="utf-8",
+    )
+    violations = _find_violations(tmp_path)
+    assert not any("good.py" in item for item in violations)
+    assert any("bad_eq.py:2:" in item and "'doris'" in item for item in violations)
+    assert any("bad_eq.py:4:" in item and "'mysql'" in item for item in violations)
+    assert any("bad_in.py:2:" in item and "'doris'" in item for item in violations)
+    assert any("bad_in.py:2:" in item and "'mysql'" in item for item in violations)
+    assert any("bad_in.py:4:" in item and "'doris'" in item for item in violations)
+    assert any("bad_match.py:3:" in item and "'doris'" in item for item in violations)
+    assert any("bad_match.py:5:" in item and "'mysql'" in item for item in violations)
+    assert len(violations) == 7
