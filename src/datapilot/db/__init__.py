@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from datapilot.db.checkpointer import (
+    PoolFactory,
+    PostgresCheckpointerManager,
+    SaverFactory,
+    create_postgres_checkpointer,
+    normalize_psycopg_conninfo,
+)
 from datapilot.db.config import DEFAULT_DATABASE_URL, DatabaseSettings
 from datapilot.db.datasources import (
     DatasourceCreate,
@@ -43,12 +50,17 @@ __all__ = [
     "DatasourceDialect",
     "DatasourceRecord",
     "DatasourceRepository",
+    "PoolFactory",
+    "PostgresCheckpointerManager",
+    "SaverFactory",
     "audit_traces",
     "create_async_engine",
+    "create_postgres_checkpointer",
     "create_sync_engine",
     "data_objects",
     "datasources",
     "ensure_compatible_event_loop_policy",
+    "normalize_psycopg_conninfo",
     "semantic_columns",
     "semantic_embeddings",
     "semantic_events",
