@@ -143,7 +143,7 @@ uv run mypy
 uv run pytest -m "not eval and not integration" --cov --cov-report=term-missing
 ```
 
-- **本地 AI 委托初审**：提 PR 前优先使用本地 OpenCodeReview 委托模式（`ocr delegate preview` + `ocr delegate rule`，自动读取 `.opencodereview/rule.json`）先修完所有 High/Critical 告警再交人审。
+- **本地 AI 委托初审**：提 PR 前优先使用本地 OpenCodeReview 委托模式（`ocr delegate preview` + `ocr delegate rule`，自动读取 `.opencodereview/rule.json`）。**执行 `ocr` 审查时必须启动一个独立的只读子 Agent 负责审查**（避免自写自审产生盲区），由主 Agent 传入改动文件/diff 与 `ocr` 匹配的规则清单，待子 Agent 返回问题并修完所有 High/Critical 告警后再交人审。
 - **红区重点标注**：PR 改动尽量控制在 400 行以内；触及红区（`data/guardrails/`、`data/adapters/`、沙箱、`core/security`、`agent/`、`db/`、CI/Dockerfile）时，必须在 PR 说明中交代改动点与对应测试验证证据。
 - 禁止在代码、日志、测试样例或配置文件中硬编码任何真实密钥、Token 或数据库密码（CI 已启用 `gitleaks` 扫描）。
 - 涉及架构、模块边界或核心技术选型调整时，同步更新 `docs/07-datapilot-architecture-decisions.md`（ADR）。

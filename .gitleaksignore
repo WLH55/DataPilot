@@ -1,0 +1,2 @@
+# False positive: empty TEST_DORIS_PASSWORD= matched across newline into TEST_DORIS_DB=tianji_bi
+5fa4f729820c0d1acc46c286cc782a4d750f33c5:deploy/test-warehouse/.env.example:generic-api-key:16
