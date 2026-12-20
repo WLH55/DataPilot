@@ -26,7 +26,7 @@ import {
   SearchableTableMultiSelect,
   SearchableTableSelect,
 } from "@/components/admin/pickers";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, type SemanticAssetKind } from "@/lib/api";
 import type {
   Additivity,
   DatasourceItem,
@@ -89,6 +89,8 @@ export function SemanticCatalogPanel({
   const [importText, setImportText] = useState("");
   const [importAutoEmbed, setImportAutoEmbed] = useState(true);
   const [importPreview, setImportPreview] = useState<SemanticImportResponse | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
 
   // Table editor modal
   const [editingTable, setEditingTable] = useState<SemanticTableFull | null>(null);
@@ -144,15 +146,17 @@ export function SemanticCatalogPanel({
     const text = await file.text();
     setImportText(text);
     setImportPreview(null);
+    setImportError(null);
   }
 
   async function handleRunImport(dryRun: boolean) {
     if (!importText.trim()) {
-      setError("请先上传或粘贴 YAML / JSON 语义资产包内容。");
+      setImportError("请先上传或粘贴 YAML / JSON 语义资产包内容。");
       return;
     }
     setBusy(true);
     setError(null);
+    setImportError(null);
     try {
       const res = await api.importSemanticBundle({
         content: importText,
@@ -167,10 +171,82 @@ export function SemanticCatalogPanel({
         await load();
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "YAML 导入校验失败。");
+      const msg = err instanceof ApiError ? err.message : "YAML 导入校验失败。";
+      setImportError(msg);
+      setError(msg);
     } finally {
       setBusy(false);
     }
+  }
+
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  function toggleSelectAll(allIds: string[]) {
+    setSelectedIds((prev) => {
+      if (allIds.length > 0 && allIds.every((id) => prev.has(id))) {
+        return new Set();
+      }
+      return new Set(allIds);
+    });
+  }
+
+  async function handleBatchDelete(assetType: SemanticAssetKind, label: string) {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    if (!window.confirm(`确定批量删除已选中的 ${ids.length} 条${label}吗？此操作不可撤销。`)) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.batchDeleteSemanticAssets({ asset_type: assetType, ids });
+      setSelectedIds(new Set());
+      onToast(`已批量删除 ${res.deleted} 条${label}。`);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "批量删除失败。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function renderBatchToolbar(assetType: SemanticAssetKind, label: string, allIds: string[]) {
+    if (allIds.length === 0) return null;
+    const allSelected = allIds.every((id) => selectedIds.has(id));
+    const count = allIds.filter((id) => selectedIds.has(id)).length;
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-[var(--text-secondary)]">
+          <input
+            type="checkbox"
+            checked={allSelected}
+            onChange={() => toggleSelectAll(allIds)}
+          />
+          <span>全选 ({count}/{allIds.length})</span>
+        </label>
+        {count > 0 ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleBatchDelete(assetType, label)}
+            className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-[var(--danger-bg)] px-2.5 py-1 font-medium text-[var(--danger)] hover:bg-red-100 disabled:opacity-50"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>批量删除 ({count})</span>
+          </button>
+        ) : null}
+      </div>
+    );
   }
 
   async function handleExportYaml() {
@@ -502,7 +578,10 @@ export function SemanticCatalogPanel({
           <button
             key={key}
             type="button"
-            onClick={() => setSubTab(key)}
+            onClick={() => {
+              setSubTab(key);
+              setSelectedIds(new Set());
+            }}
             className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ${
               subTab === key
                 ? "bg-[var(--accent-primary)] text-white"
@@ -525,7 +604,12 @@ export function SemanticCatalogPanel({
       {/* Tab 1: Tables & Columns */}
       {!loading && subTab === "tables" ? (
         <div className="space-y-3">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {renderBatchToolbar(
+              "tables",
+              "语义表",
+              tables.map((t) => t.id).filter((id): id is string => Boolean(id)),
+            )}
             <button
               type="button"
               onClick={() => {
@@ -569,6 +653,14 @@ export function SemanticCatalogPanel({
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
+                          {t.id ? (
+                            <input
+                              type="checkbox"
+                              aria-label={`选择表 ${t.table_fqn}`}
+                              checked={selectedIds.has(t.id)}
+                              onChange={() => toggleSelect(t.id!)}
+                            />
+                          ) : null}
                           <span className="font-mono text-sm font-semibold text-[var(--text-primary)]">
                             {t.table_fqn}
                           </span>
@@ -641,7 +733,12 @@ export function SemanticCatalogPanel({
       {/* Tab 2: Metrics */}
       {!loading && subTab === "metrics" ? (
         <div className="space-y-3">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {renderBatchToolbar(
+              "metrics",
+              "认证指标",
+              metrics.map((m) => m.id).filter((id): id is string => Boolean(id)),
+            )}
             <button
               type="button"
               onClick={() =>
@@ -670,6 +767,14 @@ export function SemanticCatalogPanel({
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
+                      {m.id ? (
+                        <input
+                          type="checkbox"
+                          aria-label={`选择指标 ${m.name}`}
+                          checked={selectedIds.has(m.id)}
+                          onChange={() => toggleSelect(m.id!)}
+                        />
+                      ) : null}
                       <span className="font-semibold text-[var(--text-primary)]">
                         {m.display_name || m.name}
                       </span>
@@ -734,7 +839,12 @@ export function SemanticCatalogPanel({
       {/* Tab 3: Terms */}
       {!loading && subTab === "terms" ? (
         <div className="space-y-3">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {renderBatchToolbar(
+              "terms",
+              "业务术语",
+              terms.map((t) => t.id).filter((id): id is string => Boolean(id)),
+            )}
             <button
               type="button"
               onClick={() =>
@@ -761,6 +871,14 @@ export function SemanticCatalogPanel({
                 <div className="flex items-start justify-between">
                   <div>
                     <div className="flex flex-wrap items-center gap-2 font-semibold text-[var(--text-primary)]">
+                      {t.id ? (
+                        <input
+                          type="checkbox"
+                          aria-label={`选择术语 ${t.name}`}
+                          checked={selectedIds.has(t.id)}
+                          onChange={() => toggleSelect(t.id!)}
+                        />
+                      ) : null}
                       <span>
                         {t.display_name || t.name} ({t.name})
                       </span>
@@ -817,7 +935,12 @@ export function SemanticCatalogPanel({
       {/* Tab 4: Rules */}
       {!loading && subTab === "rules" ? (
         <div className="space-y-3">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {renderBatchToolbar(
+              "rules",
+              "业务规则",
+              rules.map((r) => r.id).filter((id): id is string => Boolean(id)),
+            )}
             <button
               type="button"
               onClick={() =>
@@ -845,6 +968,14 @@ export function SemanticCatalogPanel({
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
+                      {r.id ? (
+                        <input
+                          type="checkbox"
+                          aria-label={`选择规则 ${r.rule_key}`}
+                          checked={selectedIds.has(r.id)}
+                          onChange={() => toggleSelect(r.id!)}
+                        />
+                      ) : null}
                       <span className="font-semibold text-[var(--text-primary)]">{r.name}</span>
                       <span className="font-mono text-[11px] text-[var(--text-muted)]">
                         {r.rule_key}
@@ -910,7 +1041,12 @@ export function SemanticCatalogPanel({
       {/* Tab 5: Few-shots */}
       {!loading && subTab === "fewshots" ? (
         <div className="space-y-3">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {renderBatchToolbar(
+              "fewshots",
+              "问答样例",
+              fewshots.map((s) => s.id).filter((id): id is string => Boolean(id)),
+            )}
             <button
               type="button"
               onClick={() =>
@@ -936,6 +1072,14 @@ export function SemanticCatalogPanel({
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2 font-semibold text-[var(--text-primary)]">
+                      {s.id ? (
+                        <input
+                          type="checkbox"
+                          aria-label={`选择样例 ${s.question}`}
+                          checked={selectedIds.has(s.id)}
+                          onChange={() => toggleSelect(s.id!)}
+                        />
+                      ) : null}
                       <span>
                         [{s.dialect}] {s.question}
                       </span>
@@ -1016,10 +1160,21 @@ export function SemanticCatalogPanel({
               <span>新增值锚点</span>
             </button>
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {renderBatchToolbar(
+              "value_anchors",
+              "值锚点",
+              anchors
+                .slice(0, 100)
+                .map((a) => a.id)
+                .filter((id): id is string => Boolean(id)),
+            )}
+          </div>
           <div className="dp-card overflow-hidden rounded-2xl">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-muted)]">
                 <tr>
+                  <th className="w-8 px-4 py-2">选</th>
                   <th className="px-4 py-2">表名</th>
                   <th className="px-4 py-2">列名</th>
                   <th className="px-4 py-2">库中值</th>
@@ -1030,6 +1185,16 @@ export function SemanticCatalogPanel({
               <tbody className="divide-y divide-[var(--border-hairline)]">
                 {anchors.slice(0, 100).map((a) => (
                   <tr key={a.id ?? `${a.table_fqn}.${a.column_name}.${a.raw_value}`}>
+                    <td className="px-4 py-2">
+                      {a.id ? (
+                        <input
+                          type="checkbox"
+                          aria-label={`选择值锚点 ${a.raw_value}`}
+                          checked={selectedIds.has(a.id)}
+                          onChange={() => toggleSelect(a.id!)}
+                        />
+                      ) : null}
+                    </td>
                     <td className="px-4 py-2 font-mono text-[11px]">{a.table_fqn}</td>
                     <td className="px-4 py-2 font-mono text-[11px]">{a.column_name}</td>
                     <td className="px-4 py-2 font-mono font-semibold">{a.raw_value}</td>
@@ -1103,15 +1268,36 @@ export function SemanticCatalogPanel({
               onChange={(e) => {
                 setImportText(e.target.value);
                 setImportPreview(null);
+                setImportError(null);
               }}
               placeholder="在此粘贴 YAML / JSON 语义资产包，或点击上方按钮上传文件..."
               className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 font-mono text-[11px]"
             />
 
+            {importError ? (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-red-200 bg-[var(--danger-bg)] px-3 py-2.5 text-red-800"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--danger)]" />
+                <span>{importError}</span>
+              </div>
+            ) : null}
+
             {importPreview ? (
-              <div className="rounded-xl border border-teal-200 bg-[var(--accent-soft)] p-3 text-teal-950">
+              <div
+                className={`rounded-xl border p-3 ${
+                  importPreview.warnings.length > 0
+                    ? "border-amber-200 bg-amber-50 text-amber-950"
+                    : "border-teal-200 bg-[var(--accent-soft)] text-teal-950"
+                }`}
+              >
                 <div className="font-semibold">
-                  {importPreview.dry_run ? "预检通过（尚未落库）" : "导入已完成"}
+                  {importPreview.dry_run
+                    ? "预检通过（尚未落库）"
+                    : importPreview.warnings.length > 0
+                      ? "导入已完成（有告警）"
+                      : "导入已完成"}
                 </div>
                 <div className="mt-1 tabular-nums">
                   表：{importPreview.counts.tables ?? 0} · 列：{importPreview.counts.columns ?? 0} ·
@@ -1142,17 +1328,19 @@ export function SemanticCatalogPanel({
                 type="button"
                 disabled={busy}
                 onClick={() => void handleRunImport(true)}
-                className="rounded-xl border border-[var(--border-strong)] bg-white px-3.5 py-1.5 font-medium"
+                className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-white px-3.5 py-1.5 font-medium disabled:opacity-60"
               >
-                预检 (Dry-Run)
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                <span>预检 (Dry-Run)</span>
               </button>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleRunImport(false)}
-                className="rounded-xl bg-[var(--accent-primary)] px-4 py-1.5 font-medium text-white"
+                className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent-primary)] px-4 py-1.5 font-medium text-white disabled:opacity-60"
               >
-                确认幂等导入
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                <span>{busy ? "导入中..." : "确认幂等导入"}</span>
               </button>
             </div>
           </div>

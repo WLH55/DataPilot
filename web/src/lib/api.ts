@@ -760,6 +760,27 @@ export function deleteValueAnchor(anchorId: string): Promise<{ status: string }>
   );
 }
 
+export type SemanticAssetKind =
+  | "tables"
+  | "metrics"
+  | "terms"
+  | "rules"
+  | "fewshots"
+  | "value_anchors";
+
+export function batchDeleteSemanticAssets(payload: {
+  asset_type: SemanticAssetKind;
+  ids: string[];
+}): Promise<{ asset_type: SemanticAssetKind; deleted: number; requested: number }> {
+  return apiFetch<{ asset_type: SemanticAssetKind; deleted: number; requested: number }>(
+    "/api/v1/admin/semantic/batch-delete",
+    {
+      method: "POST",
+      body: payload,
+    },
+  );
+}
+
 export function importSemanticBundle(payload: {
   content: string;
   dry_run: boolean;
@@ -848,6 +869,7 @@ export const api = {
   deleteSemanticFewShot,
   upsertValueAnchor,
   deleteValueAnchor,
+  batchDeleteSemanticAssets,
   importSemanticBundle,
   exportSemanticBundleText,
   rebuildSemanticEmbeddings,

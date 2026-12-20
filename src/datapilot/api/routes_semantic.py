@@ -14,7 +14,7 @@ from datapilot.api.deps import (
     require_csrf,
 )
 from datapilot.api.runtime_reload import build_adapter_for_record
-from datapilot.core.errors import FailClosedError, RecoverableToolError
+from datapilot.core.errors import FailClosedError, RecoverableToolError, RetryableTransientError
 from datapilot.semantic.drafter import SemanticDrafter
 from datapilot.semantic.models import (
     BusinessRule,
@@ -153,6 +153,28 @@ class RebuildEmbeddingsResponse(BaseModel):
     indexed: int
     skipped: int
     total: int
+
+
+SemanticAssetKind = Literal["tables", "metrics", "terms", "rules", "fewshots", "value_anchors"]
+
+
+class SemanticBatchDeleteRequest(BaseModel):
+    """Batch delete request for semantic catalog assets."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    asset_type: SemanticAssetKind
+    ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class SemanticBatchDeleteResponse(BaseModel):
+    """Batch delete outcome counts."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    asset_type: SemanticAssetKind
+    deleted: int
+    requested: int
 
 
 def _require_semantic_store(runtime: WorkbenchRuntime) -> SemanticStore:
@@ -419,9 +441,14 @@ async def commit_datasource_draft(
     if body.rebuild_embeddings and runtime.llm_router is not None:
         if runtime.llm_router.is_embed_configured:
             embed_model = runtime.llm_router.settings.embed_model or ""
-            emb_result = await sem_store.rebuild_embeddings(
-                runtime.llm_router, model_name=embed_model
-            )
+            try:
+                emb_result = await sem_store.rebuild_embeddings(
+                    runtime.llm_router, model_name=embed_model
+                )
+            except (RetryableTransientError, FailClosedError) as exc:
+                warnings.append(
+                    f"语义资产已成功导入，但向量索引重建失败：{exc.message}（可稍后点击「重建向量索引」重试）"
+                )
         else:
             warnings.append("Embed 模型尚未启用，已跳过自动重建向量索引。")
     return DraftCommitResponse(
@@ -861,9 +888,14 @@ async def import_semantic_bundle(
     if body.rebuild_embeddings and runtime.llm_router is not None:
         if runtime.llm_router.is_embed_configured:
             embed_model = runtime.llm_router.settings.embed_model or ""
-            emb_result = await sem_store.rebuild_embeddings(
-                runtime.llm_router, model_name=embed_model
-            )
+            try:
+                emb_result = await sem_store.rebuild_embeddings(
+                    runtime.llm_router, model_name=embed_model
+                )
+            except (RetryableTransientError, FailClosedError) as exc:
+                warnings.append(
+                    f"语义资产已成功导入，但向量索引重建失败：{exc.message}（可稍后点击「重建向量索引」重试）"
+                )
         else:
             warnings.append("Embed 模型尚未启用，已跳过自动重建向量索引。")
     return SemanticImportResponse(
@@ -929,10 +961,45 @@ async def rebuild_semantic_embeddings(
     return RebuildEmbeddingsResponse(**res)
 
 
+@router.post(
+    "/batch-delete",
+    response_model=SemanticBatchDeleteResponse,
+    dependencies=[Depends(require_csrf)],
+)
+async def batch_delete_semantic_assets(
+    body: SemanticBatchDeleteRequest,
+    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
+) -> SemanticBatchDeleteResponse:
+    """Batch-delete selected semantic catalog assets by type and ID list."""
+    sem_store = _require_semantic_store(runtime)
+    deleters = {
+        "tables": sem_store.delete_table,
+        "metrics": sem_store.delete_metric,
+        "terms": sem_store.delete_term,
+        "rules": sem_store.delete_rule,
+        "fewshots": sem_store.delete_fewshot,
+        "value_anchors": sem_store.delete_value_anchor,
+    }
+    delete_fn = deleters[body.asset_type]
+    unique_ids = list(dict.fromkeys(i.strip() for i in body.ids if i.strip()))
+    deleted = 0
+    for asset_id in unique_ids:
+        if await delete_fn(asset_id):
+            deleted += 1
+    return SemanticBatchDeleteResponse(
+        asset_type=body.asset_type,
+        deleted=deleted,
+        requested=len(unique_ids),
+    )
+
+
 __all__ = [
     "DraftCommitRequest",
     "DraftCommitResponse",
     "DraftDatasourceRequest",
+    "SemanticAssetKind",
+    "SemanticBatchDeleteRequest",
+    "SemanticBatchDeleteResponse",
     "DraftDatasourceResponse",
     "DraftPreviewResponse",
     "DraftPreviewTableItem",
