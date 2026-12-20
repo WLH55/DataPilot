@@ -36,13 +36,10 @@ FOUNDATION_TABLES = frozenset(
         "semantic_terms",
         "semantic_metrics",
         "semantic_rules",
-        "semantic_events",
         "value_anchors",
         "semantic_fewshots",
         "semantic_embeddings",
         "data_objects",
-        "user_preferences",
-        "skills",
         "audit_traces",
         "sql_audit_logs",
     }
@@ -63,11 +60,8 @@ STEP4_TABLES = frozenset(
 
 STEP5_GOVERNANCE_TABLES = frozenset(
     {
-        "departments",
-        "department_members",
-        "department_invitations",
-        "department_table_grants",
         "llm_model_configs",
+        "llm_model_profiles",
     }
 )
 
@@ -88,9 +82,9 @@ def _foreign_keys(table: Table) -> dict[str, tuple[str, str | None]]:
     return {fk.parent.name: (fk.target_fullname, fk.ondelete) for fk in table.foreign_keys}
 
 
-def test_metadata_contains_all_28_tables_and_exports_governance_tables() -> None:
+def test_metadata_contains_all_25_tables_and_exports_governance_tables() -> None:
     expected = FOUNDATION_TABLES | STEP4_TABLES | STEP5_GOVERNANCE_TABLES
-    assert len(expected) == 28
+    assert len(expected) == 22
     assert frozenset(METADATA.tables.keys()) == expected
 
     for name in STEP4_TABLES | STEP5_GOVERNANCE_TABLES:
@@ -157,7 +151,6 @@ def test_auth_and_rbac_table_columns_constraints_and_indexes() -> None:
         "role_key",
         "display_name",
         "description",
-        "dept_id",
         "is_system",
         "created_at",
         "updated_at",
@@ -281,7 +274,15 @@ def test_alembic_migration_chain_and_offline_ddl_round_trip() -> None:
     script = ScriptDirectory.from_config(cfg)
 
     heads = script.get_heads()
-    assert heads == ["0003_governance_and_llm_config"]
+    assert heads == ["0005_simplify_core_qa_flow"]
+
+    rev_0005 = script.get_revision("0005_simplify_core_qa_flow")
+    assert rev_0005 is not None
+    assert rev_0005.down_revision == "0004_llm_model_profiles"
+
+    rev_0004 = script.get_revision("0004_llm_model_profiles")
+    assert rev_0004 is not None
+    assert rev_0004.down_revision == "0003_governance_and_llm_config"
 
     rev_0003 = script.get_revision("0003_governance_and_llm_config")
     assert rev_0003 is not None
@@ -294,6 +295,60 @@ def test_alembic_migration_chain_and_offline_ddl_round_trip() -> None:
     rev_0001 = script.get_revision("0001_initial_foundation")
     assert rev_0001 is not None
     assert rev_0001.down_revision is None
+
+    upgrade_0004_buf = io.StringIO()
+    upgrade_0004_ctx = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": upgrade_0004_buf},
+    )
+    with Operations.context(upgrade_0004_ctx):
+        rev_0004.module.upgrade()
+    upgrade_0004_sql = upgrade_0004_buf.getvalue()
+    assert "CREATE TABLE llm_model_profiles" in upgrade_0004_sql
+    assert "ALTER TABLE llm_model_configs ADD COLUMN profile_id" in upgrade_0004_sql
+
+    downgrade_0004_buf = io.StringIO()
+    downgrade_0004_ctx = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": downgrade_0004_buf},
+    )
+    with Operations.context(downgrade_0004_ctx):
+        rev_0004.module.downgrade()
+    downgrade_0004_sql = downgrade_0004_buf.getvalue()
+    assert "DROP TABLE llm_model_profiles" in downgrade_0004_sql
+
+    upgrade_0005_buf = io.StringIO()
+    upgrade_0005_ctx = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": upgrade_0005_buf},
+    )
+    with Operations.context(upgrade_0005_ctx):
+        rev_0005.module.upgrade()
+    upgrade_0005_sql = upgrade_0005_buf.getvalue()
+    for tbl in (
+        "department_table_grants",
+        "department_invitations",
+        "department_members",
+        "departments",
+        "user_preferences",
+        "skills",
+        "semantic_events",
+    ):
+        assert f"DROP TABLE IF EXISTS {tbl}" in upgrade_0005_sql
+    assert "ALTER TABLE roles DROP COLUMN IF EXISTS dept_id" in upgrade_0005_sql
+
+    downgrade_0005_buf = io.StringIO()
+    downgrade_0005_ctx = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": downgrade_0005_buf},
+    )
+    with Operations.context(downgrade_0005_ctx):
+        rev_0005.module.downgrade()
+    downgrade_0005_sql = downgrade_0005_buf.getvalue()
+    assert "CREATE TABLE departments" in downgrade_0005_sql
+    assert "CREATE TABLE user_preferences" in downgrade_0005_sql
+    assert "CREATE TABLE skills" in downgrade_0005_sql
+    assert "CREATE TABLE semantic_events" in downgrade_0005_sql
 
     module = rev_0002.module
 

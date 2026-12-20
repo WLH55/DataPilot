@@ -2,13 +2,8 @@ export type ChartType =
   | "line"
   | "bar"
   | "stacked_bar"
-  | "stacked_area"
   | "pie"
   | "dual_axis"
-  | "funnel"
-  | "waterfall"
-  | "heatmap"
-  | "scatter"
   | "table"
   | "kpi_card";
 
@@ -16,13 +11,8 @@ export const ALL_CHART_TYPES: readonly ChartType[] = [
   "line",
   "bar",
   "stacked_bar",
-  "stacked_area",
   "pie",
   "dual_axis",
-  "funnel",
-  "waterfall",
-  "heatmap",
-  "scatter",
   "table",
   "kpi_card",
 ] as const;
@@ -49,27 +39,16 @@ export interface ChartSpec {
   obj_id: string;
   title: string;
   encodings: ChartEncodings;
-  template_id?: string | null;
   note?: string | null;
 }
 
 export interface ChartBlockPayload {
   spec: ChartSpec;
   eligible_chart_types: ChartType[];
-  template_config?: Record<string, unknown> | null;
   caption?: string;
 }
 
-export type RequestedMode = "auto" | "fast" | "deep";
-export type ResolvedMode = "fast" | "deep";
-export type TurnStatus = "ok" | "refused" | "interrupted" | "cancelled" | "error";
-export type JudgeStatus =
-  | "skipped"
-  | "passed"
-  | "revised_passed"
-  | "residual_warning"
-  | "unavailable";
-export type OutlineAction = "approve" | "revise" | "cancel";
+export type TurnStatus = "ok" | "refused" | "error";
 export type SqlEventDecision =
   | "allowed"
   | "blocked"
@@ -92,41 +71,6 @@ export interface SqlExecutionEventPayload {
   error_code?: string | null;
 }
 
-export interface AnalysisOutline {
-  objective: string;
-  planned_steps: string[];
-  target_tables: string[];
-  target_metrics: string[];
-  planned_charts: string[];
-  caveats: string[];
-}
-
-export interface OutlineDecision {
-  action: OutlineAction;
-  feedback?: string;
-}
-
-export interface AskUserPayload {
-  question: string;
-  options: string[];
-  reason: string;
-}
-
-export interface AskUserDecision {
-  answer?: string;
-  cancelled: boolean;
-}
-
-export interface PendingInterrupt {
-  kind?: "outline_interrupt" | "ask_user_interrupt" | string;
-  event_type?: "outline_interrupt" | "ask_user_interrupt" | string;
-  trace_id?: string;
-  question?: string;
-  outline?: AnalysisOutline | null;
-  ask_user?: AskUserPayload | null;
-  payload?: Record<string, unknown> | null;
-}
-
 export type UserStatus = "pending_approval" | "active" | "rejected" | "disabled";
 export type FilterScalar = string | number | boolean;
 
@@ -143,17 +87,6 @@ export interface TableGrantSummary {
   row_filters: RowFilterSummary[];
 }
 
-export type DepartmentMemberRole = "owner" | "admin" | "member";
-
-export interface DepartmentMembershipSummary {
-  dept_id: string;
-  dept_key: string;
-  display_name: string;
-  description: string;
-  member_role: DepartmentMemberRole;
-  joined_at: string;
-}
-
 export interface AuthUser {
   id: string;
   email: string;
@@ -165,19 +98,6 @@ export interface AuthUser {
   status: UserStatus;
   roles: string[];
   table_grants_summary: TableGrantSummary[];
-  departments?: DepartmentMembershipSummary[];
-  managed_departments?: DepartmentMembershipSummary[];
-}
-
-export interface SetupStatusResponse {
-  needs_setup: boolean;
-}
-
-export interface SetupAdminRequest {
-  email: string;
-  display_name: string;
-  password: string;
-  initial_department_name?: string;
 }
 
 export interface DemoAccountHint {
@@ -193,23 +113,6 @@ export interface LoginRequest {
   password: string;
 }
 
-export interface RegisterRequest {
-  email: string;
-  display_name: string;
-  password: string;
-  invite_code?: string;
-  requested_dept?: string;
-  apply_reason?: string;
-}
-
-export interface ProvenanceEntry {
-  token: string;
-  value: number;
-  source: string;
-  obj_id: string;
-  column: string;
-}
-
 export type DataRow = Record<string, unknown>;
 
 export interface ObjectRowsResponse {
@@ -219,45 +122,8 @@ export interface ObjectRowsResponse {
   total_rows: number;
   offset: number;
   limit: number;
-  is_snapshot: boolean;
-  snapshot_created_at: string | null;
   truncated: boolean;
 }
-
-export type PreferenceScope = "user" | "department";
-export type PreferenceStatus = "proposed" | "active" | "superseded" | "dormant";
-export type PreferenceSourceLevel = "current_instruction" | "user" | "department";
-
-export interface UserPreferenceRecord {
-  id: string;
-  scope: PreferenceScope;
-  owner_id: string;
-  preference_key: string;
-  preference_value: unknown;
-  description: string;
-  status: PreferenceStatus;
-  superseded_by: string | null;
-  created_at: string;
-  confirmed_at: string | null;
-  last_used_at: string;
-  updated_at: string;
-}
-
-export interface ResolvedPreferenceRecord {
-  preference_key: string;
-  preference_value: unknown;
-  source_level: PreferenceSourceLevel;
-  preference_id: string | null;
-  description: string;
-}
-
-export interface PreferencesResponse {
-  user_preferences: UserPreferenceRecord[];
-  department_preferences: UserPreferenceRecord[];
-  resolved: ResolvedPreferenceRecord[];
-}
-
-export type ProposedPreferenceItem = string | UserPreferenceRecord;
 
 export interface ChatTurnRecord {
   id: string;
@@ -266,19 +132,13 @@ export interface ChatTurnRecord {
   turn_index: number;
   trace_id: string;
   question: string;
-  requested_mode: RequestedMode;
-  resolved_mode: ResolvedMode;
   status: TurnStatus;
   summary_text: string;
   report_markdown: string;
   is_report: boolean;
   report_title: string;
-  judge_status: JudgeStatus;
-  risk_banner: string | null;
   sql_events: SqlExecutionEventPayload[];
   chart_blocks: ChartBlockPayload[];
-  provenance: ProvenanceEntry[];
-  proposed_preferences: ProposedPreferenceItem[];
   active_obj_ids: string[];
   token_usage?: Record<string, number>;
   latency_ms?: number;
@@ -288,9 +148,7 @@ export interface ChatTurnRecord {
 export interface ChatSessionSummary {
   session_id: string;
   title: string;
-  last_mode: RequestedMode;
   status: string;
-  pending_interrupt?: PendingInterrupt | null;
   turn_count?: number;
   created_at: string;
   updated_at: string;
@@ -299,19 +157,6 @@ export interface ChatSessionSummary {
 export interface ChatSessionDetail extends ChatSessionSummary {
   dept_id?: string;
   turns: ChatTurnRecord[];
-}
-
-export interface ReportSummary {
-  turn_id: string;
-  session_id: string;
-  report_title: string;
-  question: string;
-  resolved_mode: ResolvedMode;
-  judge_status: JudgeStatus;
-  risk_banner: string | null;
-  chart_count: number;
-  has_snapshot?: boolean;
-  created_at: string;
 }
 
 export interface CatalogTableSummary {
@@ -339,16 +184,10 @@ export interface CatalogSummary {
 
 export type SseEventName =
   | "session_ready"
-  | "mode_selected"
-  | "answerable_checked"
   | "step_started"
   | "tool_called"
   | "sql_executed"
   | "chart_block"
-  | "compaction_applied"
-  | "outline_interrupt"
-  | "ask_user_interrupt"
-  | "verification_status"
   | "final_report"
   | "turn_saved"
   | "error"
@@ -363,16 +202,6 @@ export interface SseEvent<T = Record<string, unknown>> {
 export interface ChatStreamRequest {
   session_id?: string | null;
   question: string;
-  mode?: RequestedMode;
-  auto_approve_outline?: boolean;
-  current_instructions?: Record<string, unknown>;
-}
-
-export interface ChatResumeRequest {
-  session_id: string;
-  interrupt_kind?: "outline_interrupt" | "ask_user_interrupt";
-  outline_decision?: OutlineDecision;
-  ask_user_decision?: AskUserDecision;
 }
 
 export interface UserRlsScopeInput {
@@ -409,17 +238,6 @@ export interface AdminUserItem {
   updated_at?: string;
 }
 
-export interface ApproveUserRequest {
-  dept_id: string;
-  role_ids: string[];
-  rls_scopes?: UserRlsScopeInput[];
-  is_admin?: boolean;
-}
-
-export interface RejectUserRequest {
-  reason?: string;
-}
-
 export interface UpdateUserPermissionsRequest {
   dept_id?: string;
   role_ids?: string[];
@@ -446,7 +264,6 @@ export interface RolePolicyItem {
   role_key: string;
   display_name: string;
   description: string;
-  dept_id?: string | null;
   is_system: boolean;
   table_grants: RoleTableGrantPolicy[];
 }
@@ -471,6 +288,16 @@ export interface SqlAuditLogItem {
   created_at: string;
 }
 
+export interface AuditSpanItem {
+  name?: string;
+  span_id?: string;
+  parent_span_id?: string | null;
+  status?: string;
+  error_code?: string | null;
+  duration_ms?: number;
+  attributes?: Record<string, unknown>;
+}
+
 export interface AuditTraceItem {
   trace_id: string;
   session_id: string;
@@ -484,6 +311,7 @@ export interface AuditTraceItem {
   prompt_tokens: number;
   completion_tokens: number;
   latency_ms: number;
+  spans_json?: AuditSpanItem[];
   started_at: string;
   finished_at: string | null;
 }
@@ -525,64 +353,6 @@ export interface PaginatedResponse<T> {
   total: number;
   offset: number;
   limit: number;
-}
-
-// --- Two-Tier Department Governance ---
-
-export interface DepartmentRecord {
-  id: string;
-  dept_key: string;
-  display_name: string;
-  description: string;
-  created_by: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface AdminDepartmentItem extends DepartmentRecord {
-  member_count: number;
-  table_grant_count: number;
-}
-
-export interface MyDepartmentsResponse {
-  active_dept_id: string;
-  items: DepartmentMembershipSummary[];
-}
-
-export interface DepartmentMemberDetail {
-  dept_id: string;
-  user_id: string;
-  email: string;
-  display_name: string;
-  is_admin: boolean;
-  status: UserStatus;
-  member_role: DepartmentMemberRole;
-  joined_at: string;
-  role_ids: string[];
-  roles: string[];
-}
-
-export interface DepartmentInvitationItem {
-  id: string;
-  dept_id: string;
-  code: string;
-  created_by: string;
-  max_uses: number | null;
-  used_count: number;
-  expires_at: string | null;
-  revoked_at: string | null;
-  created_at: string;
-}
-
-export interface DepartmentTableGrantItem {
-  id?: string;
-  dept_id?: string;
-  table_fqn: string;
-  allowed_columns: string[];
-  pii_columns: string[];
-  allow_all_columns: boolean;
-  created_at?: string | null;
-  updated_at?: string | null;
 }
 
 export interface AdminCreateUserRequest {
@@ -655,10 +425,43 @@ export interface DatasourceProbeResponse {
 // --- Unified 4-Role Models ---
 
 export type LlmRoleSlot = "default" | "reasoning" | "fast" | "embed" | "judge";
+export type ModelProfileType = "chat" | "embedding";
+
+export interface ModelProfileSummary {
+  id: string;
+  name: string;
+  model_type: ModelProfileType;
+  base_url: string;
+  model: string;
+  has_api_key: boolean;
+  api_key_preview: string | null;
+  timeout_sec: number | null;
+  max_retries: number | null;
+  description: string;
+  bound_roles: LlmRoleSlot[];
+  created_by: string;
+  updated_by: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface ModelProfileUpsertPayload {
+  name: string;
+  model_type: ModelProfileType;
+  base_url: string;
+  api_key?: string | null;
+  clear_api_key?: boolean;
+  model: string;
+  timeout_sec?: number | null;
+  max_retries?: number | null;
+  description?: string;
+}
 
 export interface ModelSlotSummary {
   role_key: LlmRoleSlot;
   enabled: boolean;
+  profile_id: string | null;
+  bound_profile_name: string | null;
   base_url: string | null;
   model: string | null;
   has_api_key: boolean;
@@ -682,6 +485,7 @@ export interface EmbedIndexStatus {
 }
 
 export interface ModelsConfigResponse {
+  profiles: ModelProfileSummary[];
   slots: ModelSlotSummary[];
   embed_index_status: EmbedIndexStatus;
   embed_rebuild_recommended: boolean;
@@ -690,6 +494,7 @@ export interface ModelsConfigResponse {
 export interface ModelSlotInputPayload {
   role_key: LlmRoleSlot;
   enabled: boolean;
+  profile_id?: string | null;
   base_url?: string | null;
   api_key?: string | null;
   clear_api_key?: boolean;
@@ -851,6 +656,53 @@ export interface DraftDatasourceResponse {
   value_anchors_upserted: number;
   drifted_tables: number;
   errors: string[];
+}
+
+export type DraftSyncState = "new" | "unchanged" | "drifted";
+
+export interface DraftPreviewTableItem {
+  table: SemanticTableFull;
+  sync_state: DraftSyncState;
+  existing_table_id: string | null;
+  existing_status: string | null;
+  added_columns: string[];
+  removed_columns: string[];
+}
+
+export interface DraftPreviewResponse {
+  datasource_id: string;
+  datasource_name: string;
+  dialect: string;
+  tables: DraftPreviewTableItem[];
+  anchors: ValueAnchorItem[];
+  sampling_circuit_opened: boolean;
+  errors: string[];
+}
+
+export interface DraftCommitRequest {
+  tables: SemanticTableFull[];
+  anchors: ValueAnchorItem[];
+  target_status: "draft" | "certified";
+  rebuild_embeddings?: boolean;
+}
+
+export interface AffectedMetricNotice {
+  id: string;
+  name: string;
+  display_name: string;
+  table_fqn: string;
+}
+
+export interface DraftCommitResponse {
+  datasource_id: string;
+  target_status: "draft" | "certified";
+  tables_committed: number;
+  columns_committed: number;
+  value_anchors_upserted: number;
+  drifted_tables: number;
+  affected_metrics?: AffectedMetricNotice[];
+  warnings: string[];
+  embedding_result?: RebuildEmbeddingsResponse | null;
 }
 
 export interface SemanticImportResponse {

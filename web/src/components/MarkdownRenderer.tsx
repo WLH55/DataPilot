@@ -1,93 +1,42 @@
 "use client";
 
-import { Children, isValidElement, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { segmentTextWithProvenance } from "@/lib/provenance";
-import type { ProvenanceEntry } from "@/lib/types";
 
 interface MarkdownRendererProps {
   content: string;
-  provenance?: readonly ProvenanceEntry[];
-  onProvenanceClick?: (entry: ProvenanceEntry) => void;
   compact?: boolean;
 }
 
-function annotateChildren(
-  children: ReactNode,
-  provenance: readonly ProvenanceEntry[],
-  onProvenanceClick?: (entry: ProvenanceEntry) => void,
-): ReactNode {
-  if (provenance.length === 0) {
-    return children;
-  }
-
-  return Children.map(children, (child, idx) => {
-    if (typeof child === "string") {
-      const segments = segmentTextWithProvenance(child, provenance);
-      if (segments.length === 1 && segments[0].kind === "text") {
-        return child;
-      }
-      return segments.map((seg, segIdx) => {
-        if (seg.kind === "provenance" && seg.entry) {
-          const entry = seg.entry;
-          return (
-            <button
-              key={`prov-${idx}-${segIdx}-${entry.obj_id}-${entry.token}`}
-              type="button"
-              onClick={() => onProvenanceClick?.(entry)}
-              title={`已核验来源：${entry.obj_id}.${entry.column || entry.source}（点击定位明细行）`}
-              className="dp-provenance-chip"
-            >
-              {seg.text}
-            </button>
-          );
-        }
-        return <span key={`txt-${idx}-${segIdx}`}>{seg.text}</span>;
-      });
-    }
-    if (isValidElement(child)) {
-      return child;
-    }
-    return child;
-  });
-}
-
-export function MarkdownRenderer({
-  content,
-  provenance = [],
-  onProvenanceClick,
-  compact = false,
-}: MarkdownRendererProps) {
-  const wrap = (children: ReactNode) =>
-    annotateChildren(children, provenance, onProvenanceClick);
-
+export function MarkdownRenderer({ content, compact = false }: MarkdownRendererProps) {
   const components: Components = {
     h1: ({ children }) => (
       <h1
         className={`${compact ? "mt-3 mb-1.5 text-base" : "mt-5 mb-2.5 text-lg"} font-semibold tracking-tight text-[var(--text-primary)] first:mt-0`}
       >
-        {wrap(children)}
+        {children}
       </h1>
     ),
     h2: ({ children }) => (
       <h2
         className={`${compact ? "mt-3 mb-1.5 text-sm" : "mt-5 mb-2 text-base"} font-semibold tracking-tight text-[var(--text-primary)] first:mt-0`}
       >
-        {wrap(children)}
+        {children}
       </h2>
     ),
     h3: ({ children }) => (
       <h3
         className={`${compact ? "mt-2.5 mb-1 text-sm" : "mt-4 mb-1.5 text-sm"} font-semibold text-[var(--text-primary)] first:mt-0`}
       >
-        {wrap(children)}
+        {children}
       </h3>
     ),
     p: ({ children }) => (
-      <p className={`${compact ? "my-1.5 text-sm" : "my-2.5 text-sm"} leading-6 text-[var(--text-primary)] first:mt-0 last:mb-0`}>
-        {wrap(children)}
+      <p
+        className={`${compact ? "my-1.5 text-sm" : "my-2.5 text-sm"} leading-6 text-[var(--text-primary)] first:mt-0 last:mb-0`}
+      >
+        {children}
       </p>
     ),
     ul: ({ children }) => (
@@ -100,11 +49,11 @@ export function MarkdownRenderer({
         {children}
       </ol>
     ),
-    li: ({ children }) => <li className="pl-0.5">{wrap(children)}</li>,
+    li: ({ children }) => <li className="pl-0.5">{children}</li>,
     strong: ({ children }) => (
-      <strong className="font-semibold text-[var(--text-primary)]">{wrap(children)}</strong>
+      <strong className="font-semibold text-[var(--text-primary)]">{children}</strong>
     ),
-    em: ({ children }) => <em className="italic">{wrap(children)}</em>,
+    em: ({ children }) => <em className="italic">{children}</em>,
     blockquote: ({ children }) => (
       <blockquote className="my-2.5 rounded-r-lg border-l-3 border-[var(--accent-primary)] bg-[var(--bg-canvas)] px-3.5 py-2 text-sm text-[var(--text-secondary)]">
         {children}
@@ -146,12 +95,12 @@ export function MarkdownRenderer({
     tr: ({ children }) => <tr className="hover:bg-[var(--bg-canvas)]/60">{children}</tr>,
     th: ({ children }) => (
       <th className="whitespace-nowrap border-b border-[var(--border-hairline)] px-3 py-2 font-semibold">
-        {wrap(children)}
+        {children}
       </th>
     ),
     td: ({ children }) => (
       <td className="tabular-nums whitespace-nowrap px-3 py-2 text-[var(--text-primary)]">
-        {wrap(children)}
+        {children}
       </td>
     ),
     hr: () => <hr className="my-4 border-[var(--border-hairline)]" />,
@@ -159,14 +108,14 @@ export function MarkdownRenderer({
       const safeHref =
         href && /^(https?:\/\/|mailto:|\/(?!\/))/i.test(href.trim()) ? href.trim() : undefined;
       if (!safeHref) {
-        return <span>{children}</span>;
+        return <span className="underline decoration-dotted">{children}</span>;
       }
       return (
         <a
           href={safeHref}
-          target={safeHref.startsWith("/") ? undefined : "_blank"}
-          rel={safeHref.startsWith("/") ? undefined : "noopener noreferrer"}
-          className="font-medium text-[var(--accent-primary)] underline decoration-teal-600/40 underline-offset-2 hover:text-[var(--accent-hover)]"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-[var(--accent-primary)] underline decoration-teal-600/40 underline-offset-2 hover:text-[var(--accent-hover)]"
         >
           {children}
         </a>
@@ -175,7 +124,7 @@ export function MarkdownRenderer({
   };
 
   return (
-    <div className="min-w-0 break-words">
+    <div className="max-w-none break-words">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
         {content}
       </ReactMarkdown>

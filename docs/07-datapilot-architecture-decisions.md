@@ -2,7 +2,7 @@
 
 > **文档说明**：本文完整沉淀 DataPilot 整体架构设计构思过程（涵盖多轮第一性原理深度访谈、独立同行评审 Peer Critique 暴露的 P0 硬伤，以及反过度设计裁剪）中敲定的 **10 项核心架构决策（ADR-01 ~ ADR-10）**，并同步记录 **MVP Steps 1–4 实装后的定型细化与阶段状态**，保留“为什么这么选、放弃了什么、当前实际如何落地”的长期组织记忆。  
 > **关联架构文档**：[06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md)  
-> **记录日期**：2026-12-18（2026-12-20 按 21 份已归档 OpenSpec 与 MVP Steps 1–4 代码校准）
+> **记录日期**：2026-12-18（2026-12-20 经 `simplify-to-core-qa-flow` 主链路收缩校准）
 
 ---
 
@@ -39,7 +39,7 @@
   1. 认证层 MVP 落地为本地邮箱 + `hashlib.scrypt` 注册审批（`pending_approval` 零权限）+ 纯 `HttpOnly; SameSite=Lax` 不透明 Cookie（`dp_session`，PG 存 SHA-256 哈希，禁用 Bearer Token）+ 双锁 CSRF（`Origin` + `X-Requested-With: DataPilot`），预留 `AuthProvider` 协议对接未来企业 SSO/IM。
   2. 权限拆分为角色级表/列/PII/`required_rls_columns`（`role_table_grants`）与用户级 `user_rls_scopes`，缺必填 RLS 列整表 Fail-Closed 剔除，多角色合并时 `pii_columns` 取并集绝不弱化。
   3. `RowFilter` 限定结构化 `eq`/`in`（禁自由 SQL 字符串），`TableGrant.allowed_columns` 禁 `*`；数据源密码采用 `MultiFernet` 多密钥轮换加密。
-  4. 零用户 `/setup` 与二级部门表上限治理正在 `platform-governance-console` 中演进。
+  4. **2026-12-20 收缩校准（`simplify-to-core-qa-flow`）**：删除部门两级治理（4 张表与 `roles.dept_id`，同时消除 2 处越权漏洞）、`/setup`、`/register` 与注册审批流；改为 `.env` 引导管理员登录，并由管理员通过 `create_user_with_access` 单事务创建账号、分配角色与用户级 RLS。
 
 ---
 
@@ -53,7 +53,7 @@
 - **最终决策**：独立部署**单套轻量 PostgreSQL 17（启用 `pgvector` `halfvec` + `pg_trgm`）**一库全包应用业务库、RBAC/RLS、LangGraph 原生 `AsyncPostgresSaver`、合规审计表、OTel Trace 表与语义混合检索索引；进程内嵌入式 DuckDB 专注查数后的二次计算。
 - **影响与约束（MVP 实装校准）**：
   1. **单表逻辑隔离替代 5 物理表**：实际采用单张 `semantic_embeddings` 表（不固定维度的 `HALFVEC()` + `dimensions` + `collection` 字段逻辑隔离 `table`/`column`/`term`/`metric`/`fewshot` 5 集合），支持零迁移切换不同维度 Embedding 模型；万行内直接顺序余弦扫描，规模增长后再按固定维度追加 HNSW 表达式索引；高频审计日志独立落在 `audit_traces`/`sql_audit_logs`，不污染检索表。
-  2. **23 张业务表 + 独立 Checkpointer 池**：当前 Alembic 包含 `0001_initial_foundation`（15 表）与 `0002_auth_rbac_and_workbench`（8 表）共 **23 张业务表**；`AsyncPostgresSaver` 及其专用 `psycopg_pool.AsyncConnectionPool` 收敛在 `db/checkpointer.py` 注入给 `agent/`，保证 `agent/` 零 `db/` 直接依赖。
+  2. **22 张业务表（`0001`–`0005`）**：经增量迁移 `0005_simplify_core_qa_flow` 移除部门 4 表、`user_preferences`、`skills`、`semantic_events` 及 `roles.dept_id`；同时移除 `db/checkpointer.py` 与 `langgraph-checkpoint-postgres` 依赖，对话历史直接从 `chat_turns` 加载。
 
 ---
 
@@ -71,7 +71,7 @@
   4. 工具双份输出：喂给 LLM 最多前 40 行摘要（防爆上下文），全量 Parquet 供给前端、DuckDB 与沙箱。
 - **MVP 实装校准（Step 1 & Step 4）**：
   1. `DuckDBEngine` **弃用** DuckDB 内 `read_parquet`，改为 Python 侧 `ParquetStore.read_arrow_table()` 防路径穿越校验后，创建全程 `enable_external_access=false` 的 `:memory:` 实例并零拷贝 `conn.register(obj_id, arrow_table)`（AST 同时禁止 DuckDB 侧外部文件函数）。
-  2. 新增 PG **历史报告冻结快照**（`chat_turns.chart_snapshots_json`，单对象上限 2,000 行），解决 24h Parquet TTL 清理后历史报告依然可读、可 0ms 切图的问题。
+  2. **2026-12-20 收缩校准**：移除冻结报告快照（`chart_snapshots_json` 不再写入/读取）；当 Parquet 过期或缺失时，`/objects/{obj_id}/rows` 直接返回 HTTP `410 OBJECT_EXPIRED` 并提示用户重新提问。保留无状态 `:memory:` DuckDB 用于跨 Doris/MySQL 与双事实表二次计算。
   3. 当前 `ParquetStore` 仅支持本地文件系统；多机共享盘/PG 后端、PyMySQL 受控连接池与上传 CSV 拼表列为 Phase 2。
 
 ---
@@ -122,10 +122,9 @@
   2. **极简内核 + `HarnessPolicy` 双模**：基于 LangGraph + `AsyncPostgresSaver` 运行统一零业务逻辑 ReAct 内核（前置 `check_answerable` 预检、动态 `PromptComposer`、恢复时 `reconcile_dangling_tool_calls()` 防 HTTP 400 锁死、5 类外置硬刹车）；通过切换 `FastPolicy`（12 步上限、无大模型裁判、必过 0-Token 数字核查）与 `DeepPolicy`（25 步上限、大纲 HITL、独立 `Self-Judge`）覆盖快/慢双场景。
   3. **三层解耦扩展**：固定 7~8 个通用原子 Tools + 热插拔 Skills（图表模板 Skill + 分析方法 SOP）+ 数据驱动语义层。
   4. **六大组合设计模式**：Routing + Guardrailed ReAct + Plan-and-Execute/HITL + Progressive Disclosure + CodeAct/Data-Native + Evaluator–Optimizer（+ 可选 Orchestrator–Workers）。
-- **MVP 实装校准（Step 3）**：
-  1. 当前已落地固定 **7 个原子工具**（不含 `run_python_sandbox`）、**6+1 硬刹车**（原 5 类 + `max_sql_retries=3` + Deep 大纲修订上限 3）以及 **`Self-Judge` 独立子体**（残余风险或裁判不可用时保留已过 0-Token 报告并前置可见风险横幅）。
-  2. 路由采用**显式优先（`fast`/`deep`）+ `auto` 路由**；Fast 允许加载图表模板、仅禁用 `ANALYSIS` SOP；Deep 大纲在 `retrieve_context` 锚定后生成（支持 `auto_approve_outline` 无头评测）；流式执行实时透传 `sql_executed`，正文须经后置校验通过后流出。
-  3. `Explore` 与 `Parallel Worker` 子体留作 Phase 2。
+- **2026-12-20 收缩校准（`simplify-to-core-qa-flow`）**：
+  1. 重写为极简 **2 节点（`model ⇄ tools`）** LangGraph ReAct 内核，移除 `Fast/Deep` 拆模、HITL 大纲确认、`ask_user`、`Self-Judge` 与 `AsyncPostgresSaver`；
+  2. 固定 **4 个原子工具**（`retrieve_context`、`run_warehouse_sql`、`run_duckdb_sql`、`render_report_block`），并收敛为 **3 道硬刹车**（`max_steps=15`、`max_sql_retries=3`、`max_consecutive_repeats=2`），循环末尾保留 0-Token 数字溯源钩子。
 
 ---
 
@@ -140,9 +139,7 @@
   1. **双层硬预算**：总上下文按真实中文 Tokenizer 计 Token（保护核心语义/口径桶永不先裁，超 60% 折叠早期试错、无损保留存活 `DataObject` 血缘）；单次工具输出上限 8,000 字符 / 40 行，`retrieve_context` 单次打包返回。
   2. **显式可控三层记忆 + 严格冲突优先级**：`权限红线 > 企业认证口径 > 本次指令 > 个人确认偏好 > 部门默认偏好`。个人/部门偏好须经「AI 提议 + 用户点确认」生效，界面可见可随时开关；企业口径纠偏严禁进入个人记忆。
   3. **4 类分类过期**：Parquet `DataObject` TTL + 跨天标脏；偏好冲突 `superseded` 覆盖 + 90 天冷门休眠；指标/Few-shot/缓存强绑定版本与字段指纹一键联动失效；业务事件按查询时间窗硬过滤。
-- **MVP 实装校准（Step 2 & Step 3）**：
-  1. Prompt 固定 3 段（静态前缀 / 受保护工作记忆板 / 可压缩历史）保 KV-Cache；60% 压缩按三级梯度执行（T1 Parquet 外置 → T2 0-Token 观察掩码保留近 3 轮 → T3 `Fast` 4 段滚动摘要）；血缘重算支持 `replaces_obj_id` 局部失效下游。
-  2. 偏好防篡改落地为**方案 B 纵深防御**：`propose_memory` 强制 4 类白名单前缀（`display./report./filter./format.`）+ `<=120` 字符短值禁公式 + `semantic_metrics` 跨表撞库 + `memory/` 14 个保留命名空间黑名单。
+- **2026-12-20 收缩校准（`simplify-to-core-qa-flow`）**：移除 `memory/preferences.py`、`propose_memory` 工具与 `user_preferences` 表；`memory/` 仅保留 `DataObject` 血缘记录。`PromptComposer` 按 `TokenCounter` 预算裁剪最早历史，聚焦核心问答上下文稳定性。
 
 ---
 
@@ -156,9 +153,9 @@
 - **最终决策**：
   1. **按需无网络容器沙箱池**：预热 Docker/K8s 无网络容器池（可选 gVisor），只读挂载 Parquet、限资源超时；**90% 日常查询仅走 Doris/MySQL + DuckDB SQL 不启动沙箱**，仅当 AI 判断需要自定义 Python 分析时主动调用 `run_python_sandbox`。未来高频算法可封装工具函数预装进沙箱镜像供 `import`。
   2. **计算与渲染解耦 + 图表资格矩阵**：AI 仅输出经 Pydantic 校验的**纯数据 `ChartSpec`**（严禁 JS 函数），前端安全渲染器组装 ECharts；前端依据列类型与三态可加性维护**图表资格矩阵**（防把留存率切进饼图/堆叠图），合法常规图表复用前端 `obj_id` 数据 **0ms 瞬切**；专业分析图表模板作为热更新 Skill（`skills/charts/<skill_key>.md` + `<skill_key>.json`）随时维护。
-- **MVP 实装校准（Step 1–Step 4）**：
-  1. 已落地：`ChartSpec` 统一使用 `obj_id` + 12 类 `ChartType` + 后端 `core/contracts.py` 单一事实源资格矩阵 + `SkillRegistry`（置于 `semantic/`，严格 4 级优先级 `user > department > enterprise > builtin`，出厂 4 套图表 + 3 套分析 SOP）。
-  2. Phase 2 规划：`sandbox/` 无网容器池、`run_python_sandbox` 工具及后台 Skill 上传 UI 与重算切图。
+- **2026-12-20 收缩校准（`simplify-to-core-qa-flow`）**：
+  1. `ChartType` 从 12 类收敛为 **7 类**（`line`/`bar`/`stacked_bar`/`pie`/`dual_axis`/`kpi_card`/`table`），继续保持纯数据 `ChartSpec` 与后端单一事实源资格矩阵；
+  2. 移除 `sandbox/` 占位目录、`semantic/skills.py`、`skills/` 目录与 `skills` 表，待有明确复杂统计或模板需求时再单独引入。
 
 ---
 

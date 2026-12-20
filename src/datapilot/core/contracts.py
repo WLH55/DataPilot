@@ -62,13 +62,8 @@ class ChartType(StrEnum):
     LINE = "line"
     BAR = "bar"
     STACKED_BAR = "stacked_bar"
-    STACKED_AREA = "stacked_area"
     PIE = "pie"
     DUAL_AXIS = "dual_axis"
-    FUNNEL = "funnel"
-    WATERFALL = "waterfall"
-    HEATMAP = "heatmap"
-    SCATTER = "scatter"
     TABLE = "table"
     KPI_CARD = "kpi_card"
 
@@ -91,7 +86,7 @@ class DataObjectMeta(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     obj_id: SafeText
-    source_kind: Literal["warehouse", "duckdb", "sandbox", "upload"]
+    source_kind: Literal["warehouse", "duckdb", "upload"]
     upstream_ids: tuple[str, ...] = ()
     filter_signature: str = ""
     parquet_uri: SafeText
@@ -154,7 +149,6 @@ def eligible_chart_types(meta: DataObjectMeta, enc: ChartEncodings) -> tuple[Cha
         LogicalDataType.DIMENSION,
         LogicalDataType.BOOLEAN,
     )
-    x_num = x_col is not None and x_col.data_type is LogicalDataType.NUMERIC
     all_add = bool(metrics) and all(c.additivity is Additivity.ADDITIVE for c in metrics)
     can_stack = (
         bool(y_cols)
@@ -173,19 +167,10 @@ def eligible_chart_types(meta: DataObjectMeta, enc: ChartEncodings) -> tuple[Cha
         eligible.extend((ChartType.LINE, ChartType.BAR))
     if (x_temp or x_cat) and can_stack and has_stack_dim:
         eligible.append(ChartType.STACKED_BAR)
-    if x_temp and can_stack and has_stack_dim:
-        eligible.append(ChartType.STACKED_AREA)
-    if x_cat and len(y_cols) == 1 and not y2_cols and enc.series is None:
-        if all_add:
-            eligible.extend((ChartType.PIE, ChartType.WATERFALL))
-        if y_cols[0].additivity is not Additivity.NON_ADDITIVE:
-            eligible.append(ChartType.FUNNEL)
+    if x_cat and len(y_cols) == 1 and not y2_cols and enc.series is None and all_add:
+        eligible.append(ChartType.PIE)
     if (x_temp or x_cat) and y_cols and y2_cols:
         eligible.append(ChartType.DUAL_AXIS)
-    if x_col is not None and enc.series is not None and len(y_cols) == 1 and not y2_cols:
-        eligible.append(ChartType.HEATMAP)
-    if x_num and len(y_cols) == 1 and not y2_cols:
-        eligible.append(ChartType.SCATTER)
     eligible.append(ChartType.TABLE)
     return tuple(eligible)
 

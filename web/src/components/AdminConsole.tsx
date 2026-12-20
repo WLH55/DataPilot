@@ -6,7 +6,6 @@ import {
   Activity,
   ArrowLeft,
   BookOpenCheck,
-  Building2,
   CheckCircle2,
   Cpu,
   Database,
@@ -17,7 +16,6 @@ import {
 import { DataPilotMark } from "@/components/AuthShell";
 import { AuditPanel } from "@/components/admin/AuditPanel";
 import { DatasourcesPanel } from "@/components/admin/DatasourcesPanel";
-import { DepartmentsPanel } from "@/components/admin/DepartmentsPanel";
 import { ModelsPanel } from "@/components/admin/ModelsPanel";
 import { SemanticCatalogPanel } from "@/components/admin/SemanticCatalogPanel";
 import { UsersRolesPanel } from "@/components/admin/UsersRolesPanel";
@@ -28,19 +26,14 @@ interface AdminConsoleProps {
   onLogout: () => Promise<void>;
 }
 
-type AdminSection =
-  | "datasources"
-  | "models"
-  | "semantic"
-  | "departments"
-  | "users_roles"
-  | "audit";
+type AdminSection = "datasources" | "models" | "semantic" | "users_roles" | "audit";
 
 export function AdminConsole({ currentUser, onLogout }: AdminConsoleProps) {
-  const isSuperAdmin = currentUser.is_admin;
-  const [section, setSection] = useState<AdminSection>(
-    isSuperAdmin ? "datasources" : "departments",
-  );
+  const [section, setSection] = useState<AdminSection>("datasources");
+  const [semanticJumpFilter, setSemanticJumpFilter] = useState<{
+    datasourceId?: string;
+    status?: string;
+  } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   function pushToast(msg: string) {
@@ -54,17 +47,13 @@ export function AdminConsole({ currentUser, onLogout }: AdminConsoleProps) {
     key: AdminSection;
     label: string;
     icon: typeof Database;
-    superOnly: boolean;
   }> = [
-    { key: "datasources", label: "数据源管理", icon: Database, superOnly: true },
-    { key: "models", label: "模型配置", icon: Cpu, superOnly: true },
-    { key: "semantic", label: "语义资产", icon: BookOpenCheck, superOnly: true },
-    { key: "departments", label: "部门与邀请", icon: Building2, superOnly: false },
-    { key: "users_roles", label: "用户与角色权限", icon: Users, superOnly: true },
-    { key: "audit", label: "合规审计", icon: Activity, superOnly: true },
+    { key: "datasources", label: "数据源管理", icon: Database },
+    { key: "models", label: "模型配置", icon: Cpu },
+    { key: "semantic", label: "语义资产", icon: BookOpenCheck },
+    { key: "users_roles", label: "用户与角色权限", icon: Users },
+    { key: "audit", label: "合规审计", icon: Activity },
   ];
-
-  const visibleNav = navItems.filter((item) => !item.superOnly || isSuperAdmin);
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)]">
@@ -73,10 +62,10 @@ export function AdminConsole({ currentUser, onLogout }: AdminConsoleProps) {
         <div className="flex items-center gap-3">
           <DataPilotMark />
           <span className="text-sm font-semibold text-[var(--text-primary)]">
-            {isSuperAdmin ? "DataPilot 平台治理控制台" : "DataPilot 部门管理台"}
+            DataPilot 平台治理控制台
           </span>
           <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-primary)]">
-            {isSuperAdmin ? "平台超级管理员" : "部门管理员"}
+            平台管理员
           </span>
         </div>
 
@@ -121,7 +110,7 @@ export function AdminConsole({ currentUser, onLogout }: AdminConsoleProps) {
           aria-label="治理控制台导航"
           className="flex shrink-0 flex-row gap-1 overflow-x-auto md:w-52 md:flex-col"
         >
-          {visibleNav.map(({ key, label, icon: Icon }) => {
+          {navItems.map(({ key, label, icon: Icon }) => {
             const active = section === key;
             return (
               <button
@@ -143,20 +132,27 @@ export function AdminConsole({ currentUser, onLogout }: AdminConsoleProps) {
 
         {/* Main Content */}
         <main className="min-w-0 flex-1">
-          {section === "datasources" && isSuperAdmin ? (
-            <DatasourcesPanel onToast={pushToast} />
+          {section === "datasources" ? (
+            <DatasourcesPanel
+              onToast={pushToast}
+              onJumpToSemantic={(filter) => {
+                setSemanticJumpFilter(filter);
+                setSection("semantic");
+              }}
+            />
           ) : null}
-          {section === "models" && isSuperAdmin ? <ModelsPanel onToast={pushToast} /> : null}
-          {section === "semantic" && isSuperAdmin ? (
-            <SemanticCatalogPanel onToast={pushToast} />
+          {section === "models" ? <ModelsPanel onToast={pushToast} /> : null}
+          {section === "semantic" ? (
+            <SemanticCatalogPanel
+              onToast={pushToast}
+              initialDatasourceId={semanticJumpFilter?.datasourceId}
+              initialStatus={semanticJumpFilter?.status}
+            />
           ) : null}
-          {section === "departments" ? (
-            <DepartmentsPanel currentUser={currentUser} onToast={pushToast} />
-          ) : null}
-          {section === "users_roles" && isSuperAdmin ? (
+          {section === "users_roles" ? (
             <UsersRolesPanel currentUser={currentUser} onToast={pushToast} />
           ) : null}
-          {section === "audit" && isSuperAdmin ? <AuditPanel /> : null}
+          {section === "audit" ? <AuditPanel /> : null}
         </main>
       </div>
     </div>

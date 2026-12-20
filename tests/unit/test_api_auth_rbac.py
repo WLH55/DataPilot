@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 import httpx
 import pytest
@@ -47,9 +47,9 @@ from datapilot.api.rbac import (
     resolve_user_context,
     summarize_table_grants,
 )
-from datapilot.api.store import WorkbenchStore
 from datapilot.core.errors import FailClosedError
 from datapilot.core.security import RowFilter, UserContext
+from tests.unit.fake_store import FakeWorkbenchStore
 
 
 def _synthetic_input(tag: str) -> str:
@@ -270,7 +270,7 @@ class TestAuthPrimitivesAndCsrf:
         assert getattr(exc_null.value, "status_code", None) == 403
 
     async def test_local_password_auth_provider(self) -> None:
-        store = WorkbenchStore()
+        store: Any = FakeWorkbenchStore()
         pw = _synthetic_input("login")
         user = await store.create_user(
             email="Alice@Example.com",
@@ -515,7 +515,7 @@ class TestRbacAndRlsResolution:
 
 class TestBootstrapAndDemoSeeding:
     async def test_bootstrap_admin_and_default_roles_idempotent(self) -> None:
-        store = WorkbenchStore()
+        store: Any = FakeWorkbenchStore()
         no_env = ApiSettings(app_env="dev")
         assert await bootstrap_initial_admin(store, no_env) is None
 
@@ -540,7 +540,7 @@ class TestBootstrapAndDemoSeeding:
         assert auth_ok is not None and auth_ok.is_admin is True
 
     async def test_seed_demo_accounts_dev_only_and_prod_blocked(self) -> None:
-        store = WorkbenchStore()
+        store: Any = FakeWorkbenchStore()
         demo_pw = _synthetic_input("demo")
 
         for forbidden_env in ("staging", "prod"):
@@ -581,8 +581,8 @@ class TestBootstrapAndDemoSeeding:
             demo_password=demo_pw,
             table_grants_by_role=grants_by_role,
         )
-        assert len(hints) == 4
-        assert len(hints_again) == 4
+        assert len(hints) == 3
+        assert len(hints_again) == 3
         for hint in hints:
             assert demo_pw not in hint.password_hint
 
@@ -597,7 +597,7 @@ class TestBootstrapAndDemoSeeding:
 class TestFastApiDependencies:
     async def test_cookie_only_rbac_live_refresh_and_csrf_deps(self) -> None:
         settings = ApiSettings(app_env="test")
-        store = WorkbenchStore()
+        store: Any = FakeWorkbenchStore()
         growth_role = await store.upsert_role(
             role_key="growth_analyst",
             display_name="Growth",

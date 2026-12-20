@@ -1,9 +1,9 @@
-"""Administrator-only routes for user approval, RBAC/RLS permissions, and read-only audit/assets."""
+"""Administrator-only routes for user provisioning, RBAC/RLS permissions, and read-only audit."""
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,26 +16,20 @@ from datapilot.api.deps import (
     require_csrf,
 )
 from datapilot.api.rbac import (
-    DepartmentTableGrantRecord,
     RlsScopeInput,
+    RoleRecord,
+    RoleTableGrantRecord,
     RowFilterSummary,
     UserRecord,
     UserRlsScopeRecord,
     UserStatus,
 )
-from datapilot.api.routes_departments import (
-    DepartmentTableGrantItemResponse,
-    RoleTableGrantInput,
-)
 from datapilot.api.store import (
-    DatasourceAssetSummary,
-    DepartmentRecord,
     RoleWithGrants,
-    SemanticTableAssetSummary,
     WorkbenchStore,
 )
 from datapilot.core.errors import FailClosedError
-from datapilot.core.security import FilterScalar
+from datapilot.core.security import FilterScalar, RowFilter
 from datapilot.observability.audit import AuditTraceRecord, SqlAuditRecord
 
 router = APIRouter(
@@ -94,23 +88,27 @@ class PaginatedAdminUsersResponse(BaseModel):
     limit: int
 
 
-class ApproveUserRequest(BaseModel):
-    """Admin approval payload assigning department, roles, RLS scopes, and optional admin flag."""
+class RoleTableGrantInput(BaseModel):
+    """Validated role-level table grant input for RBAC role editors."""
 
     model_config = ConfigDict(extra="forbid")
 
-    dept_id: str = Field(min_length=1, max_length=120)
-    role_ids: list[str] = Field(default_factory=list)
-    rls_scopes: list[RlsScopeInput] = Field(default_factory=list)
-    is_admin: bool | None = None
+    table_fqn: str = Field(min_length=1, max_length=200)
+    allowed_columns: list[str] = Field(default_factory=list)
+    pii_columns: list[str] = Field(default_factory=list)
+    required_rls_columns: list[str] = Field(default_factory=list)
+    fixed_row_filters: list[RowFilter] = Field(default_factory=list)
+    allow_all_rows: bool = False
 
-
-class RejectUserRequest(BaseModel):
-    """Optional rejection reason payload."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    reason: str | None = Field(default=None, max_length=500)
+    def to_record(self) -> RoleTableGrantRecord:
+        return RoleTableGrantRecord(
+            table_fqn=self.table_fqn,
+            allowed_columns=tuple(self.allowed_columns),
+            pii_columns=tuple(self.pii_columns),
+            required_rls_columns=tuple(self.required_rls_columns),
+            fixed_row_filters=tuple(self.fixed_row_filters),
+            allow_all_rows=self.allow_all_rows,
+        )
 
 
 class UpdateUserPermissionsRequest(BaseModel):
@@ -155,7 +153,6 @@ class RolePolicyItemResponse(BaseModel):
     role_key: str
     display_name: str
     description: str
-    dept_id: str | None = None
     is_system: bool
     table_grants: list[RoleTableGrantPolicyResponse]
 
@@ -183,14 +180,13 @@ class AdminResetPasswordRequest(BaseModel):
 
 
 class AdminRoleCreateRequest(BaseModel):
-    """Super-admin role creation payload (global or department-scoped)."""
+    """Super-admin role creation payload."""
 
     model_config = ConfigDict(extra="forbid")
 
     role_key: str = Field(min_length=1, max_length=80)
     display_name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=500)
-    dept_id: str | None = Field(default=None, max_length=120)
     table_grants: list[RoleTableGrantInput] = Field(default_factory=list)
 
 
@@ -202,50 +198,6 @@ class AdminRoleUpdateRequest(BaseModel):
     display_name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=500)
     table_grants: list[RoleTableGrantInput] = Field(default_factory=list)
-
-
-class DepartmentTableGrantInput(BaseModel):
-    """Super-admin department table ceiling item."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    table_fqn: str = Field(min_length=1, max_length=200)
-    allowed_columns: list[str] = Field(default_factory=list)
-    pii_columns: list[str] = Field(default_factory=list)
-    allow_all_columns: bool = False
-
-    def to_record(self, dept_id: str) -> DepartmentTableGrantRecord:
-        return DepartmentTableGrantRecord(
-            dept_id=dept_id,
-            table_fqn=self.table_fqn,
-            allowed_columns=tuple(self.allowed_columns),
-            pii_columns=tuple(self.pii_columns),
-            allow_all_columns=self.allow_all_columns,
-        )
-
-
-class SetDepartmentTableGrantsRequest(BaseModel):
-    """Payload replacing a department's allowed table ceiling list."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    table_grants: list[DepartmentTableGrantInput] = Field(default_factory=list)
-
-
-class AdminDepartmentItemResponse(BaseModel):
-    """Platform-admin department summary including member count and ceiling count."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    id: str
-    dept_key: str
-    display_name: str
-    description: str
-    created_by: str
-    member_count: int = 0
-    table_grant_count: int = 0
-    created_at: datetime
-    updated_at: datetime
 
 
 class PaginatedSqlAuditResponse(BaseModel):
@@ -276,6 +228,7 @@ class AuditTraceItemResponse(BaseModel):
     prompt_tokens: int
     completion_tokens: int
     latency_ms: float
+    spans_json: list[dict[str, Any]] = Field(default_factory=list)
     started_at: datetime
     finished_at: datetime | None = None
 
@@ -286,28 +239,6 @@ class PaginatedAuditTracesResponse(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     items: list[AuditTraceItemResponse]
-    total: int
-    offset: int
-    limit: int
-
-
-class PaginatedDatasourcesResponse(BaseModel):
-    """Paginated read-only datasource assets (strictly excluding passwords)."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    items: list[DatasourceAssetSummary]
-    total: int
-    offset: int
-    limit: int
-
-
-class PaginatedSemanticTablesResponse(BaseModel):
-    """Paginated read-only semantic table assets."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    items: list[SemanticTableAssetSummary]
     total: int
     offset: int
     limit: int
@@ -327,9 +258,11 @@ def _serialize_scope(scope: UserRlsScopeRecord) -> UserRlsScopeItemResponse:
     )
 
 
-async def _serialize_admin_user(store: WorkbenchStore, user: UserRecord) -> AdminUserItemResponse:
-    roles_list = await store.get_user_roles(user.id)
-    scopes_list = await store.get_user_rls_scopes(user.id)
+def _build_admin_user_item(
+    user: UserRecord,
+    roles_list: list[RoleRecord],
+    scopes_list: list[UserRlsScopeRecord],
+) -> AdminUserItemResponse:
     return AdminUserItemResponse(
         id=user.id,
         email=user.email,
@@ -349,6 +282,12 @@ async def _serialize_admin_user(store: WorkbenchStore, user: UserRecord) -> Admi
     )
 
 
+async def _serialize_admin_user(store: WorkbenchStore, user: UserRecord) -> AdminUserItemResponse:
+    roles_list = await store.get_user_roles(user.id)
+    scopes_list = await store.get_user_rls_scopes(user.id)
+    return _build_admin_user_item(user, roles_list, scopes_list)
+
+
 def _serialize_role_policy(bundle: RoleWithGrants) -> RolePolicyItemResponse:
     role = bundle.role
     return RolePolicyItemResponse(
@@ -356,7 +295,6 @@ def _serialize_role_policy(bundle: RoleWithGrants) -> RolePolicyItemResponse:
         role_key=role.role_key,
         display_name=role.display_name,
         description=role.description,
-        dept_id=role.dept_id,
         is_system=role.is_system,
         table_grants=[
             RoleTableGrantPolicyResponse(
@@ -390,6 +328,7 @@ def _serialize_audit_trace(trace: AuditTraceRecord) -> AuditTraceItemResponse:
         prompt_tokens=trace.prompt_tokens,
         completion_tokens=trace.completion_tokens,
         latency_ms=trace.latency_ms,
+        spans_json=list(trace.spans_json),
         started_at=trace.started_at,
         finished_at=trace.finished_at,
     )
@@ -410,64 +349,18 @@ async def list_admin_users(
         limit=limit,
         offset=offset,
     )
-    items = [await _serialize_admin_user(runtime.store, record) for record in user_records]
-    return PaginatedAdminUsersResponse(items=items, total=total, offset=offset, limit=limit)
-
-
-@router.post(
-    "/users/{user_id}/approve",
-    response_model=AdminUserItemResponse,
-    dependencies=[Depends(require_csrf)],
-)
-async def approve_user(
-    user_id: str,
-    body: ApproveUserRequest,
-    admin: Annotated[UserRecord, Depends(require_admin_user)],
-    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
-) -> AdminUserItemResponse:
-    """Approve a pending account and immediately bind department, roles, and RLS scopes."""
-    if user_id.strip() == admin.id and body.is_admin is False:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "code": "CANNOT_REMOVE_OWN_ADMIN",
-                "message": "Administrators cannot revoke their own admin privileges.",
-            },
-        )
-    updated = await runtime.store.approve_user(
-        user_id,
-        approved_by=admin.id,
-        dept_id=body.dept_id,
-        role_ids=body.role_ids,
-        rls_scopes=body.rls_scopes,
-        is_admin=body.is_admin,
+    roles_by_user, scopes_by_user = await runtime.store.get_users_access_batch(
+        [record.id for record in user_records]
     )
-    return await _serialize_admin_user(runtime.store, updated)
-
-
-@router.post(
-    "/users/{user_id}/reject",
-    response_model=AdminUserItemResponse,
-    dependencies=[Depends(require_csrf)],
-)
-async def reject_user(
-    user_id: str,
-    admin: Annotated[UserRecord, Depends(require_admin_user)],
-    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
-    body: RejectUserRequest | None = None,
-) -> AdminUserItemResponse:
-    """Reject an account registration and revoke any active sessions."""
-    if user_id.strip() == admin.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "code": "CANNOT_DISABLE_SELF",
-                "message": "Administrators cannot reject their own active account.",
-            },
+    items = [
+        _build_admin_user_item(
+            record,
+            roles_by_user.get(record.id, []),
+            scopes_by_user.get(record.id, []),
         )
-    reason = body.reason if body is not None and body.reason is not None else ""
-    updated = await runtime.store.reject_user(user_id, rejected_by=admin.id, reason=reason)
-    return await _serialize_admin_user(runtime.store, updated)
+        for record in user_records
+    ]
+    return PaginatedAdminUsersResponse(items=items, total=total, offset=offset, limit=limit)
 
 
 @router.patch(
@@ -579,10 +472,9 @@ async def reset_admin_user_password(
 @router.get("/roles", response_model=list[RolePolicyItemResponse])
 async def list_admin_roles(
     runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
-    dept_id: str | None = Query(default=None),
 ) -> list[RolePolicyItemResponse]:
     """Return RBAC roles bundled with their table, column, PII, and RLS policies."""
-    bundles = await runtime.store.list_roles(dept_id=dept_id, include_global=dept_id is None)
+    bundles = await runtime.store.list_roles()
     return [_serialize_role_policy(bundle) for bundle in bundles]
 
 
@@ -596,14 +488,13 @@ async def create_admin_role(
     body: AdminRoleCreateRequest,
     runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
 ) -> RolePolicyItemResponse:
-    """Create a new platform or department-scoped RBAC role with table grants."""
+    """Create a new RBAC role with table grants."""
     clean_key = body.role_key.strip().lower()
     try:
         bundle = await runtime.store.create_role(
             role_key=clean_key,
             display_name=body.display_name,
             description=body.description,
-            dept_id=body.dept_id,
             is_system=False,
             table_grants=[item.to_record() for item in body.table_grants],
         )
@@ -659,87 +550,6 @@ async def delete_admin_role(
     return {"status": "ok"}
 
 
-@router.get("/departments", response_model=list[AdminDepartmentItemResponse])
-async def list_admin_departments(
-    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
-) -> list[AdminDepartmentItemResponse]:
-    """List all platform departments with member and table-ceiling counts."""
-    depts: list[DepartmentRecord] = await runtime.store.list_all_departments()
-    items: list[AdminDepartmentItemResponse] = []
-    for dept in depts:
-        members = await runtime.store.list_department_members(dept.id)
-        grants = await runtime.store.get_department_table_grants(dept.id)
-        items.append(
-            AdminDepartmentItemResponse(
-                id=dept.id,
-                dept_key=dept.dept_key,
-                display_name=dept.display_name,
-                description=dept.description,
-                created_by=dept.created_by,
-                member_count=len(members),
-                table_grant_count=len(grants),
-                created_at=dept.created_at,
-                updated_at=dept.updated_at,
-            )
-        )
-    return items
-
-
-@router.get(
-    "/departments/{dept_id}/table-grants",
-    response_model=list[DepartmentTableGrantItemResponse],
-)
-async def get_admin_department_table_grants(
-    dept_id: str,
-    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
-) -> list[DepartmentTableGrantItemResponse]:
-    """Get the allowed table ceiling assigned to a department."""
-    grants = await runtime.store.get_department_table_grants(dept_id)
-    return [
-        DepartmentTableGrantItemResponse(
-            id=g.id,
-            dept_id=g.dept_id,
-            table_fqn=g.table_fqn,
-            allowed_columns=list(g.allowed_columns),
-            pii_columns=list(g.pii_columns),
-            allow_all_columns=g.allow_all_columns,
-            created_at=g.created_at,
-            updated_at=g.updated_at,
-        )
-        for g in grants
-    ]
-
-
-@router.put(
-    "/departments/{dept_id}/table-grants",
-    response_model=list[DepartmentTableGrantItemResponse],
-    dependencies=[Depends(require_csrf)],
-)
-async def set_admin_department_table_grants(
-    dept_id: str,
-    body: SetDepartmentTableGrantsRequest,
-    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
-) -> list[DepartmentTableGrantItemResponse]:
-    """Replace the allowed table/column/PII ceiling assigned to a department."""
-    saved = await runtime.store.set_department_table_grants(
-        dept_id,
-        [item.to_record(dept_id) for item in body.table_grants],
-    )
-    return [
-        DepartmentTableGrantItemResponse(
-            id=g.id,
-            dept_id=g.dept_id,
-            table_fqn=g.table_fqn,
-            allowed_columns=list(g.allowed_columns),
-            pii_columns=list(g.pii_columns),
-            allow_all_columns=g.allow_all_columns,
-            created_at=g.created_at,
-            updated_at=g.updated_at,
-        )
-        for g in saved
-    ]
-
-
 @router.get("/audit/sql", response_model=PaginatedSqlAuditResponse)
 async def list_sql_audit_logs(
     runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
@@ -785,46 +595,14 @@ async def list_audit_traces(
     )
 
 
-@router.get("/assets/datasources", response_model=PaginatedDatasourcesResponse)
-async def list_datasource_assets(
-    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
-) -> PaginatedDatasourcesResponse:
-    """Return paginated read-only datasource summaries strictly omitting passwords."""
-    items, total = await runtime.store.list_datasources_summary(limit=limit, offset=offset)
-    return PaginatedDatasourcesResponse(items=items, total=total, offset=offset, limit=limit)
-
-
-@router.get("/assets/tables", response_model=PaginatedSemanticTablesResponse)
-async def list_semantic_table_assets(
-    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
-    datasource_id: str | None = Query(default=None),
-    table_status: Annotated[str | None, Query(alias="status")] = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
-) -> PaginatedSemanticTablesResponse:
-    """Return paginated read-only semantic table catalog overview."""
-    items, total = await runtime.store.list_semantic_tables_summary(
-        datasource_id=datasource_id,
-        status=table_status,
-        limit=limit,
-        offset=offset,
-    )
-    return PaginatedSemanticTablesResponse(items=items, total=total, offset=offset, limit=limit)
-
-
 __all__ = [
     "AdminUserItemResponse",
-    "ApproveUserRequest",
     "AuditTraceItemResponse",
     "PaginatedAdminUsersResponse",
     "PaginatedAuditTracesResponse",
-    "PaginatedDatasourcesResponse",
-    "PaginatedSemanticTablesResponse",
     "PaginatedSqlAuditResponse",
-    "RejectUserRequest",
     "RolePolicyItemResponse",
+    "RoleTableGrantInput",
     "RoleTableGrantPolicyResponse",
     "UpdateUserPermissionsRequest",
     "UpdateUserStatusRequest",

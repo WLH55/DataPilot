@@ -115,12 +115,6 @@ class DualOutputPreview:
 
 
 @dataclass(frozen=True, slots=True)
-class ZeroRowProbeSpec:
-    predicate_sql: str
-    probe_sql: str
-
-
-@dataclass(frozen=True, slots=True)
 class ZeroRowProbeResult:
     predicate_sql: str
     matched: bool
@@ -292,106 +286,6 @@ def _combine_and(preds: Sequence[exp.Expr]) -> exp.Expr:
     for pred in preds[1:]:
         combined = exp.and_(combined, pred.copy())
     return combined
-
-
-def build_zero_row_probes(
-    sql: str,
-    dialect: str,
-    *,
-    max_probes: int = 3,
-    preserve_columns: frozenset[str] = frozenset(),
-) -> list[ZeroRowProbeSpec]:
-    if max_probes <= 0:
-        return []
-    try:
-        tree = sqlglot.parse_one(sql, read=dialect)
-    except ParseError:
-        return []
-    if not isinstance(tree, exp.Select):
-        return []
-    where = tree.args.get("where")
-    if not isinstance(where, exp.Where) or where.this is None:
-        return []
-
-    with_clause = tree.args.get("with_")
-    cte_names = frozenset(
-        cte.alias_or_name.lower()
-        for cte in (with_clause.expressions if isinstance(with_clause, exp.With) else ())
-        if cte.alias_or_name
-    )
-    source_tables: dict[str, exp.Table] = {}
-    from_clause = tree.args.get("from_")
-    if isinstance(from_clause, exp.From):
-        extracted = _unwrap_source_table(from_clause.this, cte_names)
-        if extracted is not None:
-            source_tables[extracted[0]] = extracted[1]
-    for join in tree.args.get("joins") or ():
-        extracted = _unwrap_source_table(join.this, cte_names)
-        if extracted is not None:
-            source_tables[extracted[0]] = extracted[1]
-    if not source_tables:
-        return []
-
-    preserve_lower = frozenset(col.strip().lower() for col in preserve_columns if col.strip())
-    items: list[tuple[str, exp.Table, str, exp.Expr, str]] = []
-    seen_preds: set[str] = set()
-    for pred in _flatten_top_and(where.this):
-        if not isinstance(pred, _SIMPLE_PREDICATE_TYPES):
-            continue
-        if pred.find(exp.Select) is not None or pred.find(exp.Subquery) is not None:
-            continue
-        cols = list(pred.find_all(exp.Column))
-        if len(cols) != 1:
-            continue
-        col = cols[0]
-        if col.table:
-            target_key = col.table.lower()
-            target = source_tables.get(target_key)
-        elif len(source_tables) == 1:
-            target_key, target = next(iter(source_tables.items()))
-        else:
-            target_key, target = "", None
-        if target is None:
-            continue
-        predicate_sql = pred.sql(dialect=dialect)
-        if predicate_sql in seen_preds:
-            continue
-        seen_preds.add(predicate_sql)
-        items.append((target_key, target, col.name.lower(), pred, predicate_sql))
-
-    preserved_by_table: dict[str, list[tuple[str, exp.Expr]]] = {}
-    if preserve_lower:
-        for target_key, _, col_lower, pred, _ in items:
-            if col_lower in preserve_lower:
-                preserved_by_table.setdefault(target_key, []).append((col_lower, pred))
-
-    specs: list[ZeroRowProbeSpec] = []
-    emitted_preserved: set[tuple[str, str]] = set()
-    for target_key, target, col_lower, pred, predicate_sql in items:
-        table_preserved = preserved_by_table.get(target_key, ())
-        if col_lower in preserve_lower:
-            group_key = (target_key, col_lower)
-            if group_key in emitted_preserved:
-                continue
-            emitted_preserved.add(group_key)
-            col_preds = [p for c, p in table_preserved if c == col_lower]
-            other_preserved = [p for c, p in table_preserved if c != col_lower]
-            probe_where = _combine_and([*col_preds, *other_preserved])
-            label_sql = _combine_and(col_preds).sql(dialect=dialect)
-        else:
-            probe_where = _combine_and([pred, *(p for _, p in table_preserved)])
-            label_sql = predicate_sql
-        probe_sql = (
-            exp.select(exp.Literal.number(1))
-            .from_(target.copy())
-            .where(probe_where)
-            .limit(1)
-            .sql(dialect=dialect)
-        )
-        specs.append(ZeroRowProbeSpec(predicate_sql=label_sql, probe_sql=probe_sql))
-        if len(specs) >= max_probes:
-            break
-    return specs
 
 
 @dataclass(frozen=True, slots=True)

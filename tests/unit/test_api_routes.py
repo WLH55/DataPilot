@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -16,22 +16,18 @@ from datapilot.agent.state import (
     AgentEvent,
     AgentEventType,
     AgentTurnRequest,
-    AnalysisOutline,
-    AskUserDecision,
+    AgentTurnResult,
     ChartBlockPayload,
-    OutlineDecision,
     SqlExecutionEventPayload,
 )
 from datapilot.api import (
     ApiSettings,
-    DatasourceAssetSummary,
     DemoAccountHint,
     LocalPasswordAuthProvider,
     RlsScopeInput,
     RoleTableGrantRecord,
     SemanticTableAssetSummary,
     WorkbenchRuntime,
-    WorkbenchStore,
     create_app,
     ensure_default_roles,
     hash_password,
@@ -43,9 +39,8 @@ from datapilot.core.contracts import (
     ChartType,
     DataObjectMeta,
 )
-from datapilot.core.security import UserContext
 from datapilot.data.storage import ParquetStore
-from datapilot.memory import LineageManager, PreferenceManager, PreferenceScope
+from datapilot.memory import LineageManager
 from datapilot.observability.audit import AuditTraceRecord, SqlAuditRecord
 from datapilot.semantic.models import (
     ColumnCatalogEntry,
@@ -54,6 +49,7 @@ from datapilot.semantic.models import (
     SemanticMetric,
     TableCatalogEntry,
 )
+from tests.unit.fake_store import FakeWorkbenchStore
 
 CSRF_HEADERS: dict[str, str] = {"X-Requested-With": "DataPilot"}
 _TEST_PASS = "UnitTest_Credential_2026!"
@@ -90,21 +86,17 @@ class _StubSemanticStore:
 
 
 class _ScriptedOrchestrator:
-    """Deterministic fake orchestrator for Fast, Deep HITL outline revise/approve, and errors."""
+    """Deterministic fake orchestrator emitting SQL, Chart, and AgentTurnResult."""
 
     def __init__(
         self,
         *,
         parquet_store: ParquetStore,
         lineage_manager: LineageManager,
-        preference_manager: PreferenceManager,
     ) -> None:
         self._parquet_store = parquet_store
         self._lineage = lineage_manager
-        self._prefs = preference_manager
         self.seen_requests: list[AgentTurnRequest] = []
-        self.seen_resumes: list[tuple[str, Any, UserContext | None]] = []
-        self._revision_count: dict[str, int] = {}
 
     async def _materialize_sample_object(
         self,
@@ -143,33 +135,8 @@ class _ScriptedOrchestrator:
         tid = trace_id or "trace_unit"
         sid = request.session_id
 
-        if request.mode == "deep" and not request.auto_approve_outline:
-            yield AgentEvent(
-                event_type=AgentEventType.MODE_SELECTED,
-                trace_id=tid,
-                session_id=sid,
-                step=0,
-                payload={"requested_mode": "deep", "resolved_mode": "deep"},
-            )
-            outline = AnalysisOutline(
-                objective=f"深度分析：{request.question}",
-                planned_steps=("查询 US 投放花费趋势", "按日期拆解点击变化"),
-                target_tables=("fact_ad_spend",),
-                target_metrics=("ad_spend",),
-                planned_charts=("line",),
-                caveats=("近期数据存在归因延迟",),
-            )
-            yield AgentEvent(
-                event_type=AgentEventType.OUTLINE_INTERRUPT,
-                trace_id=tid,
-                session_id=sid,
-                step=0,
-                payload={"kind": "outline_approval", "outline": outline.model_dump(mode="json")},
-            )
-            return
-
         obj_id = f"obj_fast_{sid[-6:]}"
-        await self._materialize_sample_object(
+        meta = await self._materialize_sample_object(
             obj_id=obj_id,
             session_id=sid,
             user_id=request.user_context.user_id,
@@ -198,12 +165,20 @@ class _ScriptedOrchestrator:
             ),
             eligible_chart_types=(ChartType.LINE, ChartType.BAR, ChartType.TABLE),
         )
-        yield AgentEvent(
-            event_type=AgentEventType.MODE_SELECTED,
+        answer_text = "US 近 3 天投放花费从 1200.5 增长至 1800.25，点击达到 515。"
+        turn_result = AgentTurnResult(
             trace_id=tid,
             session_id=sid,
-            step=0,
-            payload={"requested_mode": request.mode, "resolved_mode": "fast"},
+            status="ok",
+            answer_text=answer_text,
+            charts=(chart_payload,),
+            sql_logs=(sql_payload,),
+            grounding_passed=True,
+            active_obj_ids=(obj_id,),
+            data_objects=(meta,),
+            prompt_tokens=40,
+            completion_tokens=20,
+            total_tokens=60,
         )
         yield AgentEvent(
             event_type=AgentEventType.SQL_EXECUTED,
@@ -220,136 +195,19 @@ class _ScriptedOrchestrator:
             payload=chart_payload.model_dump(mode="json"),
         )
         yield AgentEvent(
-            event_type=AgentEventType.VERIFICATION_STATUS,
-            trace_id=tid,
-            session_id=sid,
-            step=2,
-            payload={"grounding_passed": True, "judge_status": "skipped"},
-        )
-        yield AgentEvent(
             event_type=AgentEventType.FINAL_REPORT,
             trace_id=tid,
             session_id=sid,
             step=2,
             payload={
                 "status": "ok",
-                "answer_text": "US 近 3 天投放花费从 1200.5 增长至 1800.25，点击达到 515。",
+                "answer_text": answer_text,
                 "grounding_passed": True,
-                "judge_status": "skipped",
-                "risk_banner": None,
+                "error_code": None,
+                "brake_reason": None,
                 "charts_count": 1,
             },
-        )
-
-    async def resume_stream(
-        self,
-        *,
-        session_id: str,
-        resume_payload: Mapping[str, Any] | OutlineDecision | AskUserDecision,
-        trace_id: str | None = None,
-        user_context: UserContext | None = None,
-    ) -> AsyncIterator[AgentEvent]:
-        self.seen_resumes.append((session_id, resume_payload, user_context))
-        tid = trace_id or "trace_resume"
-
-        if isinstance(resume_payload, OutlineDecision) and resume_payload.action == "revise":
-            rev = self._revision_count.get(session_id, 0) + 1
-            self._revision_count[session_id] = rev
-            revised = AnalysisOutline(
-                objective=f"修订版分析大纲 #{rev}（{resume_payload.feedback}）",
-                planned_steps=("按修订意见补充维度拆解", "输出验证报告"),
-                target_tables=("fact_ad_spend",),
-                target_metrics=("ad_spend",),
-                planned_charts=("bar",),
-                caveats=("归因延迟提醒",),
-            )
-            yield AgentEvent(
-                event_type=AgentEventType.OUTLINE_INTERRUPT,
-                trace_id=tid,
-                session_id=session_id,
-                step=0,
-                payload={"kind": "outline_approval", "outline": revised.model_dump(mode="json")},
-            )
-            return
-
-        if isinstance(resume_payload, OutlineDecision) and resume_payload.action == "cancel":
-            yield AgentEvent(
-                event_type=AgentEventType.FINAL_REPORT,
-                trace_id=tid,
-                session_id=session_id,
-                step=0,
-                payload={
-                    "status": "cancelled",
-                    "answer_text": "已根据您的确认取消本次深度分析。",
-                    "grounding_passed": False,
-                    "judge_status": "skipped",
-                    "risk_banner": None,
-                    "charts_count": 0,
-                },
-            )
-            return
-
-        obj_id = f"obj_deep_{session_id[-6:]}"
-        user_id = self.seen_requests[-1].user_context.user_id if self.seen_requests else "u1"
-        await self._materialize_sample_object(obj_id=obj_id, session_id=session_id, user_id=user_id)
-        sql_payload = SqlExecutionEventPayload(
-            tool_name="run_warehouse_sql",
-            datasource_id="ds_doris",
-            engine="doris",
-            raw_sql="SELECT stat_date, SUM(spend) AS spend FROM fact_ad_spend GROUP BY stat_date",
-            executed_sql=(
-                "SELECT stat_date, SUM(spend) AS spend FROM "
-                "(SELECT * FROM fact_ad_spend WHERE country = 'US') AS _rls GROUP BY stat_date"
-            ),
-            rls_applied=True,
-            obj_id=obj_id,
-            row_count=3,
-            elapsed_ms=22.4,
-            decision="allowed",
-        )
-        chart_payload = ChartBlockPayload(
-            spec=ChartSpec(
-                chart_type=ChartType.BAR,
-                obj_id=obj_id,
-                title="Deep 归因分析：US 投放花费",
-                encodings=ChartEncodings(x="stat_date", y=("spend",)),
-            ),
-            eligible_chart_types=(ChartType.BAR, ChartType.LINE, ChartType.TABLE),
-        )
-        yield AgentEvent(
-            event_type=AgentEventType.SQL_EXECUTED,
-            trace_id=tid,
-            session_id=session_id,
-            step=1,
-            payload=sql_payload.model_dump(mode="json"),
-        )
-        yield AgentEvent(
-            event_type=AgentEventType.CHART_BLOCK,
-            trace_id=tid,
-            session_id=session_id,
-            step=2,
-            payload=chart_payload.model_dump(mode="json"),
-        )
-        yield AgentEvent(
-            event_type=AgentEventType.VERIFICATION_STATUS,
-            trace_id=tid,
-            session_id=session_id,
-            step=2,
-            payload={"grounding_passed": True, "judge_status": "passed"},
-        )
-        yield AgentEvent(
-            event_type=AgentEventType.FINAL_REPORT,
-            trace_id=tid,
-            session_id=session_id,
-            step=2,
-            payload={
-                "status": "ok",
-                "answer_text": "# Deep 投放归因报告\n\nUS 花费最高日达到 1800.25，点击 515。",
-                "grounding_passed": True,
-                "judge_status": "passed",
-                "risk_banner": "存在 24h 归因延迟提醒",
-                "charts_count": 1,
-            },
+            result=turn_result,
         )
 
 
@@ -361,9 +219,7 @@ async def _build_test_fixture(
 ) -> tuple[Any, WorkbenchRuntime, _ScriptedOrchestrator, dict[str, str]]:
     parquet_store = ParquetStore(tmp_path / "parquet")
     lineage_mgr = LineageManager(engine=None)
-    pref_mgr = PreferenceManager(engine=None)
-    store = WorkbenchStore(
-        engine=None,
+    store: Any = FakeWorkbenchStore(
         parquet_store=parquet_store,
         lineage_manager=lineage_mgr,
     )
@@ -474,19 +330,6 @@ async def _build_test_fixture(
             finished_at=now,
         )
     )
-    store.add_memory_datasource_summary(
-        DatasourceAssetSummary(
-            id="ds_doris",
-            name="doris_prod_ro",
-            dialect="doris",
-            host="127.0.0.1",
-            port=19030,
-            username="ro_reader",
-            database="analytics",
-            created_at=now,
-            updated_at=now,
-        )
-    )
     store.add_memory_semantic_table_summary(
         SemanticTableAssetSummary(
             id="tbl_ads",
@@ -559,7 +402,6 @@ async def _build_test_fixture(
     orch = _ScriptedOrchestrator(
         parquet_store=parquet_store,
         lineage_manager=lineage_mgr,
-        preference_manager=pref_mgr,
     )
     demo_hints = (
         DemoAccountHint(
@@ -575,7 +417,6 @@ async def _build_test_fixture(
         store=store,
         auth_provider=LocalPasswordAuthProvider(store),
         orchestrator=orch,
-        preference_manager=pref_mgr,
         lineage_manager=lineage_mgr,
         semantic_store=_StubSemanticStore(semantic_bundle),
         parquet_store=parquet_store,
@@ -631,7 +472,7 @@ async def test_healthz_and_demo_account_gating(tmp_path: Path) -> None:
         assert hints[0]["email"] == "admin@datapilot.local"
 
 
-async def test_auth_csrf_pending_approval_instant_activation_and_logout(tmp_path: Path) -> None:
+async def test_auth_csrf_admin_provisioning_instant_activation_and_logout(tmp_path: Path) -> None:
     app, _, _, ids = await _build_test_fixture(tmp_path)
 
     async with (
@@ -644,41 +485,36 @@ async def test_auth_csrf_pending_approval_instant_activation_and_logout(tmp_path
     ):
         # 1. CSRF failures on mutating endpoints (missing header & foreign Origin).
         no_csrf = await user_client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "Alice@Example.com",
-                "display_name": "Alice",
-                "password": _TEST_PASS,
-                "requested_dept": "growth",
-                "apply_reason": "分析广告投放",
-            },
+            "/api/v1/auth/login",
+            json={"email": "admin@example.com", "password": _TEST_PASS},
         )
         assert no_csrf.status_code == 403
         assert no_csrf.json()["detail"]["code"] == "CSRF_VALIDATION_FAILED"
 
         bad_origin = await user_client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "Alice@Example.com",
-                "display_name": "Alice",
-                "password": _TEST_PASS,
-                "requested_dept": "growth",
-                "apply_reason": "分析广告投放",
-            },
+            "/api/v1/auth/login",
+            json={"email": "admin@example.com", "password": _TEST_PASS},
             headers={**CSRF_HEADERS, "Origin": "https://evil.example.com"},
         )
         assert bad_origin.status_code == 403
         assert bad_origin.json()["detail"]["code"] == "CSRF_VALIDATION_FAILED"
 
-        # 2. Successful self-registration -> active immediately with zero grants, no password leak.
-        reg = await user_client.post(
-            "/api/v1/auth/register",
+        # 2. Admin logs in and provisions Alice directly (single atomic transaction).
+        admin_login = await admin_client.post(
+            "/api/v1/auth/login",
+            json={"email": "admin@example.com", "password": _TEST_PASS},
+            headers=CSRF_HEADERS,
+        )
+        assert admin_login.status_code == 200
+
+        reg = await admin_client.post(
+            "/api/v1/admin/users",
             json={
                 "email": "  Alice@Example.COM ",
                 "display_name": "Alice",
                 "password": _TEST_PASS,
-                "requested_dept": "growth",
-                "apply_reason": "负责 US 投放数据分析",
+                "dept_id": "growth",
+                "is_admin": False,
             },
             headers={**CSRF_HEADERS, "Origin": "http://localhost:3000"},
         )
@@ -688,19 +524,17 @@ async def test_auth_csrf_pending_approval_instant_activation_and_logout(tmp_path
         assert reg_body["status"] == "active"
         assert reg_body["is_admin"] is False
         assert reg_body["roles"] == []
-        assert reg_body["table_grants_summary"] == []
+        assert reg_body["rls_scopes"] == []
         assert "password" not in reg.text.lower()
         alice_id = reg_body["id"]
 
         # Duplicate normalized email rejected with 409.
-        dup = await user_client.post(
-            "/api/v1/auth/register",
+        dup = await admin_client.post(
+            "/api/v1/admin/users",
             json={
                 "email": "alice@example.com",
                 "display_name": "Alice 2",
                 "password": _TEST_PASS,
-                "requested_dept": "growth",
-                "apply_reason": "dup",
             },
             headers=CSRF_HEADERS,
         )
@@ -731,65 +565,14 @@ async def test_auth_csrf_pending_approval_instant_activation_and_logout(tmp_path
             )
             assert bearer_res.status_code == 401
 
-        # 4. Legacy pending_approval account can view /me, but is blocked (403 ACCOUNT_NOT_ACTIVE).
-        pending_user = await app.state.runtime.store.create_user(
-            email="legacy_pending@example.com",
-            display_name="Legacy Pending",
-            password_hash=hash_password(_TEST_PASS),
-            status="pending_approval",
-        )
-        async with httpx.AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://testserver"
-        ) as pending_client:
-            p_login = await pending_client.post(
-                "/api/v1/auth/login",
-                json={"email": "legacy_pending@example.com", "password": _TEST_PASS},
-                headers=CSRF_HEADERS,
-            )
-            assert p_login.status_code == 200
-            me_pending = await pending_client.get("/api/v1/auth/me")
-            assert me_pending.status_code == 200
-            assert me_pending.json()["status"] == "pending_approval"
-
-            for method, path, payload in (
-                ("GET", "/api/v1/sessions", None),
-                ("GET", "/api/v1/reports", None),
-                ("GET", "/api/v1/preferences", None),
-                ("GET", "/api/v1/catalog/summary", None),
-                ("POST", "/api/v1/chat/stream", {"question": "看花费", "mode": "fast"}),
-                ("GET", "/api/v1/admin/users", None),
-            ):
-                res = await pending_client.request(
-                    method,
-                    path,
-                    json=payload,
-                    headers=CSRF_HEADERS if method == "POST" else None,
-                )
-                assert res.status_code == 403, (
-                    f"Expected 403 on {method} {path}, got {res.status_code}"
-                )
-                assert res.json()["detail"]["code"] == "ACCOUNT_NOT_ACTIVE"
-
-        # 5. Admin logs in, inspects roles/pending users, and approves Alice with US RLS.
-        admin_login = await admin_client.post(
-            "/api/v1/auth/login",
-            json={"email": "admin@example.com", "password": _TEST_PASS},
-            headers=CSRF_HEADERS,
-        )
-        assert admin_login.status_code == 200
-
-        pending_list = await admin_client.get("/api/v1/admin/users?status=pending_approval")
-        assert pending_list.status_code == 200
-        assert pending_list.json()["total"] == 1
-        assert pending_list.json()["items"][0]["id"] == pending_user.id
-
+        # 4. Admin inspects roles and grants Alice growth_analyst + US RLS.
         roles_res = await admin_client.get("/api/v1/admin/roles")
         assert roles_res.status_code == 200
         role_keys = {r["role_key"] for r in roles_res.json()}
         assert {"admin_analyst", "growth_analyst", "subscription_analyst", "viewer"} <= role_keys
 
-        approve = await admin_client.post(
-            f"/api/v1/admin/users/{alice_id}/approve",
+        approve = await admin_client.patch(
+            f"/api/v1/admin/users/{alice_id}/permissions",
             json={
                 "dept_id": "growth",
                 "role_ids": [ids["growth_role_id"]],
@@ -838,8 +621,6 @@ async def test_auth_csrf_pending_approval_instant_activation_and_logout(tmp_path
             "/api/v1/admin/roles",
             "/api/v1/admin/audit/sql",
             "/api/v1/admin/audit/traces",
-            "/api/v1/admin/assets/datasources",
-            "/api/v1/admin/assets/tables",
         ):
             denied = await user_client.get(path)
             assert denied.status_code == 403
@@ -862,18 +643,6 @@ async def test_auth_csrf_pending_approval_instant_activation_and_logout(tmp_path
         assert self_demote.status_code == 403
         assert self_demote.json()["detail"]["code"] == "CANNOT_REMOVE_OWN_ADMIN"
 
-        self_approve_demote = await admin_client.post(
-            f"/api/v1/admin/users/{ids['admin_id']}/approve",
-            json={
-                "dept_id": "platform",
-                "role_ids": [ids["admin_role_id"]],
-                "is_admin": False,
-            },
-            headers=CSRF_HEADERS,
-        )
-        assert self_approve_demote.status_code == 403
-        assert self_approve_demote.json()["detail"]["code"] == "CANNOT_REMOVE_OWN_ADMIN"
-
         # 9. Admin audit & datasource assets never leak encrypted_password or plaintext passwords.
         sql_audit = await admin_client.get("/api/v1/admin/audit/sql?decision=blocked")
         assert sql_audit.status_code == 200
@@ -883,17 +652,10 @@ async def test_auth_csrf_pending_approval_instant_activation_and_logout(tmp_path
         traces = await admin_client.get("/api/v1/admin/audit/traces?status=ok")
         assert traces.status_code == 200
         assert traces.json()["total"] == 1
+        assert "spans_json" in traces.json()["items"][0]
 
-        ds_res = await admin_client.get("/api/v1/admin/assets/datasources")
-        assert ds_res.status_code == 200
-        ds_items = ds_res.json()["items"]
-        assert len(ds_items) == 1
-        assert "encrypted_password" not in ds_items[0]
-        assert "password" not in ds_items[0]
-
-        tbl_res = await admin_client.get("/api/v1/admin/assets/tables?status=certified")
-        assert tbl_res.status_code == 200
-        assert tbl_res.json()["total"] == 1
+        assert (await admin_client.get("/api/v1/admin/assets/datasources")).status_code == 404
+        assert (await admin_client.get("/api/v1/admin/assets/tables")).status_code == 404
 
         # 10. Logout immediately revokes cookie session.
         saved_cookie = user_client.cookies.get("dp_session")
@@ -924,10 +686,10 @@ async def test_auth_csrf_pending_approval_instant_activation_and_logout(tmp_path
         assert blocked_login.json()["detail"]["code"] == "ACCOUNT_DISABLED"
 
 
-async def test_fast_sse_stream_deep_hitl_resume_snapshot_fallback_and_idor(
+async def test_sse_stream_history_snapshot_fallback_preferences_and_idor(
     tmp_path: Path,
 ) -> None:
-    app, runtime, _, ids = await _build_test_fixture(tmp_path)
+    app, runtime, orch, ids = await _build_test_fixture(tmp_path)
 
     # Create two active non-admin analysts: User A (US) and User B (UK/DE).
     user_a = await runtime.store.create_user(
@@ -979,10 +741,10 @@ async def test_fast_sse_stream_deep_hitl_resume_snapshot_fallback_and_idor(
             )
         ).status_code == 200
 
-        # 1. Fast SSE: session_ready -> sql_executed -> chart_block -> final_report -> turn_saved.
+        # 1. SSE: session_ready -> sql_executed -> chart_block -> final_report -> turn_saved.
         fast_res = await client_a.post(
             "/api/v1/chat/stream",
-            json={"question": "查看 US 近 3 天投放花费", "mode": "fast"},
+            json={"question": "查看 US 近 3 天投放花费"},
             headers=CSRF_HEADERS,
         )
         assert fast_res.status_code == 200
@@ -994,10 +756,8 @@ async def test_fast_sse_stream_deep_hitl_resume_snapshot_fallback_and_idor(
         event_names = [name for name, _ in fast_events]
         assert event_names == [
             "session_ready",
-            "mode_selected",
             "sql_executed",
             "chart_block",
-            "verification_status",
             "final_report",
             "turn_saved",
         ]
@@ -1006,19 +766,33 @@ async def test_fast_sse_stream_deep_hitl_resume_snapshot_fallback_and_idor(
         turn_saved = fast_events[-1][1]
         fast_turn_id = turn_saved["turn_id"]
         assert turn_saved["is_report"] is True
-        assert any(p["token"] == "1800.25" for p in turn_saved["provenance"])
+        assert turn_saved["turn"]["token_usage"]["total_tokens"] == 60
+        assert "provenance" not in turn_saved
         fast_obj_id = turn_saved["turn"]["chart_blocks"][0]["spec"]["obj_id"]
 
-        # 2. Verify saved session, report, and LIVE Parquet rows (is_snapshot=False).
+        # 2. Follow-up turn loads prior conversation history from chat_turns (no checkpointer!).
+        follow_res = await client_a.post(
+            "/api/v1/chat/stream",
+            json={"session_id": fast_session_id, "question": "继续对比昨天"},
+            headers=CSRF_HEADERS,
+        )
+        assert follow_res.status_code == 200
+        assert orch.seen_requests[-1].history == (
+            {"role": "user", "content": "查看 US 近 3 天投放花费"},
+            {
+                "role": "assistant",
+                "content": "US 近 3 天投放花费从 1200.5 增长至 1800.25，点击达到 515。",
+            },
+        )
+
+        # 3. Verify saved session and LIVE Parquet rows (is_snapshot=False).
         sess_detail = await client_a.get(f"/api/v1/sessions/{fast_session_id}")
         assert sess_detail.status_code == 200
-        assert len(sess_detail.json()["turns"]) == 1
+        assert len(sess_detail.json()["turns"]) == 2
         assert sess_detail.json()["turns"][0]["id"] == fast_turn_id
 
-        reports_list = await client_a.get("/api/v1/reports")
-        assert reports_list.status_code == 200
-        assert reports_list.json()["total"] == 1
-        assert reports_list.json()["items"][0]["has_snapshot"] is True
+        assert (await client_a.get("/api/v1/reports")).status_code == 404
+        assert (await client_a.get("/api/v1/preferences")).status_code == 404
 
         live_rows = await client_a.get(
             f"/api/v1/objects/{fast_obj_id}/rows",
@@ -1030,106 +804,24 @@ async def test_fast_sse_stream_deep_hitl_resume_snapshot_fallback_and_idor(
         assert live_data["total_rows"] == 3
         assert len(live_data["rows"]) == 2
 
-        # 3. Delete Parquet file on disk -> transparent snapshot fallback (is_snapshot=True)!
+        # 4. Delete Parquet file on disk -> HTTP 410 OBJECT_EXPIRED (no snapshot fallback).
         assert runtime.parquet_store is not None
         parquet_file = Path(tmp_path / "parquet" / f"{fast_obj_id}.parquet")
         assert parquet_file.is_file()
         parquet_file.unlink()
 
-        snap_rows = await client_a.get(
+        expired_res = await client_a.get(
             f"/api/v1/objects/{fast_obj_id}/rows",
             params={"turn_id": fast_turn_id, "offset": 0, "limit": 10},
         )
-        assert snap_rows.status_code == 200
-        snap_data = snap_rows.json()
-        assert snap_data["is_snapshot"] is True
-        assert snap_data["snapshot_created_at"] is not None
-        assert snap_data["total_rows"] == 3
-        assert snap_data["rows"][-1]["spend"] == 1800.25
+        assert expired_res.status_code == 410
+        assert expired_res.json()["detail"]["code"] == "OBJECT_EXPIRED"
 
-        # 4. Deep HITL outline_interrupt persisted -> revise -> approve -> completed & cleared!
-        deep_pause = await client_a.post(
-            "/api/v1/chat/stream",
-            json={"question": "为什么 US 投放花费上涨？出份深度报告", "mode": "deep"},
-            headers=CSRF_HEADERS,
-        )
-        assert deep_pause.status_code == 200
-        pause_events = _parse_sse_events(deep_pause.text)
-        assert [n for n, _ in pause_events] == [
-            "session_ready",
-            "mode_selected",
-            "outline_interrupt",
-        ]
-        deep_session_id = pause_events[0][1]["session_id"]
-
-        paused_detail = await client_a.get(f"/api/v1/sessions/{deep_session_id}")
-        assert paused_detail.status_code == 200
-        assert paused_detail.json()["status"] == "interrupted"
-        assert paused_detail.json()["pending_interrupt"]["kind"] == "outline_interrupt"
-        assert paused_detail.json()["pending_interrupt"]["outline"]["target_tables"] == [
-            "fact_ad_spend"
-        ]
-
-        # Revise outline -> stays interrupted with updated pending_interrupt.
-        revise_res = await client_a.post(
-            "/api/v1/chat/resume/stream",
-            json={
-                "session_id": deep_session_id,
-                "interrupt_kind": "outline_interrupt",
-                "outline_decision": {"action": "revise", "feedback": "请按日期拆解点击"},
-            },
-            headers=CSRF_HEADERS,
-        )
-        assert revise_res.status_code == 200
-        revise_events = _parse_sse_events(revise_res.text)
-        assert [n for n, _ in revise_events] == ["session_ready", "outline_interrupt"]
-        re_detail = await client_a.get(f"/api/v1/sessions/{deep_session_id}")
-        assert "修订版分析大纲 #1" in re_detail.json()["pending_interrupt"]["outline"]["objective"]
-
-        # Approve outline -> streams report, saves turn, clears pending_interrupt.
-        approve_res = await client_a.post(
-            "/api/v1/chat/resume/stream",
-            json={
-                "session_id": deep_session_id,
-                "interrupt_kind": "outline_interrupt",
-                "outline_decision": {"action": "approve"},
-            },
-            headers=CSRF_HEADERS,
-        )
-        assert approve_res.status_code == 200
-        approve_events = _parse_sse_events(approve_res.text)
-        assert [n for n, _ in approve_events] == [
-            "session_ready",
-            "sql_executed",
-            "chart_block",
-            "verification_status",
-            "final_report",
-            "turn_saved",
-        ]
-        completed_detail = await client_a.get(f"/api/v1/sessions/{deep_session_id}")
-        assert completed_detail.json()["status"] == "active"
-        assert completed_detail.json()["pending_interrupt"] is None
-        assert len(completed_detail.json()["turns"]) == 1
-        assert completed_detail.json()["turns"][0]["risk_banner"] == "存在 24h 归因延迟提醒"
-
-        # Resuming again when no interrupt is pending returns 400 NO_PENDING_INTERRUPT.
-        no_int = await client_a.post(
-            "/api/v1/chat/resume/stream",
-            json={
-                "session_id": deep_session_id,
-                "outline_decision": {"action": "approve"},
-            },
-            headers=CSRF_HEADERS,
-        )
-        assert no_int.status_code == 400
-        assert no_int.json()["detail"]["code"] == "NO_PENDING_INTERRUPT"
-
-        # 5. Cross-user IDOR blocked strictly on sessions, reports, objects, and stream/resume!
+        # 5. Cross-user IDOR blocked strictly on sessions, objects, and stream!
         assert (await client_b.get(f"/api/v1/sessions/{fast_session_id}")).status_code == 404
         assert (
             await client_b.delete(f"/api/v1/sessions/{fast_session_id}", headers=CSRF_HEADERS)
         ).status_code == 404
-        assert (await client_b.get(f"/api/v1/reports/{fast_turn_id}")).status_code == 404
         assert (
             await client_b.get(
                 f"/api/v1/objects/{fast_obj_id}/rows", params={"turn_id": fast_turn_id}
@@ -1138,73 +830,12 @@ async def test_fast_sse_stream_deep_hitl_resume_snapshot_fallback_and_idor(
         assert (
             await client_b.post(
                 "/api/v1/chat/stream",
-                json={"session_id": fast_session_id, "question": "窃取会话", "mode": "fast"},
+                json={"session_id": fast_session_id, "question": "窃取会话"},
                 headers=CSRF_HEADERS,
             )
         ).status_code == 404
 
-        # 6. Preferences confirm / deactivate / delete + cross-user & dept read-only protection.
-        assert runtime.preference_manager is not None
-        dept_pref = await runtime.preference_manager.propose(
-            PreferenceScope.DEPARTMENT,
-            "growth",
-            "display.currency",
-            "USD",
-            description="部门默认美元展示",
-        )
-        await runtime.preference_manager.confirm(dept_pref.id)
-
-        user_a_pref = await runtime.preference_manager.propose(
-            PreferenceScope.USER,
-            user_a.id,
-            "display.chart_theme",
-            "compact",
-            description="默认紧凑图表",
-        )
-
-        prefs_list = await client_a.get("/api/v1/preferences")
-        assert prefs_list.status_code == 200
-        prefs_data = prefs_list.json()
-        assert [p["id"] for p in prefs_data["user_preferences"]] == [user_a_pref.id]
-        assert [p["id"] for p in prefs_data["department_preferences"]] == [dept_pref.id]
-        assert [r["preference_key"] for r in prefs_data["resolved"]] == ["display.currency"]
-
-        # User B cannot confirm/deactivate/delete User A's preference.
-        assert (
-            await client_b.post(
-                f"/api/v1/preferences/{user_a_pref.id}/confirm", headers=CSRF_HEADERS
-            )
-        ).status_code == 404
-        # User A cannot mutate read-only department preference.
-        assert (
-            await client_a.post(
-                f"/api/v1/preferences/{dept_pref.id}/deactivate", headers=CSRF_HEADERS
-            )
-        ).status_code == 404
-        assert (
-            await client_a.delete(f"/api/v1/preferences/{dept_pref.id}", headers=CSRF_HEADERS)
-        ).status_code == 404
-
-        # User A confirms -> deactivates -> deletes their own preference.
-        confirmed = await client_a.post(
-            f"/api/v1/preferences/{user_a_pref.id}/confirm", headers=CSRF_HEADERS
-        )
-        assert confirmed.status_code == 200
-        assert confirmed.json()["status"] == "active"
-
-        deactivated = await client_a.post(
-            f"/api/v1/preferences/{user_a_pref.id}/deactivate", headers=CSRF_HEADERS
-        )
-        assert deactivated.status_code == 200
-        assert deactivated.json()["status"] == "dormant"
-
-        deleted_pref = await client_a.delete(
-            f"/api/v1/preferences/{user_a_pref.id}", headers=CSRF_HEADERS
-        )
-        assert deleted_pref.status_code == 204
-        assert (await client_a.get("/api/v1/preferences")).json()["user_preferences"] == []
-
-        # 7. Owner deletes session cleanly (204).
+        # 6. Owner deletes session cleanly (204).
         del_sess = await client_a.delete(
             f"/api/v1/sessions/{fast_session_id}", headers=CSRF_HEADERS
         )
@@ -1212,87 +843,8 @@ async def test_fast_sse_stream_deep_hitl_resume_snapshot_fallback_and_idor(
         assert (await client_a.get(f"/api/v1/sessions/{fast_session_id}")).status_code == 404
 
 
-async def test_ask_user_interrupt_reject_and_live_permission_update(tmp_path: Path) -> None:
-    app, runtime, orch, ids = await _build_test_fixture(tmp_path)
-
-    # Extend scripted orchestrator behavior with ask_user_interrupt on a specific keyword.
-    orig_run_stream = orch.run_stream
-    orig_resume_stream = orch.resume_stream
-
-    async def _run_with_ask_user(
-        request: AgentTurnRequest,
-        *,
-        trace_id: str | None = None,
-    ) -> AsyncIterator[AgentEvent]:
-        if "澄清" in request.question:
-            tid = trace_id or "trace_ask"
-            yield AgentEvent(
-                event_type=AgentEventType.MODE_SELECTED,
-                trace_id=tid,
-                session_id=request.session_id,
-                step=0,
-                payload={"requested_mode": request.mode, "resolved_mode": "fast"},
-            )
-            yield AgentEvent(
-                event_type=AgentEventType.ASK_USER_INTERRUPT,
-                trace_id=tid,
-                session_id=request.session_id,
-                step=1,
-                payload={
-                    "kind": "ask_user",
-                    "question": "请问按天还是按周汇总？",
-                    "options": ["按天", "按周"],
-                    "reason": "时间粒度未明确",
-                },
-            )
-            return
-        async for ev in orig_run_stream(request, trace_id=trace_id):
-            yield ev
-
-    async def _resume_with_ask_user(
-        *,
-        session_id: str,
-        resume_payload: Mapping[str, Any] | OutlineDecision | AskUserDecision,
-        trace_id: str | None = None,
-        user_context: UserContext | None = None,
-    ) -> AsyncIterator[AgentEvent]:
-        if isinstance(resume_payload, AskUserDecision):
-            tid = trace_id or "trace_ask_resume"
-            yield AgentEvent(
-                event_type=AgentEventType.FINAL_REPORT,
-                trace_id=tid,
-                session_id=session_id,
-                step=2,
-                payload={
-                    "status": "cancelled" if resume_payload.cancelled else "ok",
-                    "answer_text": (
-                        "已取消本次澄清与分析。"
-                        if resume_payload.cancelled
-                        else f"已按「{resume_payload.answer}」完成汇总统计。"
-                    ),
-                    "grounding_passed": True,
-                    "judge_status": "skipped",
-                    "risk_banner": None,
-                    "charts_count": 0,
-                },
-            )
-            return
-        async for ev in orig_resume_stream(
-            session_id=session_id,
-            resume_payload=resume_payload,
-            trace_id=trace_id,
-            user_context=user_context,
-        ):
-            yield ev
-
-    runtime.orchestrator = type(
-        "_AskUserOrch",
-        (),
-        {
-            "run_stream": staticmethod(_run_with_ask_user),
-            "resume_stream": staticmethod(_resume_with_ask_user),
-        },
-    )()
+async def test_live_permission_update_and_resume_endpoint_404(tmp_path: Path) -> None:
+    app, _, _, ids = await _build_test_fixture(tmp_path)
 
     async with (
         httpx.AsyncClient(
@@ -1310,61 +862,12 @@ async def test_ask_user_interrupt_reject_and_live_permission_update(tmp_path: Pa
             )
         ).status_code == 200
 
-        # Register two users: reject one, approve & live-update the other.
-        reg_reject = await user_client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "rejectme@example.com",
-                "display_name": "Reject Me",
-                "password": _TEST_PASS,
-                "requested_dept": "external",
-                "apply_reason": "test",
-            },
-            headers=CSRF_HEADERS,
-        )
-        assert reg_reject.status_code == 201
-        reject_id = reg_reject.json()["id"]
-
-        # Admin cannot reject self.
-        self_reject = await admin_client.post(
-            f"/api/v1/admin/users/{ids['admin_id']}/reject",
-            json={"reason": "self"},
-            headers=CSRF_HEADERS,
-        )
-        assert self_reject.status_code == 403
-
-        rejected = await admin_client.post(
-            f"/api/v1/admin/users/{reject_id}/reject",
-            json={"reason": "非内部成员"},
-            headers=CSRF_HEADERS,
-        )
-        assert rejected.status_code == 200
-        assert rejected.json()["status"] == "rejected"
-
-        # Rejected account cannot log in.
-        rej_login = await user_client.post(
-            "/api/v1/auth/login",
-            json={"email": "rejectme@example.com", "password": _TEST_PASS},
-            headers=CSRF_HEADERS,
-        )
-        assert rej_login.status_code == 403
-
-        # Register active user & approve with US scope, then live-update to UK/DE.
-        reg_ok = await user_client.post(
-            "/api/v1/auth/register",
+        reg_ok = await admin_client.post(
+            "/api/v1/admin/users",
             json={
                 "email": "bob@example.com",
                 "display_name": "Bob",
                 "password": _TEST_PASS,
-                "requested_dept": "growth",
-                "apply_reason": "分析投放",
-            },
-            headers=CSRF_HEADERS,
-        )
-        bob_id = reg_ok.json()["id"]
-        await admin_client.post(
-            f"/api/v1/admin/users/{bob_id}/approve",
-            json={
                 "dept_id": "growth",
                 "role_ids": [ids["growth_role_id"]],
                 "rls_scopes": [
@@ -1373,6 +876,8 @@ async def test_ask_user_interrupt_reject_and_live_permission_update(tmp_path: Pa
             },
             headers=CSRF_HEADERS,
         )
+        assert reg_ok.status_code == 201
+        bob_id = reg_ok.json()["id"]
         assert (
             await user_client.post(
                 "/api/v1/auth/login",
@@ -1381,7 +886,6 @@ async def test_ask_user_interrupt_reject_and_live_permission_update(tmp_path: Pa
             )
         ).status_code == 200
 
-        # Live permission update without re-login!
         upd = await admin_client.patch(
             f"/api/v1/admin/users/{bob_id}/permissions",
             json={
@@ -1402,152 +906,54 @@ async def test_ask_user_interrupt_reject_and_live_permission_update(tmp_path: Pa
             {"column": "country", "op": "in", "values": ["DE", "UK"]}
         ]
 
-        # Ask-user interrupt -> persisted -> mismatched resume 422 -> valid resume completes.
-        ask_res = await user_client.post(
-            "/api/v1/chat/stream",
-            json={"question": "帮我澄清投放粒度", "mode": "fast"},
-            headers=CSRF_HEADERS,
-        )
-        ask_events = _parse_sse_events(ask_res.text)
-        assert [n for n, _ in ask_events] == [
-            "session_ready",
-            "mode_selected",
-            "ask_user_interrupt",
-        ]
-        ask_sid = ask_events[0][1]["session_id"]
-
-        sess = (await user_client.get(f"/api/v1/sessions/{ask_sid}")).json()
-        assert sess["status"] == "interrupted"
-        assert sess["pending_interrupt"]["kind"] == "ask_user_interrupt"
-        assert sess["pending_interrupt"]["ask_user"]["options"] == ["按天", "按周"]
-
-        # Mismatched decision type fails with 422.
-        wrong = await user_client.post(
+        # /chat/resume/stream was removed with HITL checkpointer.
+        resume_404 = await user_client.post(
             "/api/v1/chat/resume/stream",
-            json={
-                "session_id": ask_sid,
-                "outline_decision": {"action": "approve"},
-            },
+            json={"session_id": "s1"},
             headers=CSRF_HEADERS,
         )
-        assert wrong.status_code == 422
-
-        resumed = await user_client.post(
-            "/api/v1/chat/resume/stream",
-            json={
-                "session_id": ask_sid,
-                "interrupt_kind": "ask_user_interrupt",
-                "ask_user_decision": {"answer": "按天", "cancelled": False},
-            },
-            headers=CSRF_HEADERS,
-        )
-        assert resumed.status_code == 200
-        resumed_events = _parse_sse_events(resumed.text)
-        assert [n for n, _ in resumed_events] == ["session_ready", "final_report", "turn_saved"]
-        assert "按天" in resumed_events[-1][1]["turn"]["report_markdown"]
-
-        sess_done = (await user_client.get(f"/api/v1/sessions/{ask_sid}")).json()
-        assert sess_done["status"] == "active"
-        assert sess_done["pending_interrupt"] is None
+        assert resume_404.status_code == 404
 
 
-async def test_resume_passes_fresh_user_context_and_reports_avoid_n_plus_1(
-    tmp_path: Path,
-) -> None:
-    """[H1] Resume passes live narrowed UserContext; [M2] /reports avoids N+1 get_report_turn."""
-    app, runtime, orch, ids = await _build_test_fixture(tmp_path)
-
-    analyst = await runtime.store.create_user(
-        email="narrow@example.com",
-        display_name="Narrow Analyst",
-        password_hash=hash_password(_TEST_PASS),
-        dept_id="growth",
-        status="active",
-    )
-    await runtime.store.set_user_roles(analyst.id, [ids["growth_role_id"]])
-    await runtime.store.set_user_rls_scopes(
-        analyst.id,
-        [RlsScopeInput(table_fqn="*", column_name="country", op="eq", values=("US",))],
-    )
-
-    async with (
-        httpx.AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://testserver"
-        ) as admin_client,
-        httpx.AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://testserver"
-        ) as user_client,
-    ):
-        assert (
-            await admin_client.post(
-                "/api/v1/auth/login",
-                json={"email": "admin@example.com", "password": _TEST_PASS},
-                headers=CSRF_HEADERS,
+async def test_public_register_setup_and_departments_removed_404(tmp_path: Path) -> None:
+    app, _, _, _ = await _build_test_fixture(tmp_path)
+    async with httpx.AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", headers=CSRF_HEADERS
+    ) as client:
+        for method, path in (
+            ("POST", "/api/v1/auth/register"),
+            ("POST", "/api/v1/auth/setup"),
+            ("GET", "/api/v1/auth/setup-status"),
+            ("GET", "/api/v1/departments"),
+            ("GET", "/api/v1/admin/departments"),
+        ):
+            res = await client.request(method, path)
+            assert res.status_code == 404, (
+                f"Expected 404 for {method} {path}, got {res.status_code}"
             )
-        ).status_code == 200
-        assert (
-            await user_client.post(
-                "/api/v1/auth/login",
-                json={"email": "narrow@example.com", "password": _TEST_PASS},
-                headers=CSRF_HEADERS,
-            )
-        ).status_code == 200
 
-        # 1. Start Deep turn with US scope -> pauses at outline_interrupt.
-        pause_res = await user_client.post(
-            "/api/v1/chat/stream",
-            json={"question": "为什么投放花费上涨？出份报告", "mode": "deep"},
-            headers=CSRF_HEADERS,
+
+async def test_create_user_with_access_rolls_back_atomically_on_bad_rls(tmp_path: Path) -> None:
+    app, runtime, _, ids = await _build_test_fixture(tmp_path)
+    del app
+    store = runtime.store
+    from datapilot.core.errors import RecoverableToolError
+
+    # Duplicate RLS scopes cause set_user_rls_scopes to fail -> user/roles MUST NOT persist.
+    dup_scopes = [
+        RlsScopeInput(table_fqn="*", column_name="country", op="eq", values=("US",)),
+        RlsScopeInput(table_fqn="*", column_name="country", op="eq", values=("UK",)),
+    ]
+    with_err = False
+    try:
+        await store.create_user_with_access(
+            email="atomic_fail@example.com",
+            display_name="Atomic Fail",
+            password_hash=hash_password(_TEST_PASS),
+            role_ids=[ids["growth_role_id"]],
+            rls_scopes=dup_scopes,
         )
-        assert pause_res.status_code == 200
-        pause_events = _parse_sse_events(pause_res.text)
-        deep_sid = pause_events[0][1]["session_id"]
-        assert orch.seen_requests[-1].user_context.table_grants["fact_ad_spend"].row_filters[
-            0
-        ].values == ("US",)
-
-        # 2. Admin narrows analyst's RLS scope from US -> UK while turn is paused.
-        narrow = await admin_client.patch(
-            f"/api/v1/admin/users/{analyst.id}/permissions",
-            json={
-                "rls_scopes": [
-                    {"table_fqn": "*", "column_name": "country", "op": "eq", "values": ["UK"]}
-                ]
-            },
-            headers=CSRF_HEADERS,
-        )
-        assert narrow.status_code == 200
-
-        # 3. Resume turn -> routes_chat.py MUST forward the freshly resolved UK UserContext!
-        resume_res = await user_client.post(
-            "/api/v1/chat/resume/stream",
-            json={
-                "session_id": deep_sid,
-                "interrupt_kind": "outline_interrupt",
-                "outline_decision": {"action": "approve"},
-            },
-            headers=CSRF_HEADERS,
-        )
-        assert resume_res.status_code == 200
-        assert len(orch.seen_resumes) == 1
-        resumed_ctx = orch.seen_resumes[0][2]
-        assert resumed_ctx is not None
-        assert resumed_ctx.table_grants["fact_ad_spend"].row_filters[0].values == ("UK",)
-
-        # 4. [M2] GET /api/v1/reports returns risk_banner & has_snapshot with ZERO get_report_turn!
-        async def _forbid_get_report_turn(*_args: Any, **_kwargs: Any) -> Any:
-            raise AssertionError("GET /api/v1/reports must not call get_report_turn (N+1).")
-
-        orig_get_report_turn = runtime.store.get_report_turn
-        runtime.store.get_report_turn = _forbid_get_report_turn  # type: ignore[method-assign]
-        try:
-            reports_res = await user_client.get("/api/v1/reports")
-        finally:
-            runtime.store.get_report_turn = orig_get_report_turn  # type: ignore[method-assign]
-
-        assert reports_res.status_code == 200
-        report_items = reports_res.json()["items"]
-        assert len(report_items) == 1
-        assert report_items[0]["risk_banner"] == "存在 24h 归因延迟提醒"
-        assert report_items[0]["has_snapshot"] is True
-        assert report_items[0]["chart_count"] == 1
+    except RecoverableToolError as exc:
+        with_err = exc.code == "DUPLICATE_RLS_SCOPE"
+    assert with_err is True
+    assert await store.get_user_by_email("atomic_fail@example.com") is None

@@ -9,13 +9,9 @@ import {
   BarChart3,
   ChevronLeft,
   ChevronRight,
-  Download,
-  ImageDown,
-  Info,
   Loader2,
   Search,
   Table2,
-  X,
 } from "lucide-react";
 import { EChartCanvas, type EChartCanvasHandle } from "@/components/EChartCanvas";
 import {
@@ -24,22 +20,18 @@ import {
   explainIneligibleChart,
   formatMetricValue,
 } from "@/lib/echarts-builder";
-import { downloadCsv, downloadPngFromDataUrl } from "@/lib/export";
-import { findMatchingRowIndices, parseNumericCell } from "@/lib/provenance";
 import {
   ALL_CHART_TYPES,
   type ChartBlockPayload,
   type ChartType,
   type DataRow,
   type ObjectRowsResponse,
-  type ProvenanceEntry,
 } from "@/lib/types";
 
 const CORE_SWITCHER_TYPES: readonly ChartType[] = [
   "line",
   "bar",
   "stacked_bar",
-  "stacked_area",
   "pie",
   "table",
 ];
@@ -51,13 +43,22 @@ interface ChartCardProps {
   dataset: ObjectRowsResponse | undefined;
   loading: boolean;
   error: string | null;
-  highlightEntry: ProvenanceEntry | null;
-  highlightNonce: number;
-  onClearHighlight: () => void;
-  cardRef?: (el: HTMLDivElement | null) => void;
 }
 
 type SortDir = "asc" | "desc" | null;
+
+function parseNumericCell(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === "string") {
+    const cleaned = value.trim().replaceAll(",", "").replace(/%$/, "");
+    if (!cleaned) return null;
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? num : null;
+  }
+  return null;
+}
 
 function formatCellValue(value: unknown): string {
   if (value === null || value === undefined) return "—";
@@ -66,16 +67,7 @@ function formatCellValue(value: unknown): string {
   return String(value);
 }
 
-export function ChartCard({
-  block,
-  dataset,
-  loading,
-  error,
-  highlightEntry,
-  highlightNonce,
-  onClearHighlight,
-  cardRef,
-}: ChartCardProps) {
+export function ChartCard({ block, dataset, loading, error }: ChartCardProps) {
   const { spec, eligible_chart_types: eligibleTypes, caption } = block;
   const chartCanvasRef = useRef<EChartCanvasHandle | null>(null);
 
@@ -87,9 +79,7 @@ export function ChartCard({
   const [sortCol, setSortCol] = useState<string | null>(null);
   const [sortDir, setSortDir] = useState<SortDir>(null);
   const [page, setPage] = useState(1);
-  const [exportError, setExportError] = useState<string | null>(null);
 
-  // Reset local chart type if block spec changes (e.g., switching to another report).
   useEffect(() => {
     setActiveChartType(spec.chart_type);
     setViewMode(spec.chart_type === "table" ? "table" : "chart");
@@ -97,7 +87,6 @@ export function ChartCard({
     setSortCol(null);
     setSortDir(null);
     setPage(1);
-    setExportError(null);
   }, [spec.obj_id, spec.chart_type, spec.title]);
 
   const rows: readonly DataRow[] = useMemo(() => dataset?.rows ?? [], [dataset?.rows]);
@@ -108,35 +97,6 @@ export function ChartCard({
     const first = rows[0];
     return first ? Object.keys(first) : [];
   }, [dataset?.columns, rows]);
-
-  const matchedOriginalIndices = useMemo(() => {
-    if (!highlightEntry || highlightEntry.obj_id !== spec.obj_id) {
-      return [] as number[];
-    }
-    return findMatchingRowIndices(rows, highlightEntry);
-  }, [highlightEntry, rows, spec.obj_id]);
-
-  const matchedIndexSet = useMemo(
-    () => new Set(matchedOriginalIndices),
-    [matchedOriginalIndices],
-  );
-
-  // When provenance targets this card, switch to Data Table view and jump to the first matched row.
-  useEffect(() => {
-    if (!highlightEntry || highlightEntry.obj_id !== spec.obj_id || highlightNonce === 0) {
-      return;
-    }
-    setViewMode("table");
-    setSearchTerm("");
-    setSortCol(null);
-    setSortDir(null);
-    if (matchedOriginalIndices.length > 0) {
-      const targetPage = Math.floor(matchedOriginalIndices[0] / PAGE_SIZE) + 1;
-      setPage(targetPage);
-    } else {
-      setPage(1);
-    }
-  }, [highlightEntry, highlightNonce, matchedOriginalIndices, spec.obj_id]);
 
   const eligibleSet = useMemo(() => new Set<ChartType>(eligibleTypes), [eligibleTypes]);
 
@@ -196,7 +156,6 @@ export function ChartCard({
     }
     setActiveChartType(nextType);
     setViewMode(nextType === "table" ? "table" : "chart");
-    setExportError(null);
   }
 
   function handleSortColumn(col: string) {
@@ -210,25 +169,6 @@ export function ChartCard({
       setSortDir(null);
     }
     setPage(1);
-  }
-
-  function handleExportPng() {
-    setExportError(null);
-    const dataUrl = chartCanvasRef.current?.getPngDataUrl();
-    if (!dataUrl) {
-      setExportError("图表尚未就绪，暂无法导出 PNG。");
-      return;
-    }
-    try {
-      downloadPngFromDataUrl(spec.title || spec.obj_id, dataUrl);
-    } catch {
-      setExportError("导出 PNG 失败，请重试。");
-    }
-  }
-
-  function handleExportCsv() {
-    setExportError(null);
-    downloadCsv(spec.title || spec.obj_id, columns, rows);
   }
 
   const firstVisualChartType = useMemo(
@@ -247,16 +187,9 @@ export function ChartCard({
   }
 
   const isTableRendered = viewMode === "table" || renderModel.kind === "table";
-  const isHighlightedCard = Boolean(highlightEntry && highlightEntry.obj_id === spec.obj_id);
 
   return (
-    <section
-      ref={cardRef}
-      data-obj-id={spec.obj_id}
-      className={`dp-card rounded-2xl transition ${
-        isHighlightedCard ? "ring-2 ring-[var(--accent-primary)]/50" : ""
-      }`}
-    >
+    <section data-obj-id={spec.obj_id} className="dp-card rounded-2xl transition">
       {/* Header */}
       <div className="border-b border-[var(--border-hairline)] px-4 py-3.5">
         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -281,7 +214,7 @@ export function ChartCard({
           </div>
         </div>
 
-        {/* 0ms Chart Type Switcher + View Mode + Export Bar */}
+        {/* 0ms Chart Type Switcher + View Mode */}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
           <div
             role="group"
@@ -343,94 +276,36 @@ export function ChartCard({
             })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="inline-flex rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[11px]">
-              <button
-                type="button"
-                disabled={!firstVisualChartType}
-                onClick={handleSwitchToChartView}
-                title={
-                  firstVisualChartType
-                    ? "切换到图表视图"
-                    : "当前数据集仅支持数据表展示"
-                }
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
-                  !isTableRendered
-                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <BarChart3 className="h-3 w-3" />
-                <span>图表视图</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode("table")}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
-                  isTableRendered
-                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <Table2 className="h-3 w-3" />
-                <span>数据明细</span>
-              </button>
-            </div>
-
-            {!isTableRendered && renderModel.kind === "echarts" && rows.length > 0 ? (
-              <button
-                type="button"
-                onClick={handleExportPng}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <ImageDown className="h-3.5 w-3.5" />
-                <span>导出 PNG</span>
-              </button>
-            ) : null}
-
+          <div className="inline-flex rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[11px]">
             <button
               type="button"
-              disabled={rows.length === 0}
-              onClick={handleExportCsv}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={!firstVisualChartType}
+              onClick={handleSwitchToChartView}
+              title={firstVisualChartType ? "切换到图表视图" : "当前数据集仅支持数据表展示"}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                !isTableRendered
+                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
             >
-              <Download className="h-3.5 w-3.5" />
-              <span>导出 CSV</span>
+              <BarChart3 className="h-3 w-3" />
+              <span>图表视图</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("table")}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
+                isTableRendered
+                  ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Table2 className="h-3 w-3" />
+              <span>数据明细</span>
             </button>
           </div>
         </div>
       </div>
-
-      {/* Provenance active highlight banner */}
-      {isHighlightedCard && highlightEntry ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-teal-200 bg-[var(--accent-soft)] px-4 py-2 text-xs text-teal-900">
-          <div className="flex items-center gap-2">
-            <Info className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
-            <span>
-              已定位溯源数值 <strong className="tabular-nums">{highlightEntry.token}</strong>（字段{" "}
-              <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-[11px]">
-                {highlightEntry.column || highlightEntry.source}
-              </code>
-              ，命中{" "}
-              <strong className="tabular-nums">{matchedOriginalIndices.length}</strong> 行）
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onClearHighlight}
-            className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--accent-primary)] ring-1 ring-teal-600/20 hover:bg-teal-50"
-          >
-            <X className="h-3 w-3" />
-            <span>清除高亮</span>
-          </button>
-        </div>
-      ) : null}
-
-      {exportError ? (
-        <div className="border-b border-red-200 bg-[var(--danger-bg)] px-4 py-2 text-xs text-red-800">
-          {exportError}
-        </div>
-      ) : null}
 
       {/* Card Body */}
       <div className="p-4">
@@ -472,25 +347,8 @@ export function ChartCard({
         ) : (
           /* Interactive Data Table View */
           <div className="space-y-3">
-            {dataset?.is_snapshot && dataset?.truncated ? (
-              <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-[var(--warn-bg)] px-3 py-2 text-xs text-amber-900">
-                <Info className="h-3.5 w-3.5 shrink-0 text-[var(--warn-amber)]" />
-                <span>
-                  历史快照已按上限截断：当前展示前{" "}
-                  <strong className="tabular-nums">
-                    {dataset.rows.length.toLocaleString("zh-CN")}
-                  </strong>{" "}
-                  行（原始查询共{" "}
-                  <strong className="tabular-nums">
-                    {dataset.total_rows.toLocaleString("zh-CN")}
-                  </strong>{" "}
-                  行）。
-                </span>
-              </div>
-            ) : null}
-
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="relative min-w-[200px] flex-1 max-w-xs">
+              <div className="relative min-w-[200px] max-w-xs flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                 <input
                   type="text"
@@ -542,46 +400,27 @@ export function ChartCard({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-hairline)] bg-[var(--bg-surface)]">
-                  {pageRows.map(({ row, originalIndex }) => {
-                    const isMatchedRow = matchedIndexSet.has(originalIndex);
-                    return (
-                      <tr
-                        key={originalIndex}
-                        data-highlighted={isMatchedRow ? "true" : undefined}
-                        className={
-                          isMatchedRow
-                            ? "bg-[var(--accent-soft)] ring-1 ring-inset ring-teal-600/30"
-                            : "hover:bg-[var(--bg-canvas)]/70"
-                        }
-                      >
-                        <td className="tabular-nums px-2.5 py-2 text-center text-[11px] text-[var(--text-muted)]">
-                          {originalIndex + 1}
-                        </td>
-                        {columns.map((col) => {
-                          const cellValue = row[col];
-                          const isNumeric = typeof cellValue === "number";
-                          const isMatchedCell =
-                            isMatchedRow &&
-                            Boolean(highlightEntry?.column) &&
-                            highlightEntry?.column === col;
-                          return (
-                            <td
-                              key={col}
-                              className={`tabular-nums whitespace-nowrap px-3 py-2 ${
-                                isNumeric ? "font-mono text-right" : ""
-                              } ${
-                                isMatchedCell
-                                  ? "font-semibold text-[var(--accent-primary)]"
-                                  : "text-[var(--text-primary)]"
-                              }`}
-                            >
-                              {formatCellValue(cellValue)}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    );
-                  })}
+                  {pageRows.map(({ row, originalIndex }) => (
+                    <tr key={originalIndex} className="hover:bg-[var(--bg-canvas)]/70">
+                      <td className="tabular-nums px-2.5 py-2 text-center text-[11px] text-[var(--text-muted)]">
+                        {originalIndex + 1}
+                      </td>
+                      {columns.map((col) => {
+                        const cellValue = row[col];
+                        const isNumeric = typeof cellValue === "number";
+                        return (
+                          <td
+                            key={col}
+                            className={`tabular-nums whitespace-nowrap px-3 py-2 text-[var(--text-primary)] ${
+                              isNumeric ? "font-mono text-right" : ""
+                            }`}
+                          >
+                            {formatCellValue(cellValue)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

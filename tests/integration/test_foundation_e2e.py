@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 from cryptography.fernet import Fernet
-from pydantic import SecretStr, ValidationError
+from pydantic import SecretStr
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from datapilot.core.contracts import Additivity, ChartType
+from datapilot.core.contracts import Additivity
 from datapilot.core.errors import FailClosedError
 from datapilot.core.security import CredentialCipher, RowFilter, TableGrant, UserContext
 from datapilot.data import (
@@ -36,18 +36,12 @@ from datapilot.db import (
     semantic_rules,
     semantic_tables,
     semantic_terms,
-    skills,
     sql_audit_logs,
-    user_preferences,
 )
 from datapilot.llm import LlmRouter, LlmSettings
 from datapilot.memory import (
     LineageManager,
     LineageStatus,
-    PreferenceManager,
-    PreferenceScope,
-    PreferenceSourceLevel,
-    PreferenceStatus,
 )
 from datapilot.observability import (
     ATTR_DATAPILOT_DEPT_ID,
@@ -67,15 +61,10 @@ from datapilot.observability import (
     trace_span,
 )
 from datapilot.semantic import (
-    ChartTemplateConfig,
     EmbeddingProvider,
     SemanticDrafter,
     SemanticRetriever,
     SemanticStore,
-    SkillDefinition,
-    SkillKind,
-    SkillRegistry,
-    SkillScope,
     parse_doris_create_table,
 )
 
@@ -124,14 +113,6 @@ async def _cleanup_e2e_rows(engine: AsyncEngine) -> None:
             delete(data_objects).where(
                 (data_objects.c.session_id == _SESSION_ID) | data_objects.c.obj_id.in_(_OBJ_IDS)
             )
-        )
-        await conn.execute(
-            delete(user_preferences).where(
-                user_preferences.c.owner_id.in_((_USER_ID, _OTHER_USER_ID, _DEPT_ID))
-            )
-        )
-        await conn.execute(
-            delete(skills).where(skills.c.owner_id.in_((_USER_ID, _OTHER_USER_ID, _DEPT_ID)))
         )
         await conn.execute(delete(semantic_rules).where(semantic_rules.c.rule_key == _RULE_KEY))
         await conn.execute(delete(semantic_metrics).where(semantic_metrics.c.name == _METRIC_NAME))
@@ -363,19 +344,6 @@ rules:
         assert await llm_router.embed_if_configured(["probe"]) is None
 
         retriever = SemanticRetriever(pool.engine, embedder=llm_router)
-        refused = await retriever.check_answerable("线下门店租金")
-        assert refused.answerable is False
-        assert refused.coverage == 0.0
-        assert "线下门店租金" in refused.missing_entities
-
-        # Value-anchor rescue ("AG_Broad_01" exists only in value_anchors) + real column.
-        anchor_only = await retriever.check_answerable("AG_Broad_01")
-        assert anchor_only.answerable is True
-        assert anchor_only.coverage == 1.0
-        combined = await retriever.check_answerable("AG_Broad_01 cost_micros")
-        assert combined.answerable is True
-        assert combined.coverage == 1.0
-        assert combined.missing_entities == ()
 
         # ------------------------------------------------------------------
         # ACT 2b: No-Embed hybrid retrieval + TableGuardrailSpec + catalog
@@ -403,141 +371,6 @@ rules:
         mysql_spec = mysql_retrieved.table_specs["projects"]
         assert isinstance(mysql_spec, TableGuardrailSpec)
         assert len(mysql_retrieved.catalog_directory) == 26
-
-        # ------------------------------------------------------------------
-        # ACT 2c: PreferenceManager on live PG 17
-        # ------------------------------------------------------------------
-        pref_mgr = PreferenceManager(pool.engine)
-        dept_curr = await pref_mgr.propose(
-            PreferenceScope.DEPARTMENT, _DEPT_ID, "display.currency", "USD"
-        )
-        assert dept_curr.status is PreferenceStatus.PROPOSED
-        await pref_mgr.confirm(dept_curr.id)
-        dept_tz = await pref_mgr.propose(
-            PreferenceScope.DEPARTMENT, _DEPT_ID, "display.timezone", "Asia/Shanghai"
-        )
-        await pref_mgr.confirm(dept_tz.id)
-
-        user_v1 = await pref_mgr.propose(PreferenceScope.USER, _USER_ID, "display.currency", "CNY")
-        assert user_v1.status is PreferenceStatus.PROPOSED
-        # Unconfirmed proposed user preference must not override confirmed department preference.
-        pre_confirm = {
-            p.preference_key: p for p in await pref_mgr.load_active_preferences(_USER_ID, _DEPT_ID)
-        }
-        assert pre_confirm["display.currency"].preference_value == "USD"
-        assert pre_confirm["display.currency"].source_level is PreferenceSourceLevel.DEPARTMENT
-
-        await pref_mgr.confirm(user_v1.id)
-        user_v2 = await pref_mgr.propose(PreferenceScope.USER, _USER_ID, "display.currency", "HKD")
-        activated_v2 = await pref_mgr.confirm(user_v2.id)
-        assert activated_v2.status is PreferenceStatus.ACTIVE
-        reloaded_v1 = await pref_mgr.get(user_v1.id)
-        assert reloaded_v1 is not None
-        assert reloaded_v1.status is PreferenceStatus.SUPERSEDED
-        assert reloaded_v1.superseded_by == activated_v2.id
-
-        resolved_default = {
-            p.preference_key: p for p in await pref_mgr.load_active_preferences(_USER_ID, _DEPT_ID)
-        }
-        assert resolved_default["display.currency"].preference_value == "HKD"
-        assert resolved_default["display.currency"].source_level is PreferenceSourceLevel.USER
-        assert resolved_default["display.timezone"].preference_value == "Asia/Shanghai"
-        assert resolved_default["display.timezone"].source_level is PreferenceSourceLevel.DEPARTMENT
-
-        resolved_turn = {
-            p.preference_key: p
-            for p in await pref_mgr.load_active_preferences(
-                _USER_ID, _DEPT_ID, current_instructions={"display.currency": "EUR"}
-            )
-        }
-        assert resolved_turn["display.currency"].preference_value == "EUR"
-        assert (
-            resolved_turn["display.currency"].source_level
-            is PreferenceSourceLevel.CURRENT_INSTRUCTION
-        )
-
-        with pytest.raises(FailClosedError) as pref_err:
-            await pref_mgr.propose(PreferenceScope.USER, _USER_ID, "metric.roas", "cost / rev")
-        assert pref_err.value.code == "PREFERENCE_CANNOT_OVERRIDE_ENTERPRISE_METRIC"
-
-        # ------------------------------------------------------------------
-        # ACT 2d: SkillRegistry on live PG 17 (7 built-ins + override + XSS)
-        # ------------------------------------------------------------------
-        registry = SkillRegistry(_SKILLS_ROOT, engine=pool.engine)
-        all_builtin = await registry.list_skills(user_id=_USER_ID, department_id=_DEPT_ID)
-        assert len(all_builtin) == 7
-
-        base_dual = await registry.get_skill(
-            "dual_axis_spend_rate", user_id=_USER_ID, department_id=_DEPT_ID
-        )
-        assert base_dual is not None
-        assert base_dual.scope is SkillScope.BUILTIN
-
-        user_override = SkillDefinition(
-            skill_key="dual_axis_spend_rate",
-            kind=SkillKind.CHART,
-            scope=SkillScope.USER,
-            owner_id=_USER_ID,
-            name="E2E Custom User Dual Axis",
-            description="User-scoped PG override for dual axis chart template.",
-            content_markdown="# Custom User Dual Axis\n\nUse compact currency labels.",
-            chart_config=ChartTemplateConfig(
-                chart_type=ChartType.DUAL_AXIS,
-                palette=("#1D4ED8", "#EA580C"),
-                required_encodings=("x", "y", "y2"),
-                y_axis_format="currency",
-                y2_axis_format="percent",
-            ),
-            version=2,
-            created_by=_USER_ID,
-        )
-        await registry.save_pg_skill(user_override)
-        resolved_skill = await registry.get_skill(
-            "dual_axis_spend_rate", user_id=_USER_ID, department_id=_DEPT_ID
-        )
-        assert resolved_skill is not None
-        assert resolved_skill.scope is SkillScope.USER
-        assert resolved_skill.name == "E2E Custom User Dual Axis"
-
-        other_user_skill = await registry.get_skill(
-            "dual_axis_spend_rate", user_id=_OTHER_USER_ID, department_id=_DEPT_ID
-        )
-        assert other_user_skill is not None
-        assert other_user_skill.scope is SkillScope.BUILTIN
-
-        assert (
-            await registry.deactivate_pg_skill(
-                "dual_axis_spend_rate", SkillScope.USER, owner_id=_USER_ID
-            )
-            is True
-        )
-        fallback_skill = await registry.get_skill(
-            "dual_axis_spend_rate", user_id=_USER_ID, department_id=_DEPT_ID
-        )
-        assert fallback_skill is not None
-        assert fallback_skill.scope is SkillScope.BUILTIN
-
-        for malicious_kwargs in (
-            {"content_markdown": "Safe text <script>alert(1)</script>"},
-            {
-                "config_json": {
-                    "chart_type": "bar",
-                    "x_axis_label": "function(v) { return v; }",
-                }
-            },
-            {"content_markdown": "Step 1: import os and read secrets"},
-        ):
-            with pytest.raises(ValidationError):
-                SkillDefinition(
-                    skill_key="malicious_probe",
-                    kind=SkillKind.ANALYSIS
-                    if "content_markdown" in malicious_kwargs
-                    else SkillKind.CHART,
-                    scope=SkillScope.USER,
-                    owner_id=_USER_ID,
-                    name="Malicious Probe",
-                    **malicious_kwargs,
-                )
 
         # ------------------------------------------------------------------
         # ACT 2e + 2f: Step 1 DataExecutor + LineageManager + OTel + AuditStore
@@ -667,26 +500,17 @@ rules:
         assert Path(obj3_res.meta.parquet_uri).name == "obj_3.parquet"
         assert Path(obj3_res.meta.parquet_uri).is_file()
 
-        # Persist lineage DAG in PG 17 and verify selective downstream invalidation.
+        # Persist lineage objects in PG 17 and verify session listing.
         lineage_mgr = LineageManager(pool.engine)
         await lineage_mgr.record_object(obj1_res.meta, session_id=_SESSION_ID, user_id=_USER_ID)
         await lineage_mgr.record_object(obj2_res.meta, session_id=_SESSION_ID, user_id=_USER_ID)
         await lineage_mgr.record_object(obj3_res.meta, session_id=_SESSION_ID, user_id=_USER_ID)
 
-        plan = await lineage_mgr.apply_invalidation(_SESSION_ID, changed_obj_ids=["obj_2"])
-        assert "obj_1" in plan.reusable_ids
-        assert "obj_2" in plan.stale_ids
-        assert "obj_3" in plan.stale_ids
-        assert "obj_1" not in plan.stale_ids
-
         persisted_lineage = {
             rec.meta.obj_id: rec for rec in await lineage_mgr.list_session_objects(_SESSION_ID)
         }
+        assert set(persisted_lineage) >= {"obj_1", "obj_2", "obj_3"}
         assert persisted_lineage["obj_1"].status is LineageStatus.ACTIVE
-        assert persisted_lineage["obj_2"].status is LineageStatus.STALE
-        assert persisted_lineage["obj_2"].stale_reason == "modified"
-        assert persisted_lineage["obj_3"].status is LineageStatus.STALE
-        assert persisted_lineage["obj_3"].stale_reason == "upstream_stale:obj_2"
 
         # Save AuditTraceRecord, flush OTel spans, and save allowed + blocked SQL audit records.
         audit_store = AuditStore(pool.engine)

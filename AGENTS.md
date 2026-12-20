@@ -51,10 +51,9 @@ DataPilot 是面向企业级只读数仓（**Apache Doris + MySQL**）的智能�
 ```text
 DataPilot/
 ├── pyproject.toml / uv.lock / Dockerfile   # Python 3.12 + uv 依赖与后端镜像
-├── deploy/                                 # 本地与单机部署编排
+├── deploy/                                 # 本地 PG 17 与测试数仓部署编排
 ├── docs/                                   # 调研资料、架构设计、ADR 与选型规范
-├── skills/                                 # 出厂内置技能库（图表模板 + 分析 SOP），与 PG 后台热更新版叠加
-├── sandbox/                                # 按需隔离的无网络 Python 代码沙箱镜像（与主后端分离）
+├── scripts/                                # 本地冒烟、种子与评测脚本
 ├── src/datapilot/                          # 后端核心包（见下方模块边界）
 ├── web/                                    # 前端工作台与治理后台（REST/SSE/ChartSpec 与后端解耦）
 ├── evals/                                  # 评估集（dev_tuning 与 heldout_golden 严格隔离）
@@ -63,16 +62,15 @@ DataPilot/
 
 ### 4.2 后端一级模块职责（`src/datapilot/`）
 
-- `core/`：零外部框架依赖的全局契约类型（`DataObjectMeta`、`ChartSpec`、`HarnessPolicy`、`UserContext`）、异常与鉴权安全模型。
-- `agent/`：极简业务无关 ReAct 内核（LangGraph + PG 断点续传 + 悬挂归一 + 硬刹车）、`Fast/Deep` 策略包、按需隔离专用子体（`Self-Judge` / `Explore` / `Parallel Worker`）与固定 7~8 个通用原子 Tools。
-- `semantic/`：本体/多路径 `routes[]`/三态可加性/通用业务规则模型、PG 混合检索（`pgvector` + `pg_trgm`）、轻量起草、结构漂移与跨层对账、事件采集旁路。
-- `data/`：90% 通用 `sqlglot[c]` AST 硬护栏、10% 可插拔只读 `WarehouseAdapter`（Doris / MySQL）、不可变 Zstd Parquet 存储、无状态瞬时 `:memory:` DuckDB 及按需容器沙箱调度。
-- `memory/`：`DataObject` 血缘管理与显式确认制个人/部门长期偏好。
-- `llm/`：统一 OpenAI 兼容客户端与四角色解耦路由（`Reasoning` / `Fast` / `Embed` / `Judge`）。
-- `observability/`：标准 OpenTelemetry (OTel) 接口埋点（默认落已有 PG Trace/审计表 + Prometheus，可插拔 Langfuse）。
-- `evolution/`：离线摩擦聚类、候选提案审批、联动回归门禁与版本发布回滚。
-- `db/`：PostgreSQL 17 持久化底层（`psycopg3` 连接池 + SQLAlchemy 2.0 Core + Alembic 迁移）。
-- `api/`：FastAPI REST/SSE 路由、IM 办公入口适配与无状态只读 FastMCP 服务。
+- `core/`：零外部框架依赖的全局契约类型（`DataObjectMeta`、`ChartSpec` 7 类图表与资格矩阵、`HarnessPolicy`、`UserContext`）、异常与鉴权安全模型。
+- `agent/`：极简业务无关 2 节点（`model ⇄ tools`）ReAct 内核（LangGraph + 3 道硬刹车 + 0-Token 数字溯源）、固定 4 个通用原子 Tools（`retrieve_context` / `run_warehouse_sql` / `run_duckdb_sql` / `render_report_block`）。
+- `semantic/`：本体/多路径 `routes[]`/三态可加性/通用业务规则模型、PG 混合检索（`pgvector` + `pg_trgm` + `value_anchors`）、轻量起草与 `draft-commit` 漂移联动标脏。
+- `data/`：90% 通用 `sqlglot[c]` AST 硬护栏、10% 可插拔只读 `WarehouseAdapter`（Doris / MySQL）、不可变 Zstd Parquet 存储与无状态瞬时 `:memory:` DuckDB。
+- `memory/`：`DataObject` 血缘管理（`record_object` / `get_object` / `list_session_objects`）。
+- `llm/`：统一 OpenAI 兼容客户端与四角色解耦路由（`Reasoning` / `Fast` / `Embed` / `Judge`，支持 PG 模型配置池热切）。
+- `observability/`：标准 OpenTelemetry (OTel) 接口埋点（`setup_telemetry` + `PostgresSpanExporter` 写入 `audit_traces.spans_json` 与 `sql_audit_logs`，可插拔 Langfuse）。
+- `db/`：PostgreSQL 17 持久化底层（`psycopg3` 连接池 + SQLAlchemy 2.0 Core + Alembic `0001`–`0005` 迁移，22 张业务表）。
+- `api/`：FastAPI REST/SSE 路由、`auth_store.py` / `rbac_store.py` / `chat_store.py`（由 `store.py` 薄门面聚合，纯 PG 实现）与管理员开户 + Cookie/CSRF 鉴权。
 
 ### 4.3 不可突破的架构与技术红线
 

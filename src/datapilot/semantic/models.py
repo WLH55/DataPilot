@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
-from datetime import datetime
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -233,35 +232,6 @@ class BusinessRule(BaseModel):
         return _strip_tuple(value)
 
 
-class BusinessEvent(BaseModel):
-    """Time-bounded operational or business annotation affecting tables or metrics."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    id: str = ""
-    event_key: NonEmptyId
-    title: NonEmptyId
-    description: str = ""
-    event_type: NonEmptyId = "business"
-    start_time: datetime
-    end_time: datetime | None = None
-    affected_tables: tuple[str, ...] = ()
-    affected_metrics: tuple[str, ...] = ()
-    metadata_json: dict[str, Any] = Field(default_factory=dict)
-    status: ActiveStatus = "active"
-
-    @field_validator("affected_tables", "affected_metrics")
-    @classmethod
-    def _clean_targets(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return _strip_tuple(value)
-
-    @model_validator(mode="after")
-    def _validate_window(self) -> BusinessEvent:
-        if self.end_time is not None and self.end_time < self.start_time:
-            raise ValueError("BusinessEvent end_time must not precede start_time.")
-        return self
-
-
 class ValueAnchor(BaseModel):
     """Concrete dimension literal linking a stored column value to its owning table."""
 
@@ -341,7 +311,6 @@ class SemanticBundle(BaseModel):
     terms: tuple[SemanticTerm, ...] = ()
     metrics: tuple[SemanticMetric, ...] = ()
     rules: tuple[BusinessRule, ...] = ()
-    events: tuple[BusinessEvent, ...] = ()
     value_anchors: tuple[ValueAnchor, ...] = ()
     fewshots: tuple[CertifiedFewShot, ...] = ()
 
@@ -356,20 +325,6 @@ class RetrievedContext(BaseModel):
     terms: tuple[SemanticTerm, ...] = ()
     metrics: tuple[SemanticMetric, ...] = ()
     rules: tuple[BusinessRule, ...] = ()
-    events: tuple[BusinessEvent, ...] = ()
     value_anchors: tuple[ValueAnchor, ...] = ()
     fewshots: tuple[CertifiedFewShot, ...] = ()
     catalog_directory: tuple[str, ...] = ()
-
-
-class AnswerabilityResult(BaseModel):
-    """Fail-closed entity coverage verdict before issuing warehouse queries."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    answerable: bool
-    coverage: float = Field(ge=0.0, le=1.0)
-    required_entities: tuple[str, ...] = ()
-    covered_entities: tuple[str, ...] = ()
-    missing_entities: tuple[str, ...] = ()
-    reason: str = ""

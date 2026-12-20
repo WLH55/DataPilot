@@ -42,13 +42,10 @@ EXPECTED_TABLES = frozenset(
         "semantic_terms",
         "semantic_metrics",
         "semantic_rules",
-        "semantic_events",
         "value_anchors",
         "semantic_fewshots",
         "semantic_embeddings",
         "data_objects",
-        "user_preferences",
-        "skills",
         "audit_traces",
         "sql_audit_logs",
         "users",
@@ -59,11 +56,8 @@ EXPECTED_TABLES = frozenset(
         "user_rls_scopes",
         "chat_sessions",
         "chat_turns",
-        "departments",
-        "department_members",
-        "department_invitations",
-        "department_table_grants",
         "llm_model_configs",
+        "llm_model_profiles",
     }
 )
 
@@ -173,12 +167,12 @@ def _sample_datasource_row(
     }
 
 
-def test_metadata_defines_all_28_tables_and_types() -> None:
-    assert len(EXPECTED_TABLES) == 28
+def test_metadata_defines_all_25_tables_and_types() -> None:
+    assert len(EXPECTED_TABLES) == 22
     assert frozenset(METADATA.tables.keys()) == EXPECTED_TABLES
     for table_name, table in METADATA.tables.items():
         pk_cols = list(table.primary_key.columns)
-        expected_pk_len = 2 if table_name in {"user_roles", "department_members"} else 1
+        expected_pk_len = 2 if table_name == "user_roles" else 1
         assert len(pk_cols) == expected_pk_len, (
             f"{table_name} must have {expected_pk_len} opaque Text PK column(s)"
         )
@@ -215,11 +209,6 @@ def test_metadata_declares_required_trigram_gin_and_partial_unique_indexes() -> 
                     if op_class == "gin_trgm_ops":
                         found_cols.add(col_name)
         assert expected_cols <= found_cols, f"Missing gin_trgm_ops on {table_name}: {found_cols}"
-
-    pref_indexes = {str(idx.name): idx for idx in METADATA.tables["user_preferences"].indexes}
-    active_uq = pref_indexes["uq_user_preferences_active_key"]
-    assert active_uq.unique is True
-    assert active_uq.dialect_options["postgresql"].get("where") is not None
 
 
 def test_db_package_has_zero_orm_and_zero_asyncpg_imports() -> None:

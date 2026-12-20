@@ -1,39 +1,29 @@
 import type {
   AdminCreateUserRequest,
-  AdminDepartmentItem,
   AdminUserItem,
-  ApproveUserRequest,
   AuditTraceItem,
   AuthUser,
   CatalogSummary,
-  ChatResumeRequest,
   ChatSessionDetail,
   ChatSessionSummary,
   ChatStreamRequest,
-  ChatTurnRecord,
-  DatasourceAssetItem,
   DatasourceItem,
   DatasourceProbeResponse,
   DatasourceUpsertRequest,
   DemoAccountHint,
-  DepartmentInvitationItem,
-  DepartmentMemberDetail,
-  DepartmentMemberRole,
-  DepartmentRecord,
-  DepartmentTableGrantItem,
+  DraftCommitRequest,
+  DraftCommitResponse,
   DraftDatasourceResponse,
+  DraftPreviewResponse,
   LoginRequest,
   ModelProbeResponse,
+  ModelProfileSummary,
+  ModelProfileUpsertPayload,
   ModelsConfigResponse,
   ModelSlotInputPayload,
-  MyDepartmentsResponse,
   ObjectRowsResponse,
   PaginatedResponse,
-  PreferencesResponse,
   RebuildEmbeddingsResponse,
-  RegisterRequest,
-  RejectUserRequest,
-  ReportSummary,
   RolePolicyItem,
   RoleUpsertPayload,
   SemanticBundlePayload,
@@ -41,17 +31,12 @@ import type {
   SemanticImportResponse,
   SemanticMetricItem,
   SemanticRuleItem,
-  SemanticTableAssetItem,
   SemanticTableFull,
   SemanticTermItem,
-  SetupAdminRequest,
-  SetupStatusResponse,
   SqlAuditLogItem,
   SseEvent,
   UpdateUserPermissionsRequest,
   UpdateUserStatusRequest,
-  UserPreferenceRecord,
-  UserRlsScopeInput,
   UserStatus,
   ValueAnchorItem,
 } from "./types";
@@ -333,27 +318,7 @@ export function streamChat(
   return consumeSseStream("/api/v1/chat/stream", payload, onEvent, signal);
 }
 
-export function streamChatResume(
-  payload: ChatResumeRequest,
-  onEvent: (event: SseEvent) => void,
-  signal?: AbortSignal,
-): Promise<void> {
-  return consumeSseStream("/api/v1/chat/resume/stream", payload, onEvent, signal);
-}
-
 // --- Auth API ---
-
-export function getSetupStatus(signal?: AbortSignal): Promise<SetupStatusResponse> {
-  return apiFetch<SetupStatusResponse>("/api/v1/auth/setup-status", { signal });
-}
-
-export function setupInitialAdmin(payload: SetupAdminRequest): Promise<AuthUser> {
-  return apiFetch<AuthUser>("/api/v1/auth/setup", { method: "POST", body: payload });
-}
-
-export function register(payload: RegisterRequest): Promise<AuthUser> {
-  return apiFetch<AuthUser>("/api/v1/auth/register", { method: "POST", body: payload });
-}
 
 export function login(payload: LoginRequest): Promise<AuthUser> {
   return apiFetch<AuthUser>("/api/v1/auth/login", { method: "POST", body: payload });
@@ -377,7 +342,7 @@ export async function getDemoAccounts(signal?: AbortSignal): Promise<DemoAccount
   return result.items ?? result.accounts ?? [];
 }
 
-// --- Sessions, Reports, Objects, Preferences & Catalog API ---
+// --- Sessions, Objects & Catalog API ---
 
 export function listSessions(params?: {
   limit?: number;
@@ -402,21 +367,6 @@ export function deleteSession(sessionId: string): Promise<void> {
   });
 }
 
-export function listReports(params?: {
-  limit?: number;
-  offset?: number;
-  signal?: AbortSignal;
-}): Promise<PaginatedResponse<ReportSummary>> {
-  const query = buildQueryString({ limit: params?.limit, offset: params?.offset });
-  return apiFetch<PaginatedResponse<ReportSummary>>(`/api/v1/reports${query}`, {
-    signal: params?.signal,
-  });
-}
-
-export function getReport(turnId: string, signal?: AbortSignal): Promise<ChatTurnRecord> {
-  return apiFetch<ChatTurnRecord>(`/api/v1/reports/${encodeURIComponent(turnId)}`, { signal });
-}
-
 export function getObjectRows(
   objId: string,
   params?: { turn_id?: string; offset?: number; limit?: number; signal?: AbortSignal },
@@ -430,30 +380,6 @@ export function getObjectRows(
     `/api/v1/objects/${encodeURIComponent(objId)}/rows${query}`,
     { signal: params?.signal },
   );
-}
-
-export function listPreferences(signal?: AbortSignal): Promise<PreferencesResponse> {
-  return apiFetch<PreferencesResponse>("/api/v1/preferences", { signal });
-}
-
-export function confirmPreference(id: string): Promise<UserPreferenceRecord> {
-  return apiFetch<UserPreferenceRecord>(
-    `/api/v1/preferences/${encodeURIComponent(id)}/confirm`,
-    { method: "POST" },
-  );
-}
-
-export function deactivatePreference(id: string): Promise<UserPreferenceRecord> {
-  return apiFetch<UserPreferenceRecord>(
-    `/api/v1/preferences/${encodeURIComponent(id)}/deactivate`,
-    { method: "POST" },
-  );
-}
-
-export function deletePreference(id: string): Promise<void> {
-  return apiFetch<void>(`/api/v1/preferences/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-  });
 }
 
 export function getCatalogSummary(signal?: AbortSignal): Promise<CatalogSummary> {
@@ -475,26 +401,6 @@ export function listAdminUsers(params?: {
   });
   return apiFetch<PaginatedResponse<AdminUserItem>>(`/api/v1/admin/users${query}`, {
     signal: params?.signal,
-  });
-}
-
-export function approveAdminUser(
-  userId: string,
-  payload: ApproveUserRequest,
-): Promise<AdminUserItem> {
-  return apiFetch<AdminUserItem>(`/api/v1/admin/users/${encodeURIComponent(userId)}/approve`, {
-    method: "POST",
-    body: payload,
-  });
-}
-
-export function rejectAdminUser(
-  userId: string,
-  payload: RejectUserRequest = {},
-): Promise<AdminUserItem> {
-  return apiFetch<AdminUserItem>(`/api/v1/admin/users/${encodeURIComponent(userId)}/reject`, {
-    method: "POST",
-    body: payload,
   });
 }
 
@@ -565,38 +471,7 @@ export function listAdminAuditTraces(params?: {
   });
 }
 
-export function listAdminDatasources(params?: {
-  limit?: number;
-  offset?: number;
-  signal?: AbortSignal;
-}): Promise<PaginatedResponse<DatasourceAssetItem>> {
-  const query = buildQueryString({ limit: params?.limit, offset: params?.offset });
-  return apiFetch<PaginatedResponse<DatasourceAssetItem>>(
-    `/api/v1/admin/assets/datasources${query}`,
-    { signal: params?.signal },
-  );
-}
-
-export function listAdminSemanticTables(params?: {
-  datasource_id?: string;
-  status?: string;
-  limit?: number;
-  offset?: number;
-  signal?: AbortSignal;
-}): Promise<PaginatedResponse<SemanticTableAssetItem>> {
-  const query = buildQueryString({
-    datasource_id: params?.datasource_id,
-    status: params?.status,
-    limit: params?.limit,
-    offset: params?.offset,
-  });
-  return apiFetch<PaginatedResponse<SemanticTableAssetItem>>(
-    `/api/v1/admin/assets/tables${query}`,
-    { signal: params?.signal },
-  );
-}
-
-// --- Full Admin Users, Roles & Department Ceilings ---
+// --- Full Admin Users & Roles ---
 
 export function createAdminUser(payload: AdminCreateUserRequest): Promise<AdminUserItem> {
   return apiFetch<AdminUserItem>("/api/v1/admin/users", { method: "POST", body: payload });
@@ -630,191 +505,6 @@ export function deleteAdminRole(roleId: string): Promise<{ status: string }> {
   return apiFetch<{ status: string }>(`/api/v1/admin/roles/${encodeURIComponent(roleId)}`, {
     method: "DELETE",
   });
-}
-
-export function listAdminDepartments(signal?: AbortSignal): Promise<AdminDepartmentItem[]> {
-  return apiFetch<AdminDepartmentItem[]>("/api/v1/admin/departments", { signal });
-}
-
-export function getAdminDepartmentTableGrants(
-  deptId: string,
-  signal?: AbortSignal,
-): Promise<DepartmentTableGrantItem[]> {
-  return apiFetch<DepartmentTableGrantItem[]>(
-    `/api/v1/admin/departments/${encodeURIComponent(deptId)}/table-grants`,
-    { signal },
-  );
-}
-
-export function setAdminDepartmentTableGrants(
-  deptId: string,
-  tableGrants: DepartmentTableGrantItem[],
-): Promise<DepartmentTableGrantItem[]> {
-  return apiFetch<DepartmentTableGrantItem[]>(
-    `/api/v1/admin/departments/${encodeURIComponent(deptId)}/table-grants`,
-    {
-      method: "PUT",
-      body: {
-        table_grants: tableGrants.map((g) => ({
-          table_fqn: g.table_fqn,
-          allowed_columns: g.allowed_columns,
-          pii_columns: g.pii_columns,
-          allow_all_columns: g.allow_all_columns,
-        })),
-      },
-    },
-  );
-}
-
-// --- Self-Service Departments & Invitations ---
-
-export function listMyDepartments(signal?: AbortSignal): Promise<MyDepartmentsResponse> {
-  return apiFetch<MyDepartmentsResponse>("/api/v1/departments", { signal });
-}
-
-export function createDepartment(payload: {
-  display_name: string;
-  dept_key?: string | null;
-  description?: string;
-}): Promise<DepartmentRecord> {
-  return apiFetch<DepartmentRecord>("/api/v1/departments", { method: "POST", body: payload });
-}
-
-export function switchActiveDepartment(deptId: string): Promise<AuthUser> {
-  return apiFetch<AuthUser>("/api/v1/departments/active", {
-    method: "POST",
-    body: { dept_id: deptId },
-  });
-}
-
-export function joinDepartmentByCode(code: string): Promise<AuthUser> {
-  return apiFetch<AuthUser>("/api/v1/departments/join", {
-    method: "POST",
-    body: { code },
-  });
-}
-
-export function listDepartmentInvitations(
-  deptId: string,
-  signal?: AbortSignal,
-): Promise<DepartmentInvitationItem[]> {
-  return apiFetch<DepartmentInvitationItem[]>(
-    `/api/v1/departments/${encodeURIComponent(deptId)}/invitations`,
-    { signal },
-  );
-}
-
-export function createDepartmentInvitation(
-  deptId: string,
-  payload: { max_uses?: number | null; expires_in_hours?: number | null },
-): Promise<DepartmentInvitationItem> {
-  return apiFetch<DepartmentInvitationItem>(
-    `/api/v1/departments/${encodeURIComponent(deptId)}/invitations`,
-    { method: "POST", body: payload },
-  );
-}
-
-export function revokeDepartmentInvitation(
-  deptId: string,
-  invitationId: string,
-): Promise<DepartmentInvitationItem> {
-  return apiFetch<DepartmentInvitationItem>(
-    `/api/v1/departments/${encodeURIComponent(deptId)}/invitations/${encodeURIComponent(invitationId)}`,
-    { method: "DELETE" },
-  );
-}
-
-export function listDepartmentMembers(
-  deptId: string,
-  signal?: AbortSignal,
-): Promise<DepartmentMemberDetail[]> {
-  return apiFetch<DepartmentMemberDetail[]>(
-    `/api/v1/departments/${encodeURIComponent(deptId)}/members`,
-    { signal },
-  );
-}
-
-export function updateDepartmentMemberRole(
-  deptId: string,
-  userId: string,
-  memberRole: DepartmentMemberRole,
-): Promise<{ status: string }> {
-  return apiFetch<{ status: string }>(
-    `/api/v1/departments/${encodeURIComponent(deptId)}/members/${encodeURIComponent(userId)}`,
-    { method: "PATCH", body: { member_role: memberRole } },
-  );
-}
-
-export function removeDepartmentMember(
-  deptId: string,
-  userId: string,
-): Promise<{ status: string }> {
-  return apiFetch<{ status: string }>(
-    `/api/v1/departments/${encodeURIComponent(deptId)}/members/${encodeURIComponent(userId)}`,
-    { method: "DELETE" },
-  );
-}
-
-export function listDepartmentTableGrants(
-  deptId: string,
-  signal?: AbortSignal,
-): Promise<DepartmentTableGrantItem[]> {
-  return apiFetch<DepartmentTableGrantItem[]>(
-    `/api/v1/departments/${encodeURIComponent(deptId)}/table-grants`,
-    { signal },
-  );
-}
-
-export function listDepartmentRoles(
-  deptId: string,
-  signal?: AbortSignal,
-): Promise<RolePolicyItem[]> {
-  return apiFetch<RolePolicyItem[]>(
-    `/api/v1/departments/${encodeURIComponent(deptId)}/roles`,
-    { signal },
-  );
-}
-
-export function createDepartmentRole(
-  deptId: string,
-  payload: Omit<RoleUpsertPayload, "dept_id">,
-): Promise<RolePolicyItem> {
-  return apiFetch<RolePolicyItem>(
-    `/api/v1/departments/${encodeURIComponent(deptId)}/roles`,
-    { method: "POST", body: payload },
-  );
-}
-
-export function updateDepartmentRole(
-  deptId: string,
-  roleId: string,
-  payload: Omit<RoleUpsertPayload, "role_key" | "dept_id">,
-): Promise<RolePolicyItem> {
-  return apiFetch<RolePolicyItem>(
-    `/api/v1/departments/${encodeURIComponent(deptId)}/roles/${encodeURIComponent(roleId)}`,
-    { method: "PUT", body: payload },
-  );
-}
-
-export function deleteDepartmentRole(
-  deptId: string,
-  roleId: string,
-): Promise<{ status: string }> {
-  return apiFetch<{ status: string }>(
-    `/api/v1/departments/${encodeURIComponent(deptId)}/roles/${encodeURIComponent(roleId)}`,
-    { method: "DELETE" },
-  );
-}
-
-export function updateDepartmentMemberPermissions(
-  deptId: string,
-  userId: string,
-  payload: { role_ids?: string[]; rls_scopes?: UserRlsScopeInput[] },
-): Promise<{ status: string }> {
-  return apiFetch<{ status: string }>(
-    `/api/v1/departments/${encodeURIComponent(deptId)}/members/${encodeURIComponent(userId)}/permissions`,
-    { method: "PUT", body: payload },
-  );
 }
 
 // --- Datasource CRUD & Probe ---
@@ -866,6 +556,39 @@ export function getModelsConfig(signal?: AbortSignal): Promise<ModelsConfigRespo
   return apiFetch<ModelsConfigResponse>("/api/v1/admin/models", { signal });
 }
 
+export function createModelProfile(
+  payload: ModelProfileUpsertPayload,
+): Promise<ModelProfileSummary> {
+  return apiFetch<ModelProfileSummary>("/api/v1/admin/models/profiles", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function updateModelProfile(
+  profileId: string,
+  payload: ModelProfileUpsertPayload,
+): Promise<ModelProfileSummary> {
+  return apiFetch<ModelProfileSummary>(
+    `/api/v1/admin/models/profiles/${encodeURIComponent(profileId)}`,
+    { method: "PUT", body: payload },
+  );
+}
+
+export function deleteModelProfile(profileId: string): Promise<{ status: string }> {
+  return apiFetch<{ status: string }>(
+    `/api/v1/admin/models/profiles/${encodeURIComponent(profileId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function testModelProfile(profileId: string): Promise<ModelProbeResponse> {
+  return apiFetch<ModelProbeResponse>(
+    `/api/v1/admin/models/profiles/${encodeURIComponent(profileId)}/test`,
+    { method: "POST" },
+  );
+}
+
 export function saveModelsConfig(slots: ModelSlotInputPayload[]): Promise<ModelsConfigResponse> {
   return apiFetch<ModelsConfigResponse>("/api/v1/admin/models", {
     method: "PUT",
@@ -875,6 +598,7 @@ export function saveModelsConfig(slots: ModelSlotInputPayload[]): Promise<Models
 
 export function testModelRole(payload: {
   role: "reasoning" | "fast" | "embed" | "judge";
+  profile_id?: string | null;
   base_url?: string | null;
   api_key?: string | null;
   model?: string | null;
@@ -895,6 +619,26 @@ export function draftDatasourceSchema(
   return apiFetch<DraftDatasourceResponse>(
     `/api/v1/admin/semantic/datasources/${encodeURIComponent(datasourceId)}/draft`,
     { method: "POST", body: payload ?? {} },
+  );
+}
+
+export function draftPreviewDatasource(
+  datasourceId: string,
+  payload?: { table_names?: string[] | null; sample_limit?: number },
+): Promise<DraftPreviewResponse> {
+  return apiFetch<DraftPreviewResponse>(
+    `/api/v1/admin/semantic/datasources/${encodeURIComponent(datasourceId)}/draft-preview`,
+    { method: "POST", body: payload ?? {} },
+  );
+}
+
+export function draftCommitDatasource(
+  datasourceId: string,
+  payload: DraftCommitRequest,
+): Promise<DraftCommitResponse> {
+  return apiFetch<DraftCommitResponse>(
+    `/api/v1/admin/semantic/datasources/${encodeURIComponent(datasourceId)}/draft-commit`,
+    { method: "POST", body: payload },
   );
 }
 
@@ -1054,9 +798,6 @@ export function rebuildSemanticEmbeddings(): Promise<RebuildEmbeddingsResponse> 
 }
 
 export const api = {
-  getSetupStatus,
-  setupInitialAdmin,
-  register,
   login,
   logout,
   getMe,
@@ -1064,46 +805,18 @@ export const api = {
   listSessions,
   getSession,
   deleteSession,
-  listReports,
-  getReport,
   getObjectRows,
-  listPreferences,
-  confirmPreference,
-  deactivatePreference,
-  deletePreference,
   getCatalogSummary,
   streamChat,
-  streamChatResume,
   listAdminUsers,
   createAdminUser,
   resetAdminUserPassword,
-  approveAdminUser,
-  rejectAdminUser,
   updateAdminUserPermissions,
   updateAdminUserStatus,
   listAdminRoles,
   createAdminRole,
   updateAdminRole,
   deleteAdminRole,
-  listAdminDepartments,
-  getAdminDepartmentTableGrants,
-  setAdminDepartmentTableGrants,
-  listMyDepartments,
-  createDepartment,
-  switchActiveDepartment,
-  joinDepartmentByCode,
-  listDepartmentInvitations,
-  createDepartmentInvitation,
-  revokeDepartmentInvitation,
-  listDepartmentMembers,
-  updateDepartmentMemberRole,
-  removeDepartmentMember,
-  listDepartmentTableGrants,
-  listDepartmentRoles,
-  createDepartmentRole,
-  updateDepartmentRole,
-  deleteDepartmentRole,
-  updateDepartmentMemberPermissions,
   listDatasources,
   createDatasource,
   updateDatasource,
@@ -1111,9 +824,15 @@ export const api = {
   testUnsavedDatasource,
   testSavedDatasource,
   getModelsConfig,
+  createModelProfile,
+  updateModelProfile,
+  deleteModelProfile,
+  testModelProfile,
   saveModelsConfig,
   testModelRole,
   draftDatasourceSchema,
+  draftPreviewDatasource,
+  draftCommitDatasource,
   getSemanticCatalog,
   upsertSemanticTable,
   certifySemanticTable,
@@ -1134,6 +853,4 @@ export const api = {
   rebuildSemanticEmbeddings,
   listAdminSqlAudit,
   listAdminAuditTraces,
-  listAdminDatasources,
-  listAdminSemanticTables,
 } as const;

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -21,7 +21,6 @@ from datapilot.core.security import RowFilter
 from datapilot.db.tables import (
     semantic_columns,
     semantic_embeddings,
-    semantic_events,
     semantic_fewshots,
     semantic_metrics,
     semantic_rules,
@@ -31,7 +30,6 @@ from datapilot.db.tables import (
 )
 from datapilot.semantic.drafter import DraftResult
 from datapilot.semantic.models import (
-    BusinessEvent,
     BusinessRule,
     CertifiedFewShot,
     ColumnCatalogEntry,
@@ -177,23 +175,6 @@ def row_to_rule(row: Mapping[Any, Any]) -> BusinessRule:
     )
 
 
-def row_to_event(row: Mapping[Any, Any]) -> BusinessEvent:
-    """Convert a semantic_events mapping row into a BusinessEvent."""
-    return BusinessEvent(
-        id=str(row["id"]),
-        event_key=str(row["event_key"]),
-        title=str(row["title"]),
-        description=str(row["description"] or ""),
-        event_type=str(row["event_type"] or "business"),
-        start_time=row["start_time"],
-        end_time=row["end_time"],
-        affected_tables=tuple(str(item) for item in (row["affected_tables"] or ())),
-        affected_metrics=tuple(str(item) for item in (row["affected_metrics"] or ())),
-        metadata_json=dict(row["metadata_json"] or {}),
-        status=row["status"],
-    )
-
-
 def row_to_anchor(row: Mapping[Any, Any]) -> ValueAnchor:
     """Convert a value_anchors mapping row into a ValueAnchor."""
     return ValueAnchor(
@@ -243,24 +224,33 @@ class SemanticStore:
 
     async def _mark_affected_metrics_incompatible(
         self, conn: AsyncConnection, table_fqn: str, now: datetime
-    ) -> int:
+    ) -> list[dict[str, str]]:
         stmt = select(
             semantic_metrics.c.id,
+            semantic_metrics.c.name,
+            semantic_metrics.c.display_name,
             semantic_metrics.c.routes,
         ).where(semantic_metrics.c.status == "certified")
         rows = (await conn.execute(stmt)).mappings().all()
-        affected_ids = [
-            str(row["id"]) for row in rows if _metric_references_table(row["routes"], table_fqn)
-        ]
-        if not affected_ids:
-            return 0
+        matched = [row for row in rows if _metric_references_table(row["routes"], table_fqn)]
+        if not matched:
+            return []
+        affected_ids = [str(row["id"]) for row in matched]
         upd = (
             update(semantic_metrics)
             .where(semantic_metrics.c.id.in_(affected_ids))
             .values(status="incompatible", updated_at=now)
         )
         await conn.execute(upd)
-        return len(affected_ids)
+        return [
+            {
+                "id": str(row["id"]),
+                "name": str(row["name"]),
+                "display_name": str(row["display_name"] or row["name"]),
+                "table_fqn": table_fqn,
+            }
+            for row in matched
+        ]
 
     async def upsert_draft_result(self, draft: DraftResult) -> dict[str, int]:
         """Upsert drafted tables, columns, and anchors while preserving certified definitions."""
@@ -373,77 +363,77 @@ class SemanticStore:
                     str(row["column_name"]): row
                     for row in (await conn.execute(existing_cols_stmt)).mappings().all()
                 }
-                for col in tbl.columns:
-                    existing_col = existing_cols.get(col.column_name)
-                    if existing_col is None:
-                        await conn.execute(
-                            pg_insert(semantic_columns).values(
-                                id=col.id or str(uuid.uuid4()),
-                                table_id=table_id,
-                                column_name=col.column_name,
-                                data_type=col.data_type,
-                                logical_type=col.logical_type.value,
-                                description=col.description,
-                                synonyms=list(col.synonyms),
-                                additivity=col.additivity.value,
-                                is_nullable=col.is_nullable,
-                                is_primary_key=col.is_primary_key,
-                                is_partition_key=col.is_partition_key,
-                                is_time_column=col.is_time_column,
-                                is_pii=col.is_pii,
-                                is_forbidden=col.is_forbidden,
-                                distinct_ratio=col.distinct_ratio,
-                                date_format=col.date_format,
-                                sample_values=list(col.sample_values),
-                                ordinal_position=col.ordinal_position,
-                                status="draft",
-                                created_at=now,
-                                updated_at=now,
-                            )
+            for col in tbl.columns:
+                existing_col = existing_cols.get(col.column_name)
+                if existing_col is None:
+                    await conn.execute(
+                        pg_insert(semantic_columns).values(
+                            id=col.id or str(uuid.uuid4()),
+                            table_id=table_id,
+                            column_name=col.column_name,
+                            data_type=col.data_type,
+                            logical_type=col.logical_type.value,
+                            description=col.description,
+                            synonyms=list(col.synonyms),
+                            additivity=col.additivity.value,
+                            is_nullable=col.is_nullable,
+                            is_primary_key=col.is_primary_key,
+                            is_partition_key=col.is_partition_key,
+                            is_time_column=col.is_time_column,
+                            is_pii=col.is_pii,
+                            is_forbidden=col.is_forbidden,
+                            distinct_ratio=col.distinct_ratio,
+                            date_format=col.date_format,
+                            sample_values=list(col.sample_values),
+                            ordinal_position=col.ordinal_position,
+                            status="draft",
+                            created_at=now,
+                            updated_at=now,
                         )
-                    elif str(existing_col["status"]) == "certified":
-                        await conn.execute(
-                            update(semantic_columns)
-                            .where(semantic_columns.c.id == str(existing_col["id"]))
-                            .values(
-                                data_type=col.data_type,
-                                is_nullable=col.is_nullable,
-                                is_primary_key=col.is_primary_key,
-                                is_partition_key=col.is_partition_key,
-                                is_time_column=col.is_time_column,
-                                is_pii=bool(existing_col["is_pii"]) or col.is_pii,
-                                distinct_ratio=col.distinct_ratio,
-                                date_format=col.date_format,
-                                sample_values=list(col.sample_values),
-                                ordinal_position=col.ordinal_position,
-                                updated_at=now,
-                            )
+                    )
+                elif str(existing_col["status"]) == "certified":
+                    await conn.execute(
+                        update(semantic_columns)
+                        .where(semantic_columns.c.id == str(existing_col["id"]))
+                        .values(
+                            data_type=col.data_type,
+                            is_nullable=col.is_nullable,
+                            is_primary_key=col.is_primary_key,
+                            is_partition_key=col.is_partition_key,
+                            is_time_column=col.is_time_column,
+                            is_pii=bool(existing_col["is_pii"]) or col.is_pii,
+                            distinct_ratio=col.distinct_ratio,
+                            date_format=col.date_format,
+                            sample_values=list(col.sample_values),
+                            ordinal_position=col.ordinal_position,
+                            updated_at=now,
                         )
-                    else:
-                        await conn.execute(
-                            update(semantic_columns)
-                            .where(semantic_columns.c.id == str(existing_col["id"]))
-                            .values(
-                                data_type=col.data_type,
-                                logical_type=col.logical_type.value,
-                                description=col.description,
-                                synonyms=list(col.synonyms),
-                                additivity=col.additivity.value,
-                                is_nullable=col.is_nullable,
-                                is_primary_key=col.is_primary_key,
-                                is_partition_key=col.is_partition_key,
-                                is_time_column=col.is_time_column,
-                                is_pii=col.is_pii,
-                                is_forbidden=col.is_forbidden,
-                                distinct_ratio=col.distinct_ratio,
-                                date_format=col.date_format,
-                                sample_values=list(col.sample_values),
-                                ordinal_position=col.ordinal_position,
-                                status="draft",
-                                updated_at=now,
-                            )
+                    )
+                else:
+                    await conn.execute(
+                        update(semantic_columns)
+                        .where(semantic_columns.c.id == str(existing_col["id"]))
+                        .values(
+                            data_type=col.data_type,
+                            logical_type=col.logical_type.value,
+                            description=col.description,
+                            synonyms=list(col.synonyms),
+                            additivity=col.additivity.value,
+                            is_nullable=col.is_nullable,
+                            is_primary_key=col.is_primary_key,
+                            is_partition_key=col.is_partition_key,
+                            is_time_column=col.is_time_column,
+                            is_pii=col.is_pii,
+                            is_forbidden=col.is_forbidden,
+                            distinct_ratio=col.distinct_ratio,
+                            date_format=col.date_format,
+                            sample_values=list(col.sample_values),
+                            ordinal_position=col.ordinal_position,
+                            status="draft",
+                            updated_at=now,
                         )
-                    columns_upserted += 1
+                    )
+                columns_upserted += 1
 
             for anchor in draft.anchors:
                 resolved_table_id = table_id_by_fqn.get(anchor.table_fqn) or anchor.table_id
@@ -490,319 +480,342 @@ class SemanticStore:
     async def import_bundle(self, bundle: SemanticBundle) -> dict[str, int]:
         """Upsert a complete domain-agnostic SemanticBundle into PostgreSQL."""
         now = datetime.now(UTC)
+        async with self._engine.begin() as conn:
+            return await self._import_bundle_in_conn(conn, bundle, now)
+
+    async def commit_draft_bundle(
+        self,
+        bundle: SemanticBundle,
+        *,
+        drifted_table_fqns: Collection[str] = (),
+    ) -> tuple[dict[str, int], list[dict[str, str]]]:
+        """Atomically persist reviewed tables/anchors and flag metrics on drifted tables."""
+        now = datetime.now(UTC)
+        async with self._engine.begin() as conn:
+            counts = await self._import_bundle_in_conn(conn, bundle, now, prune_columns=True)
+            affected_by_id: dict[str, dict[str, str]] = {}
+            for fqn in drifted_table_fqns:
+                for item in await self._mark_affected_metrics_incompatible(conn, fqn, now):
+                    affected_by_id.setdefault(item["id"], item)
+        return counts, list(affected_by_id.values())
+
+    async def _import_bundle_in_conn(
+        self,
+        conn: AsyncConnection,
+        bundle: SemanticBundle,
+        now: datetime,
+        *,
+        prune_columns: bool = False,
+    ) -> dict[str, int]:
         counts = {
             "tables": 0,
             "columns": 0,
             "terms": 0,
             "metrics": 0,
             "rules": 0,
-            "events": 0,
             "value_anchors": 0,
             "fewshots": 0,
         }
         table_id_by_fqn: dict[str, str] = {}
 
-        async with self._engine.begin() as conn:
-            for tbl in bundle.tables:
-                fp = tbl.schema_fingerprint or (
-                    compute_schema_fingerprint(
-                        [(col.column_name, col.data_type) for col in tbl.columns]
-                    )
-                    if tbl.columns
-                    else ""
+        for tbl in bundle.tables:
+            fp = tbl.schema_fingerprint or (
+                compute_schema_fingerprint(
+                    [(col.column_name, col.data_type) for col in tbl.columns]
                 )
-                table_vals: dict[str, Any] = {
-                    "id": tbl.id or str(uuid.uuid4()),
-                    "datasource_id": tbl.datasource_id,
-                    "dialect": tbl.dialect,
-                    "table_fqn": tbl.table_fqn,
-                    "display_name": tbl.display_name,
-                    "description": tbl.description,
-                    "synonyms": list(tbl.synonyms),
-                    "table_role": tbl.table_role,
-                    "storage_model": tbl.storage_model,
-                    "primary_key": list(tbl.primary_key),
-                    "partition_column": tbl.partition_column,
-                    "partition_format": tbl.partition_format,
-                    "max_partition_span_days": tbl.max_partition_span_days,
-                    "required_filters": _dump_filters(tbl.required_filters),
-                    "time_columns": list(tbl.time_columns),
-                    "row_count_estimate": tbl.row_count_estimate,
-                    "schema_fingerprint": fp,
-                    "status": tbl.status,
-                    "semantic_version": tbl.semantic_version or bundle.semantic_version,
-                    "metadata_json": dict(tbl.metadata_json),
+                if tbl.columns
+                else ""
+            )
+            table_vals: dict[str, Any] = {
+                "id": tbl.id or str(uuid.uuid4()),
+                "datasource_id": tbl.datasource_id,
+                "dialect": tbl.dialect,
+                "table_fqn": tbl.table_fqn,
+                "display_name": tbl.display_name,
+                "description": tbl.description,
+                "synonyms": list(tbl.synonyms),
+                "table_role": tbl.table_role,
+                "storage_model": tbl.storage_model,
+                "primary_key": list(tbl.primary_key),
+                "partition_column": tbl.partition_column,
+                "partition_format": tbl.partition_format,
+                "max_partition_span_days": tbl.max_partition_span_days,
+                "required_filters": _dump_filters(tbl.required_filters),
+                "time_columns": list(tbl.time_columns),
+                "row_count_estimate": tbl.row_count_estimate,
+                "schema_fingerprint": fp,
+                "status": tbl.status,
+                "semantic_version": tbl.semantic_version or bundle.semantic_version,
+                "metadata_json": dict(tbl.metadata_json),
+                "created_at": now,
+                "updated_at": now,
+            }
+            tbl_stmt = (
+                pg_insert(semantic_tables)
+                .values(**table_vals)
+                .on_conflict_do_update(
+                    index_elements=[
+                        semantic_tables.c.datasource_id,
+                        semantic_tables.c.table_fqn,
+                    ],
+                    set_={
+                        k: v
+                        for k, v in table_vals.items()
+                        if k not in {"id", "datasource_id", "table_fqn", "created_at"}
+                    },
+                )
+                .returning(semantic_tables.c.id)
+            )
+            table_id = str((await conn.execute(tbl_stmt)).scalar_one())
+            table_id_by_fqn[tbl.table_fqn] = table_id
+            counts["tables"] += 1
+
+            if prune_columns:
+                existing_cols = (
+                    (
+                        await conn.execute(
+                            select(semantic_columns.c.id, semantic_columns.c.column_name).where(
+                                semantic_columns.c.table_id == table_id
+                            )
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+                incoming_names = {col.column_name for col in tbl.columns}
+                removed_col_ids = [
+                    str(c["id"])
+                    for c in existing_cols
+                    if str(c["column_name"]) not in incoming_names
+                ]
+                if removed_col_ids:
+                    await conn.execute(
+                        delete(semantic_columns).where(semantic_columns.c.id.in_(removed_col_ids))
+                    )
+                    await conn.execute(
+                        delete(semantic_embeddings).where(
+                            and_(
+                                semantic_embeddings.c.collection == "column",
+                                semantic_embeddings.c.asset_id.in_(removed_col_ids),
+                            )
+                        )
+                    )
+            for col in tbl.columns:
+                col_vals: dict[str, Any] = {
+                    "id": col.id or str(uuid.uuid4()),
+                    "table_id": table_id,
+                    "column_name": col.column_name,
+                    "data_type": col.data_type,
+                    "logical_type": col.logical_type.value,
+                    "description": col.description,
+                    "synonyms": list(col.synonyms),
+                    "additivity": col.additivity.value,
+                    "is_nullable": col.is_nullable,
+                    "is_primary_key": col.is_primary_key,
+                    "is_partition_key": col.is_partition_key,
+                    "is_time_column": col.is_time_column,
+                    "is_pii": col.is_pii,
+                    "is_forbidden": col.is_forbidden,
+                    "distinct_ratio": col.distinct_ratio,
+                    "date_format": col.date_format,
+                    "sample_values": list(col.sample_values),
+                    "ordinal_position": col.ordinal_position,
+                    "status": col.status,
                     "created_at": now,
                     "updated_at": now,
                 }
-                tbl_stmt = (
-                    pg_insert(semantic_tables)
-                    .values(**table_vals)
+                await conn.execute(
+                    pg_insert(semantic_columns)
+                    .values(**col_vals)
                     .on_conflict_do_update(
                         index_elements=[
-                            semantic_tables.c.datasource_id,
-                            semantic_tables.c.table_fqn,
+                            semantic_columns.c.table_id,
+                            semantic_columns.c.column_name,
                         ],
                         set_={
                             k: v
-                            for k, v in table_vals.items()
-                            if k not in {"id", "datasource_id", "table_fqn", "created_at"}
+                            for k, v in col_vals.items()
+                            if k not in {"id", "table_id", "column_name", "created_at"}
                         },
                     )
-                    .returning(semantic_tables.c.id)
                 )
-                table_id = str((await conn.execute(tbl_stmt)).scalar_one())
-                table_id_by_fqn[tbl.table_fqn] = table_id
-                counts["tables"] += 1
+                counts["columns"] += 1
 
-                for col in tbl.columns:
-                    col_vals: dict[str, Any] = {
-                        "id": col.id or str(uuid.uuid4()),
-                        "table_id": table_id,
-                        "column_name": col.column_name,
-                        "data_type": col.data_type,
-                        "logical_type": col.logical_type.value,
-                        "description": col.description,
-                        "synonyms": list(col.synonyms),
-                        "additivity": col.additivity.value,
-                        "is_nullable": col.is_nullable,
-                        "is_primary_key": col.is_primary_key,
-                        "is_partition_key": col.is_partition_key,
-                        "is_time_column": col.is_time_column,
-                        "is_pii": col.is_pii,
-                        "is_forbidden": col.is_forbidden,
-                        "distinct_ratio": col.distinct_ratio,
-                        "date_format": col.date_format,
-                        "sample_values": list(col.sample_values),
-                        "ordinal_position": col.ordinal_position,
-                        "status": col.status,
-                        "created_at": now,
+        for term in bundle.terms:
+            term_vals: dict[str, Any] = {
+                "id": term.id or str(uuid.uuid4()),
+                "name": term.name,
+                "display_name": term.display_name,
+                "description": term.description,
+                "synonyms": list(term.synonyms),
+                "related_tables": list(term.related_tables),
+                "related_columns": list(term.related_columns),
+                "domain": term.domain,
+                "status": term.status,
+                "semantic_version": term.semantic_version or bundle.semantic_version,
+                "created_at": now,
+                "updated_at": now,
+            }
+            await conn.execute(
+                pg_insert(semantic_terms)
+                .values(**term_vals)
+                .on_conflict_do_update(
+                    index_elements=[semantic_terms.c.name],
+                    set_={
+                        k: v for k, v in term_vals.items() if k not in {"id", "name", "created_at"}
+                    },
+                )
+            )
+            counts["terms"] += 1
+
+        for metric in bundle.metrics:
+            metric_vals: dict[str, Any] = {
+                "id": metric.id or str(uuid.uuid4()),
+                "name": metric.name,
+                "display_name": metric.display_name,
+                "description": metric.description,
+                "synonyms": list(metric.synonyms),
+                "expression": metric.expression,
+                "additivity": metric.additivity.value,
+                "unit": metric.unit,
+                "routes": [route.model_dump(mode="json") for route in metric.routes],
+                "required_dimensions": list(metric.required_dimensions),
+                "default_filters": _dump_filters(metric.default_filters),
+                "domain": metric.domain,
+                "status": metric.status,
+                "semantic_version": metric.semantic_version or bundle.semantic_version,
+                "created_at": now,
+                "updated_at": now,
+            }
+            await conn.execute(
+                pg_insert(semantic_metrics)
+                .values(**metric_vals)
+                .on_conflict_do_update(
+                    index_elements=[semantic_metrics.c.name],
+                    set_={
+                        k: v
+                        for k, v in metric_vals.items()
+                        if k not in {"id", "name", "created_at"}
+                    },
+                )
+            )
+            counts["metrics"] += 1
+
+        for rule in bundle.rules:
+            rule_vals: dict[str, Any] = {
+                "id": rule.id or str(uuid.uuid4()),
+                "rule_key": rule.rule_key,
+                "name": rule.name,
+                "description": rule.description,
+                "rule_type": rule.rule_type,
+                "rule_body": rule.rule_body,
+                "applies_to_tables": list(rule.applies_to_tables),
+                "applies_to_metrics": list(rule.applies_to_metrics),
+                "severity": rule.severity,
+                "status": rule.status,
+                "semantic_version": rule.semantic_version or bundle.semantic_version,
+                "created_at": now,
+                "updated_at": now,
+            }
+            await conn.execute(
+                pg_insert(semantic_rules)
+                .values(**rule_vals)
+                .on_conflict_do_update(
+                    index_elements=[semantic_rules.c.rule_key],
+                    set_={
+                        k: v
+                        for k, v in rule_vals.items()
+                        if k not in {"id", "rule_key", "created_at"}
+                    },
+                )
+            )
+            counts["rules"] += 1
+
+        for anchor in bundle.value_anchors:
+            resolved_tid = table_id_by_fqn.get(anchor.table_fqn) or anchor.table_id
+            if not resolved_tid:
+                lookup = (
+                    select(semantic_tables.c.id)
+                    .where(semantic_tables.c.table_fqn == anchor.table_fqn)
+                    .limit(1)
+                )
+                found = (await conn.execute(lookup)).scalar_one_or_none()
+                if found is None:
+                    raise RecoverableToolError(
+                        "ANCHOR_TABLE_NOT_FOUND",
+                        f"ValueAnchor references unknown table '{anchor.table_fqn}'.",
+                    )
+                resolved_tid = str(found)
+                table_id_by_fqn[anchor.table_fqn] = resolved_tid
+            await conn.execute(
+                pg_insert(value_anchors)
+                .values(
+                    id=anchor.id or str(uuid.uuid4()),
+                    table_id=resolved_tid,
+                    table_fqn=anchor.table_fqn,
+                    column_name=anchor.column_name,
+                    raw_value=anchor.raw_value,
+                    normalized_value=anchor.normalized_value,
+                    display_label=anchor.display_label,
+                    frequency=anchor.frequency,
+                    created_at=now,
+                    updated_at=now,
+                )
+                .on_conflict_do_update(
+                    index_elements=[
+                        value_anchors.c.table_id,
+                        value_anchors.c.column_name,
+                        value_anchors.c.raw_value,
+                    ],
+                    set_={
+                        "table_fqn": anchor.table_fqn,
+                        "normalized_value": anchor.normalized_value,
+                        "display_label": anchor.display_label,
+                        "frequency": anchor.frequency,
                         "updated_at": now,
-                    }
+                    },
+                )
+            )
+            counts["value_anchors"] += 1
+
+        for shot in bundle.fewshots:
+            shot_id = shot.id
+            if not shot_id:
+                existing_shot = (
                     await conn.execute(
-                        pg_insert(semantic_columns)
-                        .values(**col_vals)
-                        .on_conflict_do_update(
-                            index_elements=[
-                                semantic_columns.c.table_id,
-                                semantic_columns.c.column_name,
-                            ],
-                            set_={
-                                k: v
-                                for k, v in col_vals.items()
-                                if k not in {"id", "table_id", "column_name", "created_at"}
-                            },
+                        select(semantic_fewshots.c.id)
+                        .where(
+                            and_(
+                                semantic_fewshots.c.question == shot.question,
+                                semantic_fewshots.c.dialect == shot.dialect,
+                            )
                         )
-                    )
-                    counts["columns"] += 1
-
-            for term in bundle.terms:
-                term_vals: dict[str, Any] = {
-                    "id": term.id or str(uuid.uuid4()),
-                    "name": term.name,
-                    "display_name": term.display_name,
-                    "description": term.description,
-                    "synonyms": list(term.synonyms),
-                    "related_tables": list(term.related_tables),
-                    "related_columns": list(term.related_columns),
-                    "domain": term.domain,
-                    "status": term.status,
-                    "semantic_version": term.semantic_version or bundle.semantic_version,
-                    "created_at": now,
-                    "updated_at": now,
-                }
-                await conn.execute(
-                    pg_insert(semantic_terms)
-                    .values(**term_vals)
-                    .on_conflict_do_update(
-                        index_elements=[semantic_terms.c.name],
-                        set_={
-                            k: v
-                            for k, v in term_vals.items()
-                            if k not in {"id", "name", "created_at"}
-                        },
-                    )
-                )
-                counts["terms"] += 1
-
-            for metric in bundle.metrics:
-                metric_vals: dict[str, Any] = {
-                    "id": metric.id or str(uuid.uuid4()),
-                    "name": metric.name,
-                    "display_name": metric.display_name,
-                    "description": metric.description,
-                    "synonyms": list(metric.synonyms),
-                    "expression": metric.expression,
-                    "additivity": metric.additivity.value,
-                    "unit": metric.unit,
-                    "routes": [route.model_dump(mode="json") for route in metric.routes],
-                    "required_dimensions": list(metric.required_dimensions),
-                    "default_filters": _dump_filters(metric.default_filters),
-                    "domain": metric.domain,
-                    "status": metric.status,
-                    "semantic_version": metric.semantic_version or bundle.semantic_version,
-                    "created_at": now,
-                    "updated_at": now,
-                }
-                await conn.execute(
-                    pg_insert(semantic_metrics)
-                    .values(**metric_vals)
-                    .on_conflict_do_update(
-                        index_elements=[semantic_metrics.c.name],
-                        set_={
-                            k: v
-                            for k, v in metric_vals.items()
-                            if k not in {"id", "name", "created_at"}
-                        },
-                    )
-                )
-                counts["metrics"] += 1
-
-            for rule in bundle.rules:
-                rule_vals: dict[str, Any] = {
-                    "id": rule.id or str(uuid.uuid4()),
-                    "rule_key": rule.rule_key,
-                    "name": rule.name,
-                    "description": rule.description,
-                    "rule_type": rule.rule_type,
-                    "rule_body": rule.rule_body,
-                    "applies_to_tables": list(rule.applies_to_tables),
-                    "applies_to_metrics": list(rule.applies_to_metrics),
-                    "severity": rule.severity,
-                    "status": rule.status,
-                    "semantic_version": rule.semantic_version or bundle.semantic_version,
-                    "created_at": now,
-                    "updated_at": now,
-                }
-                await conn.execute(
-                    pg_insert(semantic_rules)
-                    .values(**rule_vals)
-                    .on_conflict_do_update(
-                        index_elements=[semantic_rules.c.rule_key],
-                        set_={
-                            k: v
-                            for k, v in rule_vals.items()
-                            if k not in {"id", "rule_key", "created_at"}
-                        },
-                    )
-                )
-                counts["rules"] += 1
-
-            for event in bundle.events:
-                event_vals: dict[str, Any] = {
-                    "id": event.id or str(uuid.uuid4()),
-                    "event_key": event.event_key,
-                    "title": event.title,
-                    "description": event.description,
-                    "event_type": event.event_type,
-                    "start_time": event.start_time,
-                    "end_time": event.end_time,
-                    "affected_tables": list(event.affected_tables),
-                    "affected_metrics": list(event.affected_metrics),
-                    "metadata_json": dict(event.metadata_json),
-                    "status": event.status,
-                    "created_at": now,
-                    "updated_at": now,
-                }
-                await conn.execute(
-                    pg_insert(semantic_events)
-                    .values(**event_vals)
-                    .on_conflict_do_update(
-                        index_elements=[semantic_events.c.event_key],
-                        set_={
-                            k: v
-                            for k, v in event_vals.items()
-                            if k not in {"id", "event_key", "created_at"}
-                        },
-                    )
-                )
-                counts["events"] += 1
-
-            for anchor in bundle.value_anchors:
-                resolved_tid = table_id_by_fqn.get(anchor.table_fqn) or anchor.table_id
-                if not resolved_tid:
-                    lookup = (
-                        select(semantic_tables.c.id)
-                        .where(semantic_tables.c.table_fqn == anchor.table_fqn)
                         .limit(1)
                     )
-                    found = (await conn.execute(lookup)).scalar_one_or_none()
-                    if found is None:
-                        raise RecoverableToolError(
-                            "ANCHOR_TABLE_NOT_FOUND",
-                            f"ValueAnchor references unknown table '{anchor.table_fqn}'.",
-                        )
-                    resolved_tid = str(found)
-                    table_id_by_fqn[anchor.table_fqn] = resolved_tid
-                await conn.execute(
-                    pg_insert(value_anchors)
-                    .values(
-                        id=anchor.id or str(uuid.uuid4()),
-                        table_id=resolved_tid,
-                        table_fqn=anchor.table_fqn,
-                        column_name=anchor.column_name,
-                        raw_value=anchor.raw_value,
-                        normalized_value=anchor.normalized_value,
-                        display_label=anchor.display_label,
-                        frequency=anchor.frequency,
-                        created_at=now,
-                        updated_at=now,
-                    )
-                    .on_conflict_do_update(
-                        index_elements=[
-                            value_anchors.c.table_id,
-                            value_anchors.c.column_name,
-                            value_anchors.c.raw_value,
-                        ],
-                        set_={
-                            "table_fqn": anchor.table_fqn,
-                            "normalized_value": anchor.normalized_value,
-                            "display_label": anchor.display_label,
-                            "frequency": anchor.frequency,
-                            "updated_at": now,
-                        },
-                    )
+                ).scalar_one_or_none()
+                shot_id = str(existing_shot) if existing_shot is not None else str(uuid.uuid4())
+            shot_vals: dict[str, Any] = {
+                "id": shot_id,
+                "question": shot.question,
+                "sql": shot.sql,
+                "dialect": shot.dialect,
+                "referenced_tables": list(shot.referenced_tables),
+                "referenced_metrics": list(shot.referenced_metrics),
+                "notes": shot.notes,
+                "status": shot.status,
+                "semantic_version": shot.semantic_version or bundle.semantic_version,
+                "created_at": now,
+                "updated_at": now,
+            }
+            await conn.execute(
+                pg_insert(semantic_fewshots)
+                .values(**shot_vals)
+                .on_conflict_do_update(
+                    index_elements=[semantic_fewshots.c.id],
+                    set_={k: v for k, v in shot_vals.items() if k not in {"id", "created_at"}},
                 )
-                counts["value_anchors"] += 1
-
-            for shot in bundle.fewshots:
-                shot_id = shot.id
-                if not shot_id:
-                    existing_shot = (
-                        await conn.execute(
-                            select(semantic_fewshots.c.id)
-                            .where(
-                                and_(
-                                    semantic_fewshots.c.question == shot.question,
-                                    semantic_fewshots.c.dialect == shot.dialect,
-                                )
-                            )
-                            .limit(1)
-                        )
-                    ).scalar_one_or_none()
-                    shot_id = str(existing_shot) if existing_shot is not None else str(uuid.uuid4())
-                shot_vals: dict[str, Any] = {
-                    "id": shot_id,
-                    "question": shot.question,
-                    "sql": shot.sql,
-                    "dialect": shot.dialect,
-                    "referenced_tables": list(shot.referenced_tables),
-                    "referenced_metrics": list(shot.referenced_metrics),
-                    "notes": shot.notes,
-                    "status": shot.status,
-                    "semantic_version": shot.semantic_version or bundle.semantic_version,
-                    "created_at": now,
-                    "updated_at": now,
-                }
-                await conn.execute(
-                    pg_insert(semantic_fewshots)
-                    .values(**shot_vals)
-                    .on_conflict_do_update(
-                        index_elements=[semantic_fewshots.c.id],
-                        set_={k: v for k, v in shot_vals.items() if k not in {"id", "created_at"}},
-                    )
-                )
-                counts["fewshots"] += 1
+            )
+            counts["fewshots"] += 1
 
         return counts
 
@@ -888,15 +901,6 @@ class SemanticStore:
                 .mappings()
                 .all()
             )
-            event_rows = (
-                (
-                    await conn.execute(
-                        select(semantic_events).order_by(semantic_events.c.start_time.asc())
-                    )
-                )
-                .mappings()
-                .all()
-            )
             shot_rows = (
                 (
                     await conn.execute(
@@ -910,7 +914,6 @@ class SemanticStore:
         terms_list = [row_to_term(row) for row in term_rows]
         metrics_list = [row_to_metric(row) for row in metric_rows]
         rules_list = [row_to_rule(row) for row in rule_rows]
-        events_list = [row_to_event(row) for row in event_rows]
         shots_list = [row_to_fewshot(row) for row in shot_rows]
 
         if norm_domain is not None:
@@ -932,7 +935,6 @@ class SemanticStore:
             terms=tuple(terms_list),
             metrics=tuple(metrics_list),
             rules=tuple(rules_list),
-            events=tuple(events_list),
             value_anchors=anchors,
             fewshots=tuple(shots_list),
         )
@@ -1026,38 +1028,6 @@ class SemanticStore:
                 await conn.execute(stmt)
         return len(records)
 
-    async def detect_schema_drift(
-        self, table_id: str, current_columns: Sequence[tuple[str, str]]
-    ) -> tuple[bool, str, str]:
-        """Compare current columns against stored fingerprint and flag drifted certified assets."""
-        new_fp = compute_schema_fingerprint(current_columns)
-        now = datetime.now(UTC)
-        async with self._engine.begin() as conn:
-            row = (
-                (
-                    await conn.execute(
-                        select(semantic_tables).where(semantic_tables.c.id == table_id)
-                    )
-                )
-                .mappings()
-                .one_or_none()
-            )
-            if row is None:
-                raise RecoverableToolError(
-                    "SEMANTIC_TABLE_NOT_FOUND",
-                    f"Semantic table '{table_id}' does not exist.",
-                )
-            old_fp = str(row["schema_fingerprint"] or "")
-            drifted = bool(old_fp) and old_fp != new_fp
-            if drifted and str(row["status"]) == "certified":
-                await conn.execute(
-                    update(semantic_tables)
-                    .where(semantic_tables.c.id == table_id)
-                    .values(status="incompatible", updated_at=now)
-                )
-                await self._mark_affected_metrics_incompatible(conn, str(row["table_fqn"]), now)
-        return drifted, old_fp, new_fp
-
     # ------------------------------------------------------------------
     # Single-Entity Governance CRUD & Delta-Hashed Embedding Rebuild
     # ------------------------------------------------------------------
@@ -1090,6 +1060,121 @@ class SemanticStore:
                 .all()
             )
         return row_to_table(row, [row_to_column(c) for c in col_rows])
+
+    async def get_table_by_fqn(
+        self, datasource_id: str, table_fqn: str
+    ) -> TableCatalogEntry | None:
+        async with self._engine.connect() as conn:
+            row = (
+                (
+                    await conn.execute(
+                        select(semantic_tables).where(
+                            and_(
+                                semantic_tables.c.datasource_id == datasource_id,
+                                semantic_tables.c.table_fqn == table_fqn,
+                            )
+                        )
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                return None
+            table_id = str(row["id"])
+            col_rows = (
+                (
+                    await conn.execute(
+                        select(semantic_columns)
+                        .where(semantic_columns.c.table_id == table_id)
+                        .order_by(
+                            semantic_columns.c.ordinal_position.asc(),
+                            semantic_columns.c.column_name.asc(),
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return row_to_table(row, [row_to_column(c) for c in col_rows])
+
+    async def get_metric_by_name(self, name: str) -> SemanticMetric | None:
+        async with self._engine.connect() as conn:
+            row = (
+                (
+                    await conn.execute(
+                        select(semantic_metrics).where(semantic_metrics.c.name == name)
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        return row_to_metric(row) if row is not None else None
+
+    async def get_term_by_name(self, name: str) -> SemanticTerm | None:
+        async with self._engine.connect() as conn:
+            row = (
+                (await conn.execute(select(semantic_terms).where(semantic_terms.c.name == name)))
+                .mappings()
+                .one_or_none()
+            )
+        return row_to_term(row) if row is not None else None
+
+    async def get_rule_by_key(self, rule_key: str) -> BusinessRule | None:
+        async with self._engine.connect() as conn:
+            row = (
+                (
+                    await conn.execute(
+                        select(semantic_rules).where(semantic_rules.c.rule_key == rule_key)
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        return row_to_rule(row) if row is not None else None
+
+    async def get_fewshot_by_key(self, question: str, dialect: str) -> CertifiedFewShot | None:
+        async with self._engine.connect() as conn:
+            row = (
+                (
+                    await conn.execute(
+                        select(semantic_fewshots)
+                        .where(
+                            and_(
+                                semantic_fewshots.c.question == question,
+                                semantic_fewshots.c.dialect == dialect,
+                            )
+                        )
+                        .limit(1)
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        return row_to_fewshot(row) if row is not None else None
+
+    async def get_value_anchor_by_key(
+        self, table_fqn: str, column_name: str, raw_value: str
+    ) -> ValueAnchor | None:
+        async with self._engine.connect() as conn:
+            row = (
+                (
+                    await conn.execute(
+                        select(value_anchors)
+                        .where(
+                            and_(
+                                value_anchors.c.table_fqn == table_fqn,
+                                value_anchors.c.column_name == column_name,
+                                value_anchors.c.raw_value == raw_value,
+                            )
+                        )
+                        .limit(1)
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        return row_to_anchor(row) if row is not None else None
 
     async def update_table_by_id(
         self, table_id: str, tbl: TableCatalogEntry
@@ -1165,45 +1250,45 @@ class SemanticStore:
                             )
                         )
                     )
-                for col in tbl.columns:
-                    col_vals: dict[str, Any] = {
-                        "id": col.id or str(uuid.uuid4()),
-                        "table_id": table_id,
-                        "column_name": col.column_name,
-                        "data_type": col.data_type,
-                        "logical_type": col.logical_type.value,
-                        "description": col.description,
-                        "synonyms": list(col.synonyms),
-                        "additivity": col.additivity.value,
-                        "is_nullable": col.is_nullable,
-                        "is_primary_key": col.is_primary_key,
-                        "is_partition_key": col.is_partition_key,
-                        "is_time_column": col.is_time_column,
-                        "is_pii": col.is_pii,
-                        "is_forbidden": col.is_forbidden,
-                        "distinct_ratio": col.distinct_ratio,
-                        "date_format": col.date_format,
-                        "sample_values": list(col.sample_values),
-                        "ordinal_position": col.ordinal_position,
-                        "status": col.status,
-                        "created_at": now,
-                        "updated_at": now,
-                    }
-                    await conn.execute(
-                        pg_insert(semantic_columns)
-                        .values(**col_vals)
-                        .on_conflict_do_update(
-                            index_elements=[
-                                semantic_columns.c.table_id,
-                                semantic_columns.c.column_name,
-                            ],
-                            set_={
-                                k: v
-                                for k, v in col_vals.items()
-                                if k not in {"id", "table_id", "column_name", "created_at"}
-                            },
-                        )
+            for col in tbl.columns:
+                col_vals: dict[str, Any] = {
+                    "id": col.id or str(uuid.uuid4()),
+                    "table_id": table_id,
+                    "column_name": col.column_name,
+                    "data_type": col.data_type,
+                    "logical_type": col.logical_type.value,
+                    "description": col.description,
+                    "synonyms": list(col.synonyms),
+                    "additivity": col.additivity.value,
+                    "is_nullable": col.is_nullable,
+                    "is_primary_key": col.is_primary_key,
+                    "is_partition_key": col.is_partition_key,
+                    "is_time_column": col.is_time_column,
+                    "is_pii": col.is_pii,
+                    "is_forbidden": col.is_forbidden,
+                    "distinct_ratio": col.distinct_ratio,
+                    "date_format": col.date_format,
+                    "sample_values": list(col.sample_values),
+                    "ordinal_position": col.ordinal_position,
+                    "status": col.status,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                await conn.execute(
+                    pg_insert(semantic_columns)
+                    .values(**col_vals)
+                    .on_conflict_do_update(
+                        index_elements=[
+                            semantic_columns.c.table_id,
+                            semantic_columns.c.column_name,
+                        ],
+                        set_={
+                            k: v
+                            for k, v in col_vals.items()
+                            if k not in {"id", "table_id", "column_name", "created_at"}
+                        },
                     )
+                )
         except IntegrityError as exc:
             raise RecoverableToolError(
                 "SEMANTIC_TABLE_CONFLICT",

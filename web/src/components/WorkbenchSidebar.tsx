@@ -3,12 +3,8 @@
 import { useState } from "react";
 import Link from "next/link";
 import {
-  AlertTriangle,
   BarChart3,
-  Building2,
-  Check,
   Database,
-  FileBarChart2,
   History,
   Lock,
   LogOut,
@@ -16,42 +12,26 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
-  Power,
   Settings2,
   Shield,
   ShieldAlert,
-  Sliders,
   Trash2,
   X,
 } from "lucide-react";
-import type {
-  AuthUser,
-  ChatSessionSummary,
-  PreferencesResponse,
-  ReportSummary,
-  UserPreferenceRecord,
-} from "@/lib/types";
+import type { AuthUser, ChatSessionSummary } from "@/lib/types";
 
 interface WorkbenchSidebarProps {
   user: AuthUser;
   sessions: ChatSessionSummary[];
-  reports: ReportSummary[];
   activeSessionId: string | null;
-  activeReportTurnId: string | null;
-  preferences: PreferencesResponse | null;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onNewChat: () => void;
   onSelectSession: (sessionId: string) => void;
   onDeleteSession: (sessionId: string) => Promise<void>;
-  onSelectReport: (report: ReportSummary) => void;
-  onConfirmPreference: (id: string) => Promise<void>;
-  onDeactivatePreference: (id: string) => Promise<void>;
-  onDeletePreference: (id: string) => Promise<void>;
   onLogout: () => Promise<void>;
   permissionsModalOpen: boolean;
   onPermissionsModalOpenChange: (open: boolean) => void;
-  onOpenDepartments?: () => void;
 }
 
 function formatShortDate(iso: string): string {
@@ -67,18 +47,6 @@ function formatShortDate(iso: string): string {
   return `${month}-${day} ${hour}:${min}`;
 }
 
-function formatPreferenceValue(value: unknown): string {
-  if (value === null || value === undefined) return "—";
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
-}
-
 function formatRowFilter(col: string, op: string, values: (string | number | boolean)[]): string {
   if (op === "eq" && values.length === 1) {
     return `${col} = ${String(values[0])}`;
@@ -89,34 +57,18 @@ function formatRowFilter(col: string, op: string, values: (string | number | boo
 export function WorkbenchSidebar({
   user,
   sessions,
-  reports,
   activeSessionId,
-  activeReportTurnId,
-  preferences,
   collapsed,
   onToggleCollapse,
   onNewChat,
   onSelectSession,
   onDeleteSession,
-  onSelectReport,
-  onConfirmPreference,
-  onDeactivatePreference,
-  onDeletePreference,
   onLogout,
   permissionsModalOpen,
   onPermissionsModalOpenChange,
-  onOpenDepartments,
 }: WorkbenchSidebarProps) {
-  const [activeTab, setActiveTab] = useState<"sessions" | "reports">("sessions");
-  const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
-  const [busyPrefId, setBusyPrefId] = useState<string | null>(null);
-
   const initials = (user.display_name || user.email || "U").trim().slice(0, 1).toUpperCase();
-  const userPrefs = preferences?.user_preferences ?? [];
-  const deptPrefs = preferences?.department_preferences ?? [];
-  const activeUserPrefCount = userPrefs.filter((p) => p.status === "active").length;
-  const proposedPrefCount = userPrefs.filter((p) => p.status === "proposed").length;
 
   async function handleDeleteSessionClick(
     e: React.MouseEvent<HTMLButtonElement>,
@@ -128,15 +80,6 @@ export function WorkbenchSidebar({
       await onDeleteSession(sessionId);
     } finally {
       setDeletingSessionId(null);
-    }
-  }
-
-  async function runPrefAction(id: string, fn: (prefId: string) => Promise<void>) {
-    setBusyPrefId(id);
-    try {
-      await fn(id);
-    } finally {
-      setBusyPrefId(null);
     }
   }
 
@@ -194,175 +137,76 @@ export function WorkbenchSidebar({
           </button>
         </div>
 
-        {/* Middle: Dual tabs or collapsed icons */}
+        {/* Middle: History sessions */}
         {collapsed ? (
           <div className="flex flex-1 flex-col items-center gap-2 py-3">
             <button
               type="button"
-              onClick={() => {
-                setActiveTab("sessions");
-                onToggleCollapse();
-              }}
+              onClick={onToggleCollapse}
               title={`历史对话 (${sessions.length})`}
-              className={`rounded-lg p-2 transition ${
-                activeTab === "sessions"
-                  ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]"
-                  : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              }`}
+              className="rounded-lg bg-[var(--accent-soft)] p-2 text-[var(--accent-primary)]"
             >
               <History className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab("reports");
-                onToggleCollapse();
-              }}
-              title={`我的报告 (${reports.length})`}
-              className={`rounded-lg p-2 transition ${
-                activeTab === "reports"
-                  ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]"
-                  : "text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <FileBarChart2 className="h-4 w-4" />
             </button>
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col">
-            <div className="px-3 pt-2.5 pb-2">
-              <div className="grid grid-cols-2 rounded-xl bg-[var(--bg-subtle)] p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("sessions")}
-                  className={`flex items-center justify-center gap-1.5 rounded-[10px] py-1.5 font-medium transition ${
-                    activeTab === "sessions"
-                      ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <MessageSquare className="h-3.5 w-3.5" />
-                  <span>历史对话</span>
-                  <span className="tabular-nums text-[10px] text-[var(--text-muted)]">
-                    {sessions.length}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("reports")}
-                  className={`flex items-center justify-center gap-1.5 rounded-[10px] py-1.5 font-medium transition ${
-                    activeTab === "reports"
-                      ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <FileBarChart2 className="h-3.5 w-3.5" />
-                  <span>我的报告</span>
-                  <span className="tabular-nums text-[10px] text-[var(--text-muted)]">
-                    {reports.length}
-                  </span>
-                </button>
-              </div>
+            <div className="flex items-center gap-1.5 px-4 pt-3 pb-2 text-xs font-medium text-[var(--text-secondary)]">
+              <MessageSquare className="h-3.5 w-3.5" />
+              <span>历史对话</span>
+              <span className="tabular-nums text-[10px] text-[var(--text-muted)]">
+                {sessions.length}
+              </span>
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-              {activeTab === "sessions" ? (
-                sessions.length === 0 ? (
-                  <div className="px-3 py-8 text-center text-xs text-[var(--text-muted)]">
-                    暂无历史对话，在右侧开始一次数据提问吧。
-                  </div>
-                ) : (
-                  <ul className="space-y-1">
-                    {sessions.map((session) => {
-                      const isActive = session.session_id === activeSessionId;
-                      const isInterrupted = Boolean(session.pending_interrupt);
-                      return (
-                        <li key={session.session_id}>
-                          <div
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => onSelectSession(session.session_id)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                onSelectSession(session.session_id);
-                              }
-                            }}
-                            className={`group flex cursor-pointer items-start justify-between gap-2 rounded-xl px-2.5 py-2 transition ${
-                              isActive
-                                ? "bg-[var(--accent-soft)] text-[var(--text-primary)] ring-1 ring-inset ring-teal-600/20"
-                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]/70 hover:text-[var(--text-primary)]"
-                            }`}
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate text-xs font-medium text-[var(--text-primary)]">
-                                {session.title || "未命名对话"}
-                              </div>
-                              <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                                <span className="tabular-nums">
-                                  {formatShortDate(session.updated_at || session.created_at)}
-                                </span>
-                                {isInterrupted ? (
-                                  <span className="rounded bg-[var(--warn-bg)] px-1 py-0.2 text-[10px] font-medium text-[var(--warn-amber)]">
-                                    待确认
-                                  </span>
-                                ) : null}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              disabled={deletingSessionId === session.session_id}
-                              onClick={(e) => void handleDeleteSessionClick(e, session.session_id)}
-                              title="删除对话"
-                              aria-label="删除对话"
-                              className="shrink-0 rounded-md p-1 text-[var(--text-muted)] opacity-0 transition hover:bg-red-50 hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100 disabled:opacity-50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )
-              ) : reports.length === 0 ? (
+              {sessions.length === 0 ? (
                 <div className="px-3 py-8 text-center text-xs text-[var(--text-muted)]">
-                  暂无已保存报告。生成图表或 Deep 深度分析后将自动沉淀至此。
+                  暂无历史对话，在右侧开始一次数据提问吧。
                 </div>
               ) : (
-                <ul className="space-y-1.5">
-                  {reports.map((report) => {
-                    const isActive = report.turn_id === activeReportTurnId;
+                <ul className="space-y-1">
+                  {sessions.map((session) => {
+                    const isActive = session.session_id === activeSessionId;
                     return (
-                      <li key={report.turn_id}>
-                        <button
-                          type="button"
-                          onClick={() => onSelectReport(report)}
-                          className={`w-full rounded-xl border px-2.5 py-2 text-left transition ${
+                      <li key={session.session_id}>
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => onSelectSession(session.session_id)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              onSelectSession(session.session_id);
+                            }
+                          }}
+                          className={`group flex cursor-pointer items-start justify-between gap-2 rounded-xl px-2.5 py-2 transition ${
                             isActive
-                              ? "border-teal-600/30 bg-[var(--accent-soft)]"
-                              : "border-transparent bg-transparent hover:border-[var(--border-hairline)] hover:bg-[var(--bg-canvas)]"
+                              ? "bg-[var(--accent-soft)] text-[var(--text-primary)] ring-1 ring-inset ring-teal-600/20"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]/70 hover:text-[var(--text-primary)]"
                           }`}
                         >
-                          <div className="line-clamp-2 text-xs font-medium text-[var(--text-primary)]">
-                            {report.report_title || report.question}
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-medium text-[var(--text-primary)]">
+                              {session.title || "未命名对话"}
+                            </div>
+                            <div className="mt-1 text-[11px] text-[var(--text-muted)]">
+                              <span className="tabular-nums">
+                                {formatShortDate(session.updated_at || session.created_at)}
+                              </span>
+                            </div>
                           </div>
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                            <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
-                              {report.resolved_mode === "deep" ? "Deep" : "Fast"}
-                            </span>
-                            <span className="tabular-nums">
-                              {report.chart_count} 张图表
-                            </span>
-                            <span>·</span>
-                            <span className="tabular-nums">
-                              {formatShortDate(report.created_at)}
-                            </span>
-                            {report.risk_banner ? (
-                              <AlertTriangle className="h-3 w-3 text-[var(--warn-amber)]" />
-                            ) : null}
-                          </div>
-                        </button>
+                          <button
+                            type="button"
+                            disabled={deletingSessionId === session.session_id}
+                            onClick={(e) => void handleDeleteSessionClick(e, session.session_id)}
+                            title="删除对话"
+                            aria-label="删除对话"
+                            className="shrink-0 rounded-md p-1 text-[var(--text-muted)] opacity-0 transition hover:bg-red-50 hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100 disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </li>
                     );
                   })}
@@ -384,18 +228,10 @@ export function WorkbenchSidebar({
               >
                 {initials}
               </button>
-              <button
-                type="button"
-                onClick={() => setPreferencesOpen(true)}
-                title="个人偏好管理"
-                className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <Sliders className="h-4 w-4" />
-              </button>
-              {user.is_admin || (user.managed_departments?.length ?? 0) > 0 ? (
+              {user.is_admin ? (
                 <Link
                   href="/admin"
-                  title={user.is_admin ? "管理后台" : "部门管理"}
+                  title="管理后台"
                   className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--accent-primary)]"
                 >
                   <Settings2 className="h-4 w-4" />
@@ -426,7 +262,7 @@ export function WorkbenchSidebar({
                       {user.display_name}
                     </div>
                     <div className="tabular-nums truncate text-[11px] text-[var(--text-muted)]">
-                      {user.dept_id || "未分配部门"} · {user.table_grants_summary.length} 张授权表
+                      {user.table_grants_summary.length} 张授权表
                     </div>
                   </div>
                   <Shield className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
@@ -434,40 +270,13 @@ export function WorkbenchSidebar({
               </div>
 
               <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setPreferencesOpen(true)}
-                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                >
-                  <Sliders className="h-3.5 w-3.5" />
-                  <span>偏好</span>
-                  {activeUserPrefCount > 0 || proposedPrefCount > 0 ? (
-                    <span className="tabular-nums rounded-full bg-[var(--accent-soft)] px-1.5 text-[10px] font-semibold text-[var(--accent-primary)]">
-                      {activeUserPrefCount}
-                      {proposedPrefCount > 0 ? `+${proposedPrefCount}` : ""}
-                    </span>
-                  ) : null}
-                </button>
-
-                {onOpenDepartments ? (
-                  <button
-                    type="button"
-                    onClick={onOpenDepartments}
-                    title="切换或创建部门"
-                    className="flex items-center justify-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-teal-600/30 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-primary)]"
-                  >
-                    <Building2 className="h-3.5 w-3.5" />
-                    <span>部门</span>
-                  </button>
-                ) : null}
-
-                {user.is_admin || (user.managed_departments?.length ?? 0) > 0 ? (
+                {user.is_admin ? (
                   <Link
                     href="/admin"
                     className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-medium text-[var(--accent-primary)] transition hover:border-teal-600/30 hover:bg-[var(--accent-soft)]"
                   >
                     <Settings2 className="h-3.5 w-3.5" />
-                    <span>{user.is_admin ? "管理后台" : "部门管理"}</span>
+                    <span>管理后台</span>
                   </Link>
                 ) : null}
 
@@ -476,9 +285,12 @@ export function WorkbenchSidebar({
                   onClick={() => void onLogout()}
                   title="退出登录"
                   aria-label="退出登录"
-                  className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1.5 text-[var(--text-muted)] transition hover:border-red-200 hover:bg-red-50 hover:text-[var(--danger)]"
+                  className={`flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1.5 text-xs text-[var(--text-muted)] transition hover:border-red-200 hover:bg-red-50 hover:text-[var(--danger)] ${
+                    user.is_admin ? "" : "flex-1"
+                  }`}
                 >
                   <LogOut className="h-3.5 w-3.5" />
+                  {!user.is_admin ? <span>退出登录</span> : null}
                 </button>
               </div>
             </div>
@@ -519,17 +331,11 @@ export function WorkbenchSidebar({
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto p-5">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
                   <div className="text-[11px] text-[var(--text-muted)]">登录账号</div>
                   <div className="mt-1 truncate font-mono text-xs font-medium text-[var(--text-primary)]">
                     {user.email}
-                  </div>
-                </div>
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
-                  <div className="text-[11px] text-[var(--text-muted)]">所属部门</div>
-                  <div className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
-                    {user.dept_id || "未分配"}
                   </div>
                 </div>
                 <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
@@ -625,179 +431,6 @@ export function WorkbenchSidebar({
                   </div>
                 )}
               </div>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {/* Preferences Drawer / Modal */}
-      {preferencesOpen ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="个人偏好与部门继承偏好"
-          className="fixed inset-0 z-50 flex justify-end bg-slate-900/25 backdrop-blur-[1px]"
-          onClick={() => setPreferencesOpen(false)}
-        >
-          <div
-            className="flex h-full w-full max-w-md flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-4">
-              <div>
-                <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                  分析偏好管理
-                </h2>
-                <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                  偏好采用显式确认制，仅影响展示格式与默认筛选，绝不覆盖指标口径或权限边界
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreferencesOpen(false)}
-                aria-label="关闭偏好抽屉"
-                className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 space-y-5 overflow-y-auto p-5">
-              {/* Personal preferences */}
-              <section>
-                <h3 className="mb-2.5 text-xs font-semibold text-[var(--text-secondary)]">
-                  我的个人偏好（{userPrefs.length}）
-                </h3>
-                {userPrefs.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-4 text-center text-xs text-[var(--text-muted)]">
-                    暂无个人偏好。在对话中提出长期展示习惯后，助手会生成待确认卡片供您一键记住。
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {userPrefs.map((pref: UserPreferenceRecord) => {
-                      const isBusy = busyPrefId === pref.id;
-                      const statusLabel =
-                        pref.status === "active"
-                          ? "生效中"
-                          : pref.status === "proposed"
-                            ? "待确认"
-                            : pref.status === "dormant"
-                              ? "已停用"
-                              : "已替换";
-                      const statusClass =
-                        pref.status === "active"
-                          ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]"
-                          : pref.status === "proposed"
-                            ? "bg-[var(--warn-bg)] text-[var(--warn-amber)]"
-                            : "bg-[var(--bg-subtle)] text-[var(--text-muted)]";
-
-                      return (
-                        <div
-                          key={pref.id}
-                          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-mono text-xs font-semibold text-[var(--text-primary)]">
-                                  {pref.preference_key}
-                                </span>
-                                <span
-                                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${statusClass}`}
-                                >
-                                  {statusLabel}
-                                </span>
-                              </div>
-                              <div className="mt-1 font-mono text-xs text-[var(--text-secondary)]">
-                                值：{formatPreferenceValue(pref.preference_value)}
-                              </div>
-                              {pref.description ? (
-                                <div className="mt-1 text-xs text-[var(--text-muted)]">
-                                  {pref.description}
-                                </div>
-                              ) : null}
-                            </div>
-                          </div>
-
-                          <div className="mt-2.5 flex items-center gap-1.5">
-                            {pref.status === "proposed" || pref.status === "dormant" ? (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void runPrefAction(pref.id, onConfirmPreference)}
-                                className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-primary)] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
-                              >
-                                <Check className="h-3 w-3" />
-                                <span>{pref.status === "proposed" ? "确认记住" : "重新启用"}</span>
-                              </button>
-                            ) : null}
-
-                            {pref.status === "active" ? (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void runPrefAction(pref.id, onDeactivatePreference)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] disabled:opacity-50"
-                              >
-                                <Power className="h-3 w-3" />
-                                <span>暂时停用</span>
-                              </button>
-                            ) : null}
-
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void runPrefAction(pref.id, onDeletePreference)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-[11px] text-[var(--text-muted)] transition hover:border-red-200 hover:bg-red-50 hover:text-[var(--danger)] disabled:opacity-50"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                              <span>删除</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-
-              {/* Department inherited preferences */}
-              <section>
-                <div className="mb-2.5 flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-[var(--text-secondary)]">
-                    部门继承偏好（{deptPrefs.length}）
-                  </h3>
-                  <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-                    只读继承
-                  </span>
-                </div>
-                {deptPrefs.length === 0 ? (
-                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 text-xs text-[var(--text-muted)]">
-                    当前部门暂无全局继承偏好。
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {deptPrefs.map((pref) => (
-                      <div
-                        key={pref.id}
-                        className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3"
-                      >
-                        <div className="font-mono text-xs font-semibold text-[var(--text-primary)]">
-                          {pref.preference_key}
-                        </div>
-                        <div className="mt-1 font-mono text-xs text-[var(--text-secondary)]">
-                          值：{formatPreferenceValue(pref.preference_value)}
-                        </div>
-                        {pref.description ? (
-                          <div className="mt-1 text-xs text-[var(--text-muted)]">
-                            {pref.description}
-                          </div>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
             </div>
           </div>
         </div>

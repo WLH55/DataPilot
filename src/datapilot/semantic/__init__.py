@@ -1,4 +1,4 @@
-"""Generic semantic contracts, DDL drafting, PG store, hybrid retrieval, and pure-data skills."""
+"""Generic semantic contracts, DDL drafting, PG store, and hybrid retrieval."""
 
 from datapilot.semantic.drafter import (
     DraftResult,
@@ -11,8 +11,6 @@ from datapilot.semantic.drafter import (
     parse_mysql_create_table,
 )
 from datapilot.semantic.models import (
-    AnswerabilityResult,
-    BusinessEvent,
     BusinessRule,
     CertifiedFewShot,
     ColumnCatalogEntry,
@@ -27,30 +25,15 @@ from datapilot.semantic.models import (
     ValueAnchor,
     compute_schema_fingerprint,
 )
-from datapilot.semantic.retriever import EntityExtractor, SemanticRetriever, rrf_fuse
-from datapilot.semantic.skills import (
-    SCOPE_PRIORITY,
-    ChartTemplateConfig,
-    SkillDefinition,
-    SkillKind,
-    SkillRegistry,
-    SkillScope,
-    assert_pure_data_payload,
-    assert_pure_data_text,
-)
+from datapilot.semantic.retriever import SemanticRetriever, rrf_fuse
 from datapilot.semantic.store import SemanticStore
 
 __all__ = [
-    "SCOPE_PRIORITY",
-    "AnswerabilityResult",
-    "BusinessEvent",
     "BusinessRule",
     "CertifiedFewShot",
-    "ChartTemplateConfig",
     "ColumnCatalogEntry",
     "DraftResult",
     "EmbeddingProvider",
-    "EntityExtractor",
     "MetricRoute",
     "ParsedColumnDdl",
     "ParsedTableDdl",
@@ -62,14 +45,8 @@ __all__ = [
     "SemanticRetriever",
     "SemanticStore",
     "SemanticTerm",
-    "SkillDefinition",
-    "SkillKind",
-    "SkillRegistry",
-    "SkillScope",
     "TableCatalogEntry",
     "ValueAnchor",
-    "assert_pure_data_payload",
-    "assert_pure_data_text",
     "compute_schema_fingerprint",
     "infer_date_format",
     "is_likely_pii_column",

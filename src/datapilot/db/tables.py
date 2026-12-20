@@ -1,4 +1,4 @@
-"""Single source of truth SQLAlchemy 2.0 Core schema for all 28 DataPilot tables."""
+"""Single source of truth SQLAlchemy 2.0 Core schema for all 22 DataPilot tables."""
 
 from __future__ import annotations
 
@@ -229,25 +229,6 @@ semantic_rules = Table(
     Index("ix_semantic_rules_status", "status"),
 )
 
-semantic_events = Table(
-    "semantic_events",
-    METADATA,
-    Column("id", Text, primary_key=True),
-    Column("event_key", Text, nullable=False, unique=True),
-    Column("title", Text, nullable=False),
-    Column("description", Text, nullable=False, server_default=text("''")),
-    Column("event_type", Text, nullable=False, server_default=text("'business'")),
-    Column("start_time", DateTime(timezone=True), nullable=False),
-    Column("end_time", DateTime(timezone=True), nullable=True),
-    Column("affected_tables", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
-    Column("affected_metrics", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
-    Column("metadata_json", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
-    Column("status", Text, nullable=False, server_default=text("'active'")),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Index("ix_semantic_events_time_window", "start_time", "end_time"),
-)
-
 value_anchors = Table(
     "value_anchors",
     METADATA,
@@ -344,53 +325,6 @@ data_objects = Table(
     Index("ix_data_objects_expires_at", "expires_at"),
 )
 
-user_preferences = Table(
-    "user_preferences",
-    METADATA,
-    Column("id", Text, primary_key=True),
-    Column("scope", Text, nullable=False),
-    Column("owner_id", Text, nullable=False),
-    Column("preference_key", Text, nullable=False),
-    Column("preference_value", JSONB, nullable=False),
-    Column("description", Text, nullable=False, server_default=text("''")),
-    Column("status", Text, nullable=False, server_default=text("'proposed'")),
-    Column("superseded_by", Text, nullable=True),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("confirmed_at", DateTime(timezone=True), nullable=True),
-    Column("last_used_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Index("ix_user_preferences_scope_owner_status", "scope", "owner_id", "status"),
-    Index(
-        "uq_user_preferences_active_key",
-        "scope",
-        "owner_id",
-        "preference_key",
-        unique=True,
-        postgresql_where=text("status = 'active'"),
-    ),
-)
-
-skills = Table(
-    "skills",
-    METADATA,
-    Column("id", Text, primary_key=True),
-    Column("skill_key", Text, nullable=False),
-    Column("kind", Text, nullable=False),
-    Column("scope", Text, nullable=False, server_default=text("'enterprise'")),
-    Column("owner_id", Text, nullable=False, server_default=text("''")),
-    Column("name", Text, nullable=False),
-    Column("description", Text, nullable=False, server_default=text("''")),
-    Column("content_markdown", Text, nullable=False, server_default=text("''")),
-    Column("config_json", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
-    Column("version", Integer, nullable=False, server_default=text("1")),
-    Column("is_active", Boolean, nullable=False, server_default=text("true")),
-    Column("created_by", Text, nullable=False, server_default=text("''")),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    UniqueConstraint("skill_key", "scope", "owner_id", name="uq_skills_key_scope_owner"),
-    Index("ix_skills_kind_active", "kind", "is_active"),
-)
-
 audit_traces = Table(
     "audit_traces",
     METADATA,
@@ -450,7 +384,7 @@ users = Table(
     Column("requested_dept", Text, nullable=False, server_default=text("''")),
     Column("apply_reason", Text, nullable=False, server_default=text("''")),
     Column("is_admin", Boolean, nullable=False, server_default=text("false")),
-    Column("status", Text, nullable=False, server_default=text("'pending_approval'")),
+    Column("status", Text, nullable=False, server_default=text("'active'")),
     Column("approved_by", Text, nullable=True),
     Column("approved_at", DateTime(timezone=True), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
@@ -486,11 +420,9 @@ roles = Table(
     Column("role_key", Text, nullable=False, unique=True),
     Column("display_name", Text, nullable=False),
     Column("description", Text, nullable=False, server_default=text("''")),
-    Column("dept_id", Text, nullable=True),
     Column("is_system", Boolean, nullable=False, server_default=text("false")),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Index("ix_roles_dept_id", "dept_id"),
 )
 
 role_table_grants = Table(
@@ -621,76 +553,23 @@ chat_turns = Table(
     Index("ix_chat_turns_user_reports", "user_id", "is_report", "created_at"),
 )
 
-departments = Table(
-    "departments",
+llm_model_profiles = Table(
+    "llm_model_profiles",
     METADATA,
     Column("id", Text, primary_key=True),
-    Column("dept_key", Text, nullable=False, unique=True),
-    Column("display_name", Text, nullable=False),
+    Column("name", Text, nullable=False, unique=True),
+    Column("model_type", Text, nullable=False),
+    Column("base_url", Text, nullable=False),
+    Column("encrypted_api_key", Text, nullable=True),
+    Column("model", Text, nullable=False),
+    Column("timeout_sec", Float, nullable=True),
+    Column("max_retries", Integer, nullable=True),
     Column("description", Text, nullable=False, server_default=text("''")),
     Column("created_by", Text, nullable=False, server_default=text("''")),
+    Column("updated_by", Text, nullable=False, server_default=text("''")),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-)
-
-department_members = Table(
-    "department_members",
-    METADATA,
-    Column(
-        "dept_id",
-        Text,
-        ForeignKey("departments.id", ondelete="CASCADE"),
-        primary_key=True,
-    ),
-    Column(
-        "user_id",
-        Text,
-        ForeignKey("users.id", ondelete="CASCADE"),
-        primary_key=True,
-    ),
-    Column("member_role", Text, nullable=False, server_default=text("'member'")),
-    Column("joined_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Index("ix_department_members_user_id", "user_id"),
-)
-
-department_invitations = Table(
-    "department_invitations",
-    METADATA,
-    Column("id", Text, primary_key=True),
-    Column(
-        "dept_id",
-        Text,
-        ForeignKey("departments.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
-    Column("code", Text, nullable=False, unique=True),
-    Column("created_by", Text, nullable=False, server_default=text("''")),
-    Column("max_uses", Integer, nullable=True),
-    Column("used_count", Integer, nullable=False, server_default=text("0")),
-    Column("expires_at", DateTime(timezone=True), nullable=True),
-    Column("revoked_at", DateTime(timezone=True), nullable=True),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Index("ix_department_invitations_dept_id", "dept_id"),
-)
-
-department_table_grants = Table(
-    "department_table_grants",
-    METADATA,
-    Column("id", Text, primary_key=True),
-    Column(
-        "dept_id",
-        Text,
-        ForeignKey("departments.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
-    Column("table_fqn", Text, nullable=False),
-    Column("allowed_columns", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
-    Column("pii_columns", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
-    Column("allow_all_columns", Boolean, nullable=False, server_default=text("false")),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    UniqueConstraint("dept_id", "table_fqn", name="uq_department_table_grants_dept_table"),
-    Index("ix_department_table_grants_dept_id", "dept_id"),
+    Index("ix_llm_model_profiles_model_type", "model_type"),
 )
 
 llm_model_configs = Table(
@@ -698,6 +577,12 @@ llm_model_configs = Table(
     METADATA,
     Column("role_key", Text, primary_key=True),
     Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    Column(
+        "profile_id",
+        Text,
+        ForeignKey("llm_model_profiles.id", ondelete="SET NULL"),
+        nullable=True,
+    ),
     Column("base_url", Text, nullable=True),
     Column("encrypted_api_key", Text, nullable=True),
     Column("model", Text, nullable=True),
@@ -705,6 +590,7 @@ llm_model_configs = Table(
     Column("max_retries", Integer, nullable=True),
     Column("updated_by", Text, nullable=False, server_default=text("''")),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Index("ix_llm_model_configs_profile_id", "profile_id"),
 )
 
 __all__ = [
@@ -714,24 +600,18 @@ __all__ = [
     "chat_turns",
     "data_objects",
     "datasources",
-    "department_invitations",
-    "department_members",
-    "department_table_grants",
-    "departments",
     "llm_model_configs",
+    "llm_model_profiles",
     "role_table_grants",
     "roles",
     "semantic_columns",
     "semantic_embeddings",
-    "semantic_events",
     "semantic_fewshots",
     "semantic_metrics",
     "semantic_rules",
     "semantic_tables",
     "semantic_terms",
-    "skills",
     "sql_audit_logs",
-    "user_preferences",
     "user_rls_scopes",
     "user_roles",
     "user_sessions",

@@ -13,17 +13,14 @@ from datapilot.data.duckdb_engine import DuckDBEngine
 from datapilot.data.guardrails import (
     GuardrailContext,
     GuardrailResult,
-    SqlCacheEntry,
     TableGuardrailSpec,
     validate_and_rewrite_sql,
-    validate_cached_sql,
 )
 from datapilot.data.post_gates import (
     DualOutputPreview,
     NumberGroundingReport,
     ZeroRowProbeResult,
     build_dual_output,
-    build_zero_row_probes,
     check_select_null_cheat,
     format_grounded_fallback_summary,
     verify_answer_numbers,
@@ -128,34 +125,6 @@ class DataExecutor:
     def duckdb_engine(self) -> DuckDBEngine:
         return self._duckdb
 
-    async def _run_zero_row_probes(
-        self,
-        safe_sql: str,
-        referenced_tables: Sequence[str],
-        adapter: WarehouseAdapter,
-        ctx: GuardrailContext,
-        *,
-        max_probes: int,
-    ) -> tuple[ZeroRowProbeResult, ...]:
-        preserve = _collect_preserve_columns(referenced_tables, ctx)
-        probe_specs = build_zero_row_probes(
-            safe_sql,
-            ctx.dialect,
-            max_probes=max_probes,
-            preserve_columns=preserve,
-        )
-        results: list[ZeroRowProbeResult] = []
-        for spec in probe_specs:
-            try:
-                probe_guardrail = validate_and_rewrite_sql(spec.probe_sql, ctx)
-                probe_raw = await adapter.execute_query(probe_guardrail.safe_sql, max_rows=1)
-            except RecoverableToolError:
-                continue
-            results.append(
-                ZeroRowProbeResult(predicate_sql=spec.predicate_sql, matched=bool(probe_raw.rows))
-            )
-        return tuple(results)
-
     async def run_warehouse_sql(
         self,
         sql: str,
@@ -163,15 +132,12 @@ class DataExecutor:
         ctx: GuardrailContext,
         *,
         obj_id: str | None = None,
-        cached_entry: SqlCacheEntry | None = None,
         filter_signature: str | None = None,
         max_rows: int = 10_000,
         preview_max_rows: int = 40,
         preview_max_cell_chars: int = 200,
         preview_max_total_chars: int = 8000,
         column_additivity: Mapping[str, Additivity] | None = None,
-        enable_zero_row_probes: bool = True,
-        max_zero_row_probes: int = 3,
     ) -> WarehouseExecutionResult:
         """Execute read-only warehouse SQL through the unbypassable security and storage chain."""
         if ctx.dialect != adapter.dialect.strip().lower():
@@ -181,15 +147,7 @@ class DataExecutor:
                 f"adapter dialect '{adapter.dialect}'.",
                 details={"ctx_dialect": ctx.dialect, "adapter_dialect": adapter.dialect},
             )
-        if cached_entry is not None:
-            if sql.strip() and sql.strip() != cached_entry.sql:
-                raise FailClosedError(
-                    "SQL_CACHE_PAYLOAD_MISMATCH",
-                    "Provided SQL does not match SqlCacheEntry.sql.",
-                )
-            guardrail = validate_cached_sql(cached_entry, ctx)
-        else:
-            guardrail = validate_and_rewrite_sql(sql, ctx)
+        guardrail = validate_and_rewrite_sql(sql, ctx)
         cost_check = await adapter.check_cost(guardrail.safe_sql)
         if not cost_check.allowed:
             raise RecoverableToolError(
@@ -221,21 +179,12 @@ class DataExecutor:
             max_total_chars=preview_max_total_chars,
             pii_columns=_collect_pii_columns(guardrail.referenced_tables, ctx),
         )
-        probes: tuple[ZeroRowProbeResult, ...] = ()
-        if meta.row_count == 0 and enable_zero_row_probes and max_zero_row_probes > 0:
-            probes = await self._run_zero_row_probes(
-                guardrail.safe_sql,
-                guardrail.referenced_tables,
-                adapter,
-                ctx,
-                max_probes=max_zero_row_probes,
-            )
         return WarehouseExecutionResult(
             meta=meta,
             preview=preview,
             guardrail=guardrail,
             cost_check=cost_check,
-            zero_row_probes=probes,
+            zero_row_probes=(),
             elapsed_ms=raw.elapsed_ms,
         )
 

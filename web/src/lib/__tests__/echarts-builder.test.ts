@@ -14,7 +14,16 @@ function getSeriesArray(option: Record<string, unknown>): Record<string, unknown
 }
 
 describe("echarts-builder", () => {
-  it("exposes Chinese metadata for all 12 chart types", () => {
+  it("exposes Chinese metadata for all 7 chart types", () => {
+    expect(ALL_CHART_TYPES).toEqual([
+      "line",
+      "bar",
+      "stacked_bar",
+      "pie",
+      "dual_axis",
+      "table",
+      "kpi_card",
+    ]);
     for (const type of ALL_CHART_TYPES) {
       const meta = CHART_TYPE_META[type];
       expect(meta).toBeDefined();
@@ -25,7 +34,7 @@ describe("echarts-builder", () => {
     expect(CHART_PALETTE).toContain("#0F766E");
   });
 
-  it("renders line, bar, stacked_bar, and stacked_area with multi-series pivot and 0ms switching", () => {
+  it("renders line, bar, and stacked_bar with multi-series pivot and 0ms switching", () => {
     const spec: ChartSpec = {
       chart_type: "line",
       obj_id: "obj_ads_daily",
@@ -40,7 +49,7 @@ describe("echarts-builder", () => {
       { dt: "2026-03-02", channel: "Meta", spend: 950 },
     ];
 
-    for (const chartType of ["line", "bar", "stacked_bar", "stacked_area"] as const) {
+    for (const chartType of ["line", "bar", "stacked_bar"] as const) {
       const model = buildChartRenderModel(spec, rows, chartType);
       expect(model.kind).toBe("echarts");
       if (model.kind !== "echarts") continue;
@@ -52,20 +61,16 @@ describe("echarts-builder", () => {
       expect(series[0].data).toEqual([1200, 1500]);
       expect(series[1].data).toEqual([800, 950]);
 
-      if (chartType === "stacked_bar" || chartType === "stacked_area") {
+      if (chartType === "stacked_bar") {
         expect(series[0].stack).toBe("total");
         expect(series[1].stack).toBe("total");
       } else {
         expect(series[0].stack).toBeUndefined();
       }
-      if (chartType === "stacked_area") {
-        expect(series[0].areaStyle).toBeDefined();
-      }
     }
   });
 
-  it("renders pie, dual_axis, funnel, waterfall, heatmap, and scatter accurately", () => {
-    // 1. pie
+  it("renders pie and dual_axis accurately", () => {
     const pieSpec: ChartSpec = {
       chart_type: "pie",
       obj_id: "obj_pie",
@@ -87,7 +92,6 @@ describe("echarts-builder", () => {
       ]);
     }
 
-    // 2. dual_axis
     const dualSpec: ChartSpec = {
       chart_type: "dual_axis",
       obj_id: "obj_dual",
@@ -106,98 +110,6 @@ describe("echarts-builder", () => {
       expect(series[0]).toMatchObject({ name: "spend", type: "bar", yAxisIndex: 0 });
       expect(series[1]).toMatchObject({ name: "ctr", type: "line", yAxisIndex: 1 });
       expect(Array.isArray(dualModel.option.yAxis)).toBe(true);
-    }
-
-    // 3. funnel
-    const funnelSpec: ChartSpec = {
-      chart_type: "funnel",
-      obj_id: "obj_funnel",
-      title: "订阅转化漏斗",
-      encodings: { x: "stage", y: ["users"] },
-    };
-    const funnelRows: DataRow[] = [
-      { stage: "曝光", users: 10000 },
-      { stage: "试用", users: 1200 },
-      { stage: "付费", users: 360 },
-    ];
-    const funnelModel = buildChartRenderModel(funnelSpec, funnelRows);
-    expect(funnelModel.kind).toBe("echarts");
-    if (funnelModel.kind === "echarts") {
-      const s = getSeriesArray(funnelModel.option as Record<string, unknown>)[0];
-      expect(s.type).toBe("funnel");
-      expect(s.sort).toBe("none");
-      expect(s.data).toHaveLength(3);
-    }
-
-    // 4. waterfall
-    const wfSpec: ChartSpec = {
-      chart_type: "waterfall",
-      obj_id: "obj_wf",
-      title: "净收入拆解",
-      encodings: { x: "item", y: ["amount"] },
-    };
-    const wfRows: DataRow[] = [
-      { item: "新订阅", amount: 500 },
-      { item: "续费", amount: 300 },
-      { item: "退款", amount: -120 },
-    ];
-    const wfModel = buildChartRenderModel(wfSpec, wfRows);
-    expect(wfModel.kind).toBe("echarts");
-    if (wfModel.kind === "echarts") {
-      const series = getSeriesArray(wfModel.option as Record<string, unknown>);
-      expect(series).toHaveLength(3);
-      expect(series[0].data).toEqual([0, 500, 680]);
-      expect(series[1].data).toEqual([500, 300, null]);
-      expect(series[2].data).toEqual([null, null, 120]);
-    }
-
-    // 5. heatmap
-    const hmSpec: ChartSpec = {
-      chart_type: "heatmap",
-      obj_id: "obj_hm",
-      title: "国家 x 渠道 ROI 热力图",
-      encodings: { x: "country", series: "channel", y: ["roi"] },
-    };
-    const hmRows: DataRow[] = [
-      { country: "US", channel: "Google", roi: 2.1 },
-      { country: "US", channel: "Meta", roi: 1.5 },
-      { country: "UK", channel: "Google", roi: 1.8 },
-    ];
-    const hmModel = buildChartRenderModel(hmSpec, hmRows);
-    expect(hmModel.kind).toBe("echarts");
-    if (hmModel.kind === "echarts") {
-      const s = getSeriesArray(hmModel.option as Record<string, unknown>)[0];
-      expect(s.type).toBe("heatmap");
-      expect(s.data).toEqual([
-        [0, 0, 2.1],
-        [0, 1, 1.5],
-        [1, 0, 1.8],
-      ]);
-      expect(hmModel.option.visualMap).toMatchObject({ min: 1.5, max: 2.1 });
-    }
-
-    // 6. scatter
-    const scatterSpec: ChartSpec = {
-      chart_type: "scatter",
-      obj_id: "obj_scatter",
-      title: "投放花费与转化数相关性",
-      encodings: { x: "spend", y: ["conversions"], series: "country" },
-    };
-    const scatterRows: DataRow[] = [
-      { spend: 100, conversions: 12, country: "US" },
-      { spend: 250, conversions: 31, country: "US" },
-      { spend: 180, conversions: 19, country: "DE" },
-    ];
-    const scatterModel = buildChartRenderModel(scatterSpec, scatterRows);
-    expect(scatterModel.kind).toBe("echarts");
-    if (scatterModel.kind === "echarts") {
-      const series = getSeriesArray(scatterModel.option as Record<string, unknown>);
-      expect(series).toHaveLength(2);
-      expect(series[0]).toMatchObject({ name: "US", type: "scatter" });
-      expect(series[0].data).toEqual([
-        [100, 12],
-        [250, 31],
-      ]);
     }
   });
 
@@ -225,20 +137,15 @@ describe("echarts-builder", () => {
     }
   });
 
-  it("enforces anti-XSS richText tooltip mode and keeps untrusted text plain across all 10 ECharts types", () => {
+  it("enforces anti-XSS richText tooltip mode across all 5 ECharts types", () => {
     const xssTitle = '<script>alert("xss")</script>';
     const xssNote = '<img src=x onerror="alert(1)">';
     const echartsTypes: Exclude<ChartType, "table" | "kpi_card">[] = [
       "line",
       "bar",
       "stacked_bar",
-      "stacked_area",
       "pie",
       "dual_axis",
-      "funnel",
-      "waterfall",
-      "heatmap",
-      "scatter",
     ];
     const rows: DataRow[] = [
       { x: "<svg onload=alert(1)>", s: "<b>S1</b>", y: 10, y2: 0.5 },
@@ -251,12 +158,7 @@ describe("echarts-builder", () => {
         obj_id: "obj_xss",
         title: xssTitle,
         note: xssNote,
-        encodings:
-          type === "dual_axis"
-            ? { x: "x", y: ["y"], y2: ["y2"] }
-            : type === "heatmap" || type === "scatter"
-              ? { x: "x", y: ["y"], series: "s" }
-              : { x: "x", y: ["y"] },
+        encodings: type === "dual_axis" ? { x: "x", y: ["y"], y2: ["y2"] } : { x: "x", y: ["y"] },
       };
 
       const model = buildChartRenderModel(spec, rows, type);
@@ -295,16 +197,12 @@ describe("echarts-builder", () => {
     const stackedReason = explainIneligibleChart("stacked_bar", stackedSpec, [
       "line",
       "bar",
-      "heatmap",
       "table",
     ]);
     expect(stackedReason).toContain("非可加");
 
     const dualReason = explainIneligibleChart("dual_axis", rateSpec, eligible);
     expect(dualReason).toContain("双轴");
-
-    const scatterReason = explainIneligibleChart("scatter", rateSpec, eligible);
-    expect(scatterReason).toContain("连续数值");
 
     const kpiReason = explainIneligibleChart("kpi_card", rateSpec, eligible);
     expect(kpiReason).toContain("无横轴");

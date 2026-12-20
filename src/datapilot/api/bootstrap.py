@@ -59,17 +59,6 @@ _DEMO_ACCOUNTS: tuple[
         "增长投放分析师",
         "仅限 UK/DE 国家数据（RLS: country IN ('DE','UK')）",
     ),
-    (
-        "pending@datapilot.local",
-        "待审批新同事",
-        "",
-        "pending_approval",
-        False,
-        (),
-        (),
-        "待审批账号",
-        "零权限（等待管理员审批开通）",
-    ),
 )
 
 _DEV_PASSWORD_HINT = "请使用本地开发环境启动时配置的演示口令（DATAPILOT_DEMO_PASSWORD）"
@@ -127,15 +116,16 @@ async def bootstrap_initial_admin(
     if existing is not None:
         existing_roles = await store.get_user_roles(existing.id)
         role_ids = list(dict.fromkeys([*(r.id for r in existing_roles), admin_role.id]))
-        updated = await store.approve_user(
+        updated = await store.update_user_permissions(
             existing.id,
-            approved_by="system_bootstrap",
             dept_id=existing.dept_id or settings.bootstrap_admin_dept,
             role_ids=role_ids,
             rls_scopes=(await _existing_or_full_scopes(store, existing.id)),
             is_admin=True,
             now=now,
         )
+        if updated.status != "active":
+            updated = await store.update_user_status(existing.id, status="active", now=now)
         return updated
 
     pw_hash = hash_password(settings.bootstrap_admin_password.get_secret_value())

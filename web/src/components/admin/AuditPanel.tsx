@@ -26,6 +26,7 @@ export function AuditPanel() {
   const [traces, setTraces] = useState<AuditTraceItem[]>([]);
   const [tracesTotal, setTracesTotal] = useState(0);
   const [tracesOffset, setTracesOffset] = useState(0);
+  const [expandedTraceId, setExpandedTraceId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -240,9 +241,9 @@ export function AuditPanel() {
                 <tr>
                   <th className="px-4 py-2.5">时间</th>
                   <th className="px-4 py-2.5">模式 / 状态</th>
-                  <th className="px-4 py-2.5">部门</th>
                   <th className="px-4 py-2.5">提问内容</th>
                   <th className="px-4 py-2.5">Token / 耗时</th>
+                  <th className="px-4 py-2.5">链路明细</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-hairline)]">
@@ -253,23 +254,89 @@ export function AuditPanel() {
                     </td>
                   </tr>
                 ) : (
-                  traces.map((tr) => (
-                    <tr key={tr.trace_id} className="hover:bg-[var(--bg-canvas)]/50">
-                      <td className="px-4 py-2.5 font-mono text-[11px] whitespace-nowrap">
-                        {tr.started_at.slice(0, 19).replace("T", " ")}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium">
-                          {tr.mode} · {tr.status}
-                        </span>
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-[11px]">{tr.dept_id || "—"}</td>
-                      <td className="max-w-md truncate px-4 py-2.5">{tr.request_text}</td>
-                      <td className="px-4 py-2.5 tabular-nums whitespace-nowrap">
-                        {tr.total_tokens.toLocaleString()} tok / {Math.round(tr.latency_ms)}ms
-                      </td>
-                    </tr>
-                  ))
+                  traces.map((tr) => {
+                    const isExpanded = expandedTraceId === tr.trace_id;
+                    const spans = tr.spans_json ?? [];
+                    return (
+                      <tr key={tr.trace_id} className="align-top hover:bg-[var(--bg-canvas)]/50">
+                        <td className="px-4 py-2.5 font-mono text-[11px] whitespace-nowrap">
+                          {tr.started_at.slice(0, 19).replace("T", " ")}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium">
+                            {tr.mode} · {tr.status}
+                          </span>
+                        </td>
+                        <td className="max-w-md px-4 py-2.5">
+                          <div className="truncate">{tr.request_text}</div>
+                          {isExpanded ? (
+                            <div className="mt-2 space-y-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-2.5">
+                              {spans.length === 0 ? (
+                                <div className="text-[11px] text-[var(--text-muted)]">
+                                  暂无步骤 Span 记录
+                                </div>
+                              ) : (
+                                spans.map((sp, idx) => {
+                                  const rawErr =
+                                    sp.error_code ??
+                                    (typeof sp.attributes?.["datapilot.error_code"] === "string"
+                                      ? sp.attributes["datapilot.error_code"]
+                                      : undefined);
+                                  return (
+                                  <div
+                                    key={sp.span_id ?? `${tr.trace_id}-${idx}`}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11px]"
+                                  >
+                                    <span className="font-medium text-[var(--text-primary)]">
+                                      {sp.name || "span"}
+                                    </span>
+                                    <div className="flex items-center gap-2 tabular-nums">
+                                      <span
+                                        className={`rounded px-1.5 py-0.5 text-[10px] ${
+                                          sp.status === "error"
+                                            ? "bg-[var(--danger-bg)] text-[var(--danger)]"
+                                            : "bg-[var(--accent-soft)] text-[var(--accent-primary)]"
+                                        }`}
+                                      >
+                                        {sp.status || "ok"}
+                                      </span>
+                                      {rawErr ? (
+                                        <span className="text-[10px] text-[var(--danger)]">
+                                          {rawErr}
+                                        </span>
+                                      ) : null}
+                                      <span className="text-[var(--text-secondary)]">
+                                        {typeof sp.duration_ms === "number"
+                                          ? `${sp.duration_ms.toFixed(1)}ms`
+                                          : "—"}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  );
+                                })
+                              )}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-2.5 tabular-nums whitespace-nowrap">
+                          {tr.total_tokens.toLocaleString()} tok / {Math.round(tr.latency_ms)}ms
+                        </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedTraceId((cur) =>
+                                cur === tr.trace_id ? null : tr.trace_id,
+                              )
+                            }
+                            className="text-[var(--accent-primary)] hover:underline"
+                          >
+                            {isExpanded ? "收起链路" : `展开 (${spans.length})`}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

@@ -1,11 +1,9 @@
 "use client";
 
 import { Suspense, useEffect, useRef, useState } from "react";
-import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import {
   AlertCircle,
-  CheckCircle2,
   Eye,
   EyeOff,
   Loader2,
@@ -18,11 +16,8 @@ import type { DemoAccountHint } from "@/lib/types";
 
 function LoginFormContent() {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const registeredFlag = searchParams.get("registered") === "1";
-  const initialEmail = searchParams.get("email") ?? "";
 
-  const [email, setEmail] = useState(initialEmail);
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -34,16 +29,6 @@ function LoginFormContent() {
   useEffect(() => {
     const controller = new AbortController();
     api
-      .getSetupStatus(controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted && res.needs_setup) {
-          router.replace("/setup");
-        }
-      })
-      .catch(() => {
-        // Ignore transient status failure.
-      });
-    api
       .getDemoAccounts(controller.signal)
       .then((hints) => {
         if (!controller.signal.aborted && hints.length > 0) {
@@ -54,7 +39,7 @@ function LoginFormContent() {
         // Demo accounts are dev-only and optional; stay silent when unavailable.
       });
     return () => controller.abort();
-  }, [router]);
+  }, []);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -68,10 +53,6 @@ function LoginFormContent() {
     setErrorMessage(null);
     try {
       const user = await api.login({ email: cleanedEmail, password });
-      if (user.status === "pending_approval") {
-        router.replace("/pending");
-        return;
-      }
       if (user.status === "active") {
         router.replace("/");
         return;
@@ -100,30 +81,8 @@ function LoginFormContent() {
     <AuthShell
       title="登录工作台"
       subtitle="使用企业邮箱登录，仅展示您已获授权的数仓表与行级数据范围。"
-      footer={
-        <>
-          还没有账号？{" "}
-          <Link
-            href="/register"
-            className="font-medium text-[var(--accent-primary)] hover:text-[var(--accent-hover)] hover:underline"
-          >
-            申请注册账号
-          </Link>
-        </>
-      }
+      footer={<span>账号由系统管理员统一开通，如需访问权限请联系平台管理员。</span>}
     >
-      {registeredFlag ? (
-        <div
-          role="status"
-          className="mb-4 flex items-start gap-2.5 rounded-xl border border-teal-200 bg-[var(--accent-soft)] px-3.5 py-2.5 text-sm text-teal-900"
-        >
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
-          <div>
-            注册申请已提交。您现在可登录查看审批进度，待管理员审批配置权限后即可进入分析工作台。
-          </div>
-        </div>
-      ) : null}
-
       {errorMessage ? (
         <div
           role="alert"

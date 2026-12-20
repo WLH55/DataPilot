@@ -144,7 +144,7 @@ def test_chart_spec_allows_clean_text_and_empty_note() -> None:
 
 
 def test_non_additive_ratio_blocks_pie_and_stacked_charts() -> None:
-    """Non-additive ratios (e.g. ROAS) cannot render pie, stacked_bar, or stacked_area."""
+    """Non-additive ratios (e.g. ROAS) cannot render pie or stacked_bar."""
     meta = _sample_meta(
         (
             ColumnMeta(name="country", data_type=LogicalDataType.DIMENSION),
@@ -158,7 +158,6 @@ def test_non_additive_ratio_blocks_pie_and_stacked_charts() -> None:
     eligible_single = eligible_chart_types(meta, enc_single)
     assert ChartType.PIE not in eligible_single
     assert ChartType.STACKED_BAR not in eligible_single
-    assert ChartType.STACKED_AREA not in eligible_single
     assert ChartType.BAR in eligible_single
     assert ChartType.LINE in eligible_single
     assert ChartType.TABLE in eligible_single
@@ -166,7 +165,7 @@ def test_non_additive_ratio_blocks_pie_and_stacked_charts() -> None:
     enc_series = ChartEncodings(x="country", y=("roas",), series="channel")
     eligible_series = eligible_chart_types(meta, enc_series)
     assert ChartType.STACKED_BAR not in eligible_series
-    assert ChartType.HEATMAP in eligible_series
+    assert ChartType.TABLE in eligible_series
 
     pie_spec = ChartSpec(
         chart_type=ChartType.PIE, obj_id="obj_3", title="ROAS占比", encodings=enc_single
@@ -198,18 +197,16 @@ def test_semi_additive_metric_blocks_stacking_without_temporal_axis() -> None:
     )
     assert ChartType.PIE not in no_time
     assert ChartType.STACKED_BAR not in no_time
-    assert ChartType.STACKED_AREA not in no_time
 
     with_time = eligible_chart_types(
         meta, ChartEncodings(x="dt", y=("active_members",), series="plan")
     )
     assert ChartType.STACKED_BAR in with_time
-    assert ChartType.STACKED_AREA in with_time
     assert ChartType.PIE not in with_time
 
 
 def test_additive_metric_and_specialized_chart_shapes_pass_eligibility() -> None:
-    """Additive metrics enable pie/bar/table switching; dual-axis, scatter, and KPI work."""
+    """Additive metrics enable pie/bar/table switching; dual-axis and KPI work."""
     meta = _sample_meta(
         (
             ColumnMeta(name="dt", data_type=LogicalDataType.TEMPORAL),
@@ -233,11 +230,25 @@ def test_additive_metric_and_specialized_chart_shapes_pass_eligibility() -> None
     dual = eligible_chart_types(meta, ChartEncodings(x="dt", y=("spend_usd",), y2=("roas",)))
     assert ChartType.DUAL_AXIS in dual
 
-    scatter = eligible_chart_types(meta, ChartEncodings(x="spend_usd", y=("roas",)))
-    assert ChartType.SCATTER in scatter
-
     kpi = eligible_chart_types(meta, ChartEncodings(y=("spend_usd",)))
     assert ChartType.KPI_CARD in kpi
+
+
+@pytest.mark.parametrize(
+    "removed_type",
+    ["stacked_area", "funnel", "waterfall", "heatmap", "scatter"],
+)
+def test_chart_spec_rejects_removed_chart_types(removed_type: str) -> None:
+    assert len(ChartType) == 7
+    with pytest.raises(ValidationError):
+        ChartSpec.model_validate(
+            {
+                "chart_type": removed_type,
+                "obj_id": "obj_1",
+                "title": "Removed",
+                "encodings": {"x": "dt", "y": ["spend_usd"]},
+            }
+        )
 
 
 def test_eligibility_rejects_missing_columns_mismatched_object_and_non_numeric_y() -> None:

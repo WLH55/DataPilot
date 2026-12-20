@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -11,13 +11,11 @@ from sqlalchemy import Text, and_, cast, exists, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from datapilot.core.contracts import Additivity
-from datapilot.core.errors import FailClosedError
 from datapilot.core.security import RowFilter
 from datapilot.data.guardrails.models import TableGuardrailSpec
 from datapilot.db.tables import (
     semantic_columns,
     semantic_embeddings,
-    semantic_events,
     semantic_fewshots,
     semantic_metrics,
     semantic_rules,
@@ -26,8 +24,6 @@ from datapilot.db.tables import (
     value_anchors,
 )
 from datapilot.semantic.models import (
-    AnswerabilityResult,
-    BusinessEvent,
     BusinessRule,
     CertifiedFewShot,
     ColumnCatalogEntry,
@@ -41,15 +37,12 @@ from datapilot.semantic.models import (
 from datapilot.semantic.store import (
     row_to_anchor,
     row_to_column,
-    row_to_event,
     row_to_fewshot,
     row_to_metric,
     row_to_rule,
     row_to_table,
     row_to_term,
 )
-
-type EntityExtractor = Callable[[str], Awaitable[Sequence[str]]]
 
 _ACTIVE_CATALOG_STATUSES = ("certified", "draft")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]{2,}")
@@ -826,38 +819,7 @@ class SemanticRetriever:
                 elif (rule_tables & final_table_fqns) or (rule_metrics & final_metric_names):
                     matched_rules.append(rule)
 
-            # 7. Deterministic expansion: active events overlapping date_range
-            matched_events: list[BusinessEvent] = []
-            if date_range is not None:
-                start_dt, end_dt = date_range
-                ev_stmt = (
-                    select(semantic_events)
-                    .where(
-                        and_(
-                            semantic_events.c.status == "active",
-                            semantic_events.c.start_time <= end_dt,
-                            or_(
-                                semantic_events.c.end_time.is_(None),
-                                semantic_events.c.end_time >= start_dt,
-                            ),
-                        )
-                    )
-                    .order_by(semantic_events.c.start_time.asc())
-                )
-                for erow in (await conn.execute(ev_stmt)).mappings().all():
-                    event = row_to_event(erow)
-                    event_tables = {t.lower() for t in event.affected_tables}
-                    event_metrics = {m.lower() for m in event.affected_metrics}
-                    has_targets = bool(event_tables or event_metrics)
-                    if (
-                        not has_targets
-                        or not (final_table_fqns or final_metric_names)
-                        or (event_tables & final_table_fqns)
-                        or (event_metrics & final_metric_names)
-                    ):
-                        matched_events.append(event)
-
-            # 8. No-Embed compact catalog directory fallback (<= catalog_fallback_max_tables)
+            # 7. No-Embed compact catalog directory fallback (<= catalog_fallback_max_tables)
             catalog_directory: tuple[str, ...] = ()
             if self._embedder is None or not self._embedder.is_embed_configured:
                 dir_conds: list[Any] = [semantic_tables.c.status.in_(_ACTIVE_CATALOG_STATUSES)]
@@ -894,337 +856,7 @@ class SemanticRetriever:
             terms=final_terms,
             metrics=final_metrics,
             rules=tuple(matched_rules),
-            events=tuple(matched_events),
             value_anchors=tuple(matched_anchors),
             fewshots=final_fewshots,
             catalog_directory=catalog_directory,
-        )
-
-    async def _entity_covered_in_db(
-        self,
-        conn: AsyncConnection,
-        entity: str,
-        entity_vector: list[float] | None,
-    ) -> bool:
-        ent_lower = entity.strip().lower()
-        ent_spaced = ent_lower.replace("_", " ")
-        ent_underscore = ent_lower.replace(" ", "_")
-        like_patterns = tuple(
-            dict.fromkeys(
-                f"%{_escape_like(pat)}%" for pat in (ent_lower, ent_spaced, ent_underscore) if pat
-            )
-        )
-
-        def _any_ilike(col: Any) -> Any:
-            return or_(*(col.ilike(pat, escape="\\") for pat in like_patterns))
-
-        # 1. Tables
-        tbl_stmt = (
-            select(
-                semantic_tables.c.table_fqn,
-                semantic_tables.c.display_name,
-                semantic_tables.c.description,
-                semantic_tables.c.synonyms,
-            )
-            .where(
-                and_(
-                    semantic_tables.c.status.in_(_ACTIVE_CATALOG_STATUSES),
-                    or_(
-                        _any_ilike(semantic_tables.c.table_fqn),
-                        _any_ilike(semantic_tables.c.display_name),
-                        _any_ilike(semantic_tables.c.description),
-                        _any_ilike(cast(semantic_tables.c.synonyms, Text)),
-                    ),
-                )
-            )
-            .limit(10)
-        )
-        for row in (await conn.execute(tbl_stmt)).mappings().all():
-            if _entity_matches_fields(
-                ent_lower,
-                (
-                    str(row["table_fqn"] or ""),
-                    str(row["display_name"] or ""),
-                    str(row["description"] or ""),
-                ),
-                [str(s) for s in (row["synonyms"] or ())],
-            ):
-                return True
-
-        # 2. Columns
-        col_stmt = (
-            select(
-                semantic_columns.c.column_name,
-                semantic_columns.c.description,
-                semantic_columns.c.synonyms,
-            )
-            .select_from(
-                semantic_columns.join(
-                    semantic_tables, semantic_columns.c.table_id == semantic_tables.c.id
-                )
-            )
-            .where(
-                and_(
-                    semantic_tables.c.status.in_(_ACTIVE_CATALOG_STATUSES),
-                    or_(
-                        _any_ilike(semantic_columns.c.column_name),
-                        _any_ilike(semantic_columns.c.description),
-                        _any_ilike(cast(semantic_columns.c.synonyms, Text)),
-                    ),
-                )
-            )
-            .limit(10)
-        )
-        for row in (await conn.execute(col_stmt)).mappings().all():
-            if _entity_matches_fields(
-                ent_lower,
-                (str(row["column_name"] or ""), str(row["description"] or "")),
-                [str(s) for s in (row["synonyms"] or ())],
-            ):
-                return True
-
-        # 3. Terms
-        term_stmt = (
-            select(
-                semantic_terms.c.name,
-                semantic_terms.c.display_name,
-                semantic_terms.c.description,
-                semantic_terms.c.synonyms,
-            )
-            .where(
-                and_(
-                    semantic_terms.c.status.in_(_ACTIVE_CATALOG_STATUSES),
-                    or_(
-                        _any_ilike(semantic_terms.c.name),
-                        _any_ilike(semantic_terms.c.display_name),
-                        _any_ilike(semantic_terms.c.description),
-                        _any_ilike(cast(semantic_terms.c.synonyms, Text)),
-                    ),
-                )
-            )
-            .limit(10)
-        )
-        for row in (await conn.execute(term_stmt)).mappings().all():
-            if _entity_matches_fields(
-                ent_lower,
-                (
-                    str(row["name"] or ""),
-                    str(row["display_name"] or ""),
-                    str(row["description"] or ""),
-                ),
-                [str(s) for s in (row["synonyms"] or ())],
-            ):
-                return True
-
-        # 4. Metrics
-        metric_stmt = (
-            select(
-                semantic_metrics.c.name,
-                semantic_metrics.c.display_name,
-                semantic_metrics.c.description,
-                semantic_metrics.c.synonyms,
-            )
-            .where(
-                and_(
-                    semantic_metrics.c.status.in_(_ACTIVE_CATALOG_STATUSES),
-                    or_(
-                        _any_ilike(semantic_metrics.c.name),
-                        _any_ilike(semantic_metrics.c.display_name),
-                        _any_ilike(semantic_metrics.c.description),
-                        _any_ilike(cast(semantic_metrics.c.synonyms, Text)),
-                    ),
-                )
-            )
-            .limit(10)
-        )
-        for row in (await conn.execute(metric_stmt)).mappings().all():
-            if _entity_matches_fields(
-                ent_lower,
-                (
-                    str(row["name"] or ""),
-                    str(row["display_name"] or ""),
-                    str(row["description"] or ""),
-                ),
-                [str(s) for s in (row["synonyms"] or ())],
-            ):
-                return True
-
-        # 5. Value anchors literal rescue
-        anchor_stmt = (
-            select(value_anchors)
-            .select_from(
-                value_anchors.join(
-                    semantic_tables, value_anchors.c.table_id == semantic_tables.c.id
-                )
-            )
-            .where(
-                and_(
-                    semantic_tables.c.status.in_(_ACTIVE_CATALOG_STATUSES),
-                    or_(
-                        value_anchors.c.normalized_value == ent_lower,
-                        _any_ilike(value_anchors.c.normalized_value),
-                        _any_ilike(value_anchors.c.display_label),
-                    ),
-                )
-            )
-            .limit(10)
-        )
-        for row in (await conn.execute(anchor_stmt)).mappings().all():
-            anchor = row_to_anchor(row)
-            if _entity_matches_fields(
-                ent_lower,
-                (anchor.normalized_value, anchor.raw_value, anchor.display_label or ""),
-            ):
-                return True
-
-        # 6. Optional vector match rescue (only active/non-drifted assets eligible)
-        if entity_vector:
-            dist = semantic_embeddings.c.embedding.cosine_distance(entity_vector)
-            active_asset_pred = or_(
-                and_(
-                    semantic_embeddings.c.collection == "table",
-                    exists(
-                        select(literal(1)).where(
-                            and_(
-                                semantic_tables.c.id == semantic_embeddings.c.asset_id,
-                                semantic_tables.c.status.in_(_ACTIVE_CATALOG_STATUSES),
-                            )
-                        )
-                    ),
-                ),
-                and_(
-                    semantic_embeddings.c.collection == "column",
-                    exists(
-                        select(literal(1))
-                        .select_from(
-                            semantic_columns.join(
-                                semantic_tables,
-                                semantic_columns.c.table_id == semantic_tables.c.id,
-                            )
-                        )
-                        .where(
-                            and_(
-                                semantic_columns.c.id == semantic_embeddings.c.asset_id,
-                                semantic_columns.c.status.in_(_ACTIVE_CATALOG_STATUSES),
-                                semantic_tables.c.status.in_(_ACTIVE_CATALOG_STATUSES),
-                            )
-                        )
-                    ),
-                ),
-                and_(
-                    semantic_embeddings.c.collection == "term",
-                    exists(
-                        select(literal(1)).where(
-                            and_(
-                                semantic_terms.c.id == semantic_embeddings.c.asset_id,
-                                semantic_terms.c.status.in_(_ACTIVE_CATALOG_STATUSES),
-                            )
-                        )
-                    ),
-                ),
-                and_(
-                    semantic_embeddings.c.collection == "metric",
-                    exists(
-                        select(literal(1)).where(
-                            and_(
-                                semantic_metrics.c.id == semantic_embeddings.c.asset_id,
-                                semantic_metrics.c.status.in_(_ACTIVE_CATALOG_STATUSES),
-                            )
-                        )
-                    ),
-                ),
-            )
-            vec_stmt = (
-                select(dist.label("distance"))
-                .where(
-                    and_(
-                        semantic_embeddings.c.collection.in_(("table", "column", "term", "metric")),
-                        semantic_embeddings.c.dimensions == len(entity_vector),
-                        active_asset_pred,
-                    )
-                )
-                .order_by(dist.asc())
-                .limit(1)
-            )
-            vec_row = (await conn.execute(vec_stmt)).mappings().one_or_none()
-            if (
-                vec_row is not None
-                and float(vec_row["distance"]) <= self._vector_match_max_distance
-            ):
-                return True
-
-        return False
-
-    async def check_answerable(
-        self,
-        question: str,
-        *,
-        entity_extractor: EntityExtractor | None = None,
-        min_coverage: float = 1.0,
-    ) -> AnswerabilityResult:
-        """Fail-closed entity coverage check across semantic catalog and value_anchors."""
-        if not (0.0 <= min_coverage <= 1.0):
-            raise ValueError("min_coverage must be within [0.0, 1.0].")
-
-        if entity_extractor is not None:
-            try:
-                raw_entities = await entity_extractor(question)
-            except FailClosedError:
-                raise
-            except Exception as exc:
-                raise FailClosedError(
-                    "ANSWERABILITY_EXTRACTION_FAILED",
-                    f"Entity extraction failed during answerability pre-check: {exc}",
-                ) from exc
-        else:
-            raw_entities = _extract_query_tokens(question)
-
-        seen_lower: set[str] = set()
-        required: list[str] = []
-        for raw in raw_entities:
-            cleaned = str(raw).strip()
-            key = cleaned.lower()
-            if cleaned and key not in seen_lower:
-                seen_lower.add(key)
-                required.append(cleaned)
-
-        if not required:
-            return AnswerabilityResult(
-                answerable=False,
-                coverage=0.0,
-                required_entities=(),
-                covered_entities=(),
-                missing_entities=(),
-                reason="No verifiable business entities were extracted from the question.",
-            )
-
-        entity_vectors = await self._embed_if_enabled(required)
-        covered: list[str] = []
-        missing: list[str] = []
-        async with self._engine.connect() as conn:
-            for idx, entity in enumerate(required):
-                vec = (
-                    entity_vectors[idx]
-                    if entity_vectors is not None and idx < len(entity_vectors)
-                    else None
-                )
-                if await self._entity_covered_in_db(conn, entity, vec):
-                    covered.append(entity)
-                else:
-                    missing.append(entity)
-
-        coverage = round(len(covered) / len(required), 4)
-        answerable = coverage >= min_coverage
-        reason = (
-            "All required entities covered by semantic catalog."
-            if answerable
-            else f"Insufficient semantic coverage ({coverage:.2%}); missing: {', '.join(missing)}"
-        )
-        return AnswerabilityResult(
-            answerable=answerable,
-            coverage=coverage,
-            required_entities=tuple(required),
-            covered_entities=tuple(covered),
-            missing_entities=tuple(missing),
-            reason=reason,
         )

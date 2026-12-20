@@ -25,7 +25,6 @@ from datapilot.db import (
     DatasourceRepository,
     LlmConfigRepository,
     datasources,
-    departments,
     llm_model_configs,
     roles,
     semantic_fewshots,
@@ -56,7 +55,7 @@ def _load_pg_url() -> str:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_live_pg_governance_departments_datasources_models_and_semantic_import() -> None:
+async def test_live_pg_governance_datasources_models_users_and_semantic_import() -> None:
     """Exercise full PG 17 governance stack and clean up with zero residual test rows."""
     tag = uuid.uuid4().hex[:8]
     db_settings = DatabaseSettings(database_url=_load_pg_url())
@@ -94,15 +93,13 @@ async def test_live_pg_governance_departments_datasources_models_and_semantic_im
     app = create_app(runtime=runtime, settings=settings)
 
     admin_email = f"gov_admin_{tag}@test.local"
-    lead_email = f"gov_lead_{tag}@test.local"
     mem_email = f"gov_mem_{tag}@test.local"
-    dept_key = f"gov_dept_{tag}"
     ds_name = f"gov_doris_{tag}"
     tbl_fqn = f"tianji_bi.gov_tbl_{tag}"
     metric_name = f"gov_metric_{tag}"
     rule_key = f"gov_rule_{tag}"
     shot_q = f"gov question {tag}"
-    role_key = f"{dept_key}_analyst"
+    role_key = f"gov_analyst_{tag}"
 
     try:
         # Create test super-admin directly so existing users in dev DB are untouched.
@@ -120,9 +117,6 @@ async def test_live_pg_governance_departments_datasources_models_and_semantic_im
             httpx.AsyncClient(
                 transport=ASGITransport(app=app), base_url="http://testserver"
             ) as adm,
-            httpx.AsyncClient(
-                transport=ASGITransport(app=app), base_url="http://testserver"
-            ) as lead,
             httpx.AsyncClient(
                 transport=ASGITransport(app=app), base_url="http://testserver"
             ) as mem,
@@ -208,67 +202,12 @@ fewshots:
             )
             assert c2.status_code == 200
 
-            # 3. Two-tier department create -> invite -> join -> ceiling -> role -> member grant.
-            assert (
-                await lead.post(
-                    "/api/v1/auth/register",
-                    json={"email": lead_email, "display_name": "Lead", "password": _PW},
-                    headers=CSRF,
-                )
-            ).status_code == 201
-            dept_res = await lead.post(
-                "/api/v1/departments",
-                json={"display_name": f"Dept {tag}", "dept_key": dept_key},
-                headers=CSRF,
-            )
-            assert dept_res.status_code == 201
-            dept_id = dept_res.json()["id"]
-
-            inv = await lead.post(
-                f"/api/v1/departments/{dept_id}/invitations",
-                json={"max_uses": 2, "expires_in_hours": 12},
-                headers=CSRF,
-            )
-            assert inv.status_code == 201
-            inv_code = inv.json()["code"]
-
-            reg_m = await mem.post(
-                "/api/v1/auth/register",
+            # 3. Direct admin role creation + atomic user provisioning + grant resolution.
+            role_res = await adm.post(
+                "/api/v1/admin/roles",
                 json={
-                    "email": mem_email,
-                    "display_name": "Member",
-                    "password": _PW,
-                    "invite_code": inv_code,
-                },
-                headers=CSRF,
-            )
-            assert reg_m.status_code == 201
-            mem_id = reg_m.json()["id"]
-            assert reg_m.json()["dept_id"] == dept_id
-
-            # Super-admin sets ceiling on dept.
-            assert (
-                await adm.put(
-                    f"/api/v1/admin/departments/{dept_id}/table-grants",
-                    json={
-                        "table_grants": [
-                            {
-                                "table_fqn": tbl_fqn,
-                                "allowed_columns": ["stat_date", "cost_micros"],
-                                "pii_columns": [],
-                                "allow_all_columns": False,
-                            }
-                        ]
-                    },
-                    headers=CSRF,
-                )
-            ).status_code == 200
-
-            role_res = await lead.post(
-                f"/api/v1/departments/{dept_id}/roles",
-                json={
-                    "role_key": "analyst",
-                    "display_name": "Dept Analyst",
+                    "role_key": role_key,
+                    "display_name": "Gov Analyst",
                     "table_grants": [
                         {
                             "table_fqn": tbl_fqn,
@@ -282,10 +221,21 @@ fewshots:
             assert role_res.status_code == 201
             rid = role_res.json()["id"]
 
+            user_res = await adm.post(
+                "/api/v1/admin/users",
+                json={
+                    "email": mem_email,
+                    "display_name": "Member",
+                    "password": _PW,
+                    "role_ids": [rid],
+                },
+                headers=CSRF,
+            )
+            assert user_res.status_code == 201
             assert (
-                await lead.put(
-                    f"/api/v1/departments/{dept_id}/members/{mem_id}/permissions",
-                    json={"role_ids": [rid]},
+                await mem.post(
+                    "/api/v1/auth/login",
+                    json={"email": mem_email, "password": _PW},
                     headers=CSRF,
                 )
             ).status_code == 200
@@ -330,9 +280,6 @@ fewshots:
             )
             await conn.execute(delete(datasources).where(datasources.c.name == ds_name))
             await conn.execute(delete(roles).where(roles.c.role_key == role_key))
-            await conn.execute(delete(departments).where(departments.c.dept_key == dept_key))
-            await conn.execute(
-                delete(users).where(users.c.email.in_([admin_email, lead_email, mem_email]))
-            )
+            await conn.execute(delete(users).where(users.c.email.in_([admin_email, mem_email])))
         await llm_router.aclose()
         await pool.dispose()

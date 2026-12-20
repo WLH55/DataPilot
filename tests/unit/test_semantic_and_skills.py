@@ -6,25 +6,21 @@ import math
 from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from pydantic import ValidationError
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.sql import Delete, Insert, Select, Update
 
-from datapilot.core.contracts import Additivity, ChartType, LogicalDataType
-from datapilot.core.errors import FailClosedError, RecoverableToolError
+from datapilot.core.contracts import Additivity, LogicalDataType
+from datapilot.core.errors import RecoverableToolError
 from datapilot.core.security import RowFilter, TableGrant, UserContext
 from datapilot.data.adapters.base import CostCheckResult, RawQueryResult, WarehouseAdapter
 from datapilot.data.guardrails import GuardrailContext, validate_and_rewrite_sql
 from datapilot.semantic import (
-    BusinessEvent,
     BusinessRule,
     CertifiedFewShot,
-    ChartTemplateConfig,
     ColumnCatalogEntry,
     MetricRoute,
     SemanticBundle,
@@ -34,10 +30,6 @@ from datapilot.semantic import (
     SemanticRetriever,
     SemanticStore,
     SemanticTerm,
-    SkillDefinition,
-    SkillKind,
-    SkillRegistry,
-    SkillScope,
     TableCatalogEntry,
     ValueAnchor,
     compute_schema_fingerprint,
@@ -47,9 +39,6 @@ from datapilot.semantic import (
     parse_mysql_create_table,
     rrf_fuse,
 )
-
-REPO_SKILLS_ROOT = Path(__file__).resolve().parents[2] / "skills"
-
 
 # ---------------------------------------------------------------------------
 # Offline PostgreSQL SQLAlchemy Core harness (compiles PG SQL + simulates rows)
@@ -974,16 +963,30 @@ async def test_semantic_store_preserves_certified_and_flags_drift() -> None:
     assert exported_drift.tables[0].description == "Certified daily sales ledger"
     assert exported_drift.metrics[0].status == "incompatible"
 
-    # Re-certify and verify detect_schema_drift() flags table & dependent metric directly too.
+    # Re-certify and verify commit_draft_bundle() flags dependent metrics atomically.
     assert await store.certify_table("tbl-sales") is True
     assert await store.certify_metric("net_revenue") is True
-    drifted, old_fp, new_fp = await store.detect_schema_drift(
-        "tbl-sales", [("stat_date", "date"), ("amount", "double")]
+    committed_counts, affected = await store.commit_draft_bundle(
+        SemanticBundle(
+            tables=(
+                drifted_draft_tbl.model_copy(
+                    update={
+                        "schema_fingerprint": compute_schema_fingerprint(
+                            [("stat_date", "date"), ("amount", "double")]
+                        ),
+                        "status": "certified",
+                    }
+                ),
+            )
+        ),
+        drifted_table_fqns=("sales_daily",),
     )
-    assert drifted is True
-    assert old_fp != new_fp
+    assert committed_counts["tables"] == 1
+    assert len(affected) == 1
+    assert affected[0]["name"] == "net_revenue"
+    assert affected[0]["table_fqn"] == "sales_daily"
     exported_after = await store.export_bundle(datasource_id="ds-1")
-    assert exported_after.tables[0].status == "incompatible"
+    assert exported_after.tables[0].status == "certified"
     assert exported_after.metrics[0].status == "incompatible"
 
     # YAML import/export round-trip + embedding upsert
@@ -1163,26 +1166,6 @@ async def _seed_retriever_catalog(pg: _FakePgEngine) -> None:
                 status="active",
             ),
         ),
-        events=(
-            BusinessEvent(
-                id="ev-promo",
-                event_key="summer_sale_2026",
-                title="Summer Sale Launch",
-                start_time=datetime(2026, 7, 1, tzinfo=UTC),
-                end_time=datetime(2026, 7, 10, tzinfo=UTC),
-                affected_tables=("campaign_country_daily",),
-                status="active",
-            ),
-            BusinessEvent(
-                id="ev-winter",
-                event_key="winter_sale_2026",
-                title="Winter Sale",
-                start_time=datetime(2026, 12, 1, tzinfo=UTC),
-                end_time=datetime(2026, 12, 15, tzinfo=UTC),
-                affected_tables=("campaign_country_daily",),
-                status="active",
-            ),
-        ),
         value_anchors=(
             ValueAnchor(
                 id="anc-br",
@@ -1252,7 +1235,6 @@ async def test_retriever_no_embed_fallback_value_anchors_and_deterministic_expan
     )
     assert any(a.raw_value == "BR" and a.column_name == "country_code" for a in ctx.value_anchors)
     assert [r.rule_key for r in ctx.rules] == ["reporting_delay"]
-    assert [e.event_key for e in ctx.events] == ["summer_sale_2026"]
     assert len(ctx.catalog_directory) == 2
     assert any(line.startswith("campaign_country_daily:") for line in ctx.catalog_directory)
 
@@ -1269,66 +1251,6 @@ async def test_retriever_no_embed_fallback_value_anchors_and_deterministic_expan
     assert ctx_vec.catalog_directory == ()
     assert ctx_vec.tables[0].table_fqn == "campaign_country_daily"
     assert ctx_vec.metrics[0].name == "total_spend"
-
-
-async def test_check_answerable_full_partial_zero_anchor_rescue_and_fail_closed() -> None:
-    pg = _FakePgEngine()
-    await _seed_retriever_catalog(pg)
-    retriever = SemanticRetriever(cast(AsyncEngine, pg))
-
-    # 1. Full coverage with value_anchors literal rescue ("BR" is a stored dimension literal!)
-    async def _extract_full(_q: str) -> list[str]:
-        return ["total_spend", "BR", "ROAS"]
-
-    res_full = await retriever.check_answerable(
-        "BR ROAS and total_spend", entity_extractor=_extract_full
-    )
-    assert res_full.answerable is True
-    assert res_full.coverage == 1.0
-    assert res_full.covered_entities == ("total_spend", "BR", "ROAS")
-    assert res_full.missing_entities == ()
-
-    # 2. Partial coverage
-    async def _extract_partial(_q: str) -> list[str]:
-        return ["total_spend", "employee_payroll"]
-
-    res_partial = await retriever.check_answerable(
-        "compare spend vs payroll", entity_extractor=_extract_partial
-    )
-    assert res_partial.answerable is False
-    assert res_partial.coverage == 0.5
-    assert res_partial.covered_entities == ("total_spend",)
-    assert res_partial.missing_entities == ("employee_payroll",)
-
-    # 2b. Partial coverage passes when min_coverage is explicitly lowered to 0.5
-    res_partial_relaxed = await retriever.check_answerable(
-        "compare spend vs payroll",
-        entity_extractor=_extract_partial,
-        min_coverage=0.5,
-    )
-    assert res_partial_relaxed.answerable is True
-
-    # 2c. Default deterministic fallback tokenizer works when entity_extractor is omitted
-    res_default = await retriever.check_answerable("Check BR total_spend")
-    assert res_default.answerable is True
-    assert res_default.coverage == 1.0
-
-    # 3. 0% coverage (unknown domain) refuses cleanly
-    async def _extract_zero(_q: str) -> list[str]:
-        return ["warehouse_forklift_mileage", "canteen_menu"]
-
-    res_zero = await retriever.check_answerable("canteen menu", entity_extractor=_extract_zero)
-    assert res_zero.answerable is False
-    assert res_zero.coverage == 0.0
-    assert res_zero.missing_entities == ("warehouse_forklift_mileage", "canteen_menu")
-
-    # 4. Fail-Closed when entity_extractor raises (NEVER returns fake 1.0!)
-    async def _broken_extractor(_q: str) -> list[str]:
-        raise RuntimeError("LLM extractor unavailable")
-
-    with pytest.raises(FailClosedError) as exc_fc:
-        await retriever.check_answerable("any question", entity_extractor=_broken_extractor)
-    assert exc_fc.value.code == "ANSWERABILITY_EXTRACTION_FAILED"
 
 
 async def test_retriever_unspaced_chinese_case_insensitive_rules_and_stale_vector_guard() -> None:
@@ -1382,17 +1304,6 @@ async def test_retriever_unspaced_chinese_case_insensitive_rules_and_stale_vecto
                     status="active",
                 ),
             ),
-            events=(
-                BusinessEvent(
-                    id="e-upper",
-                    event_key="upper_event",
-                    title="Uppercase Target Event",
-                    start_time=datetime(2026, 7, 1, tzinfo=UTC),
-                    end_time=datetime(2026, 7, 10, tzinfo=UTC),
-                    affected_tables=("CAMPAIGN_PERF_DAILY",),
-                    status="active",
-                ),
-            ),
         )
     )
     await store.upsert_embeddings(
@@ -1433,39 +1344,11 @@ async def test_retriever_unspaced_chinese_case_insensitive_rules_and_stale_vecto
     )
     assert [m.name for m in ctx.metrics] == ["roas"]
     assert [r.rule_key for r in ctx.rules] == ["upper_table_rule"]
-    assert [e.event_key for e in ctx.events] == ["upper_event"]
     metric_sqls = [sql for sql, _ in pg.executed if "FROM semantic_metrics" in sql]
     assert any(
         "strpos(" in sql and "display_name" in sql and "jsonb_array_elements_text(" in sql
         for sql in metric_sqls
     )
-
-    # Finding #6: stale incompatible/deprecated embeddings MUST NOT rescue check_answerable
-    embedder = _FakeEmbedder(
-        configured=True,
-        vectors={
-            "obsolete_domain_concept": [1.0, 0.0, 0.0],
-            "ad_return_efficiency": [0.0, 1.0, 0.0],
-        },
-    )
-    vec_retriever = SemanticRetriever(cast(AsyncEngine, pg), embedder=embedder)
-
-    async def _extract_stale(_q: str) -> list[str]:
-        return ["obsolete_domain_concept"]
-
-    res_stale = await vec_retriever.check_answerable("stale?", entity_extractor=_extract_stale)
-    assert res_stale.answerable is False
-    assert res_stale.coverage == 0.0
-
-    # Active certified asset embedding within threshold still rescues legitimately
-    async def _extract_active(_q: str) -> list[str]:
-        return ["ad_return_efficiency"]
-
-    res_active = await vec_retriever.check_answerable(
-        "efficiency?", entity_extractor=_extract_active
-    )
-    assert res_active.answerable is True
-    assert res_active.coverage == 1.0
 
 
 async def test_semantic_drafter_captures_malformed_table_fqn_in_errors() -> None:
@@ -1483,162 +1366,3 @@ async def test_semantic_drafter_captures_malformed_table_fqn_in_errors() -> None
     assert len(res.tables) == 1
     assert res.tables[0].table_fqn == "good_tbl"
     assert any("bad; drop table users" in err.lower() for err in res.errors)
-
-
-# ---------------------------------------------------------------------------
-# 6. SkillRegistry: Built-in Templates, Priority Overlay & Anti-Script Security
-# ---------------------------------------------------------------------------
-
-
-async def test_skill_registry_loads_all_builtin_templates_cleanly() -> None:
-    registry = SkillRegistry(REPO_SKILLS_ROOT)
-    all_skills = await registry.list_skills()
-    chart_keys = {s.skill_key for s in all_skills if s.kind is SkillKind.CHART}
-    analysis_keys = {s.skill_key for s in all_skills if s.kind is SkillKind.ANALYSIS}
-
-    assert chart_keys == {
-        "attribution_waterfall",
-        "cohort_retention_heatmap",
-        "conversion_funnel",
-        "dual_axis_spend_rate",
-    }
-    assert analysis_keys == {
-        "anomaly_attribution_sop",
-        "mix_shift_decomposition_sop",
-        "period_comparison_sop",
-    }
-    for skill in all_skills:
-        assert skill.scope is SkillScope.BUILTIN
-        assert "tianji_bi" not in skill.content_markdown.lower()
-        assert "google_ads_" not in skill.content_markdown.lower()
-
-
-async def test_skill_registry_pg_priority_overlay_and_deactivation_fallback() -> None:
-    pg = _FakePgEngine()
-    registry = SkillRegistry(REPO_SKILLS_ROOT, engine=cast(AsyncEngine, pg))
-
-    ent_skill = SkillDefinition(
-        skill_key="period_comparison_sop",
-        kind=SkillKind.ANALYSIS,
-        scope=SkillScope.ENTERPRISE,
-        name="Enterprise Period Comparison",
-        content_markdown="Enterprise guidelines for WoW comparisons.",
-        version=2,
-    )
-    dept_skill = SkillDefinition(
-        skill_key="period_comparison_sop",
-        kind=SkillKind.ANALYSIS,
-        scope=SkillScope.DEPARTMENT,
-        owner_id="growth",
-        name="Growth Dept Period Comparison",
-        content_markdown="Growth department WoW comparison guidelines.",
-        version=3,
-    )
-    user_skill = SkillDefinition(
-        skill_key="period_comparison_sop",
-        kind=SkillKind.ANALYSIS,
-        scope=SkillScope.USER,
-        owner_id="alice",
-        name="Alice Period Comparison",
-        content_markdown="Alice personal WoW comparison checklist.",
-        version=4,
-    )
-    await registry.save_pg_skill(ent_skill)
-    await registry.save_pg_skill(dept_skill)
-    await registry.save_pg_skill(user_skill)
-
-    # Priority: user > department > enterprise > builtin
-    for_alice = await registry.get_skill(
-        "period_comparison_sop", user_id="alice", department_id="growth"
-    )
-    assert for_alice is not None and for_alice.scope is SkillScope.USER
-
-    for_bob_growth = await registry.get_skill(
-        "period_comparison_sop", user_id="bob", department_id="growth"
-    )
-    assert for_bob_growth is not None and for_bob_growth.scope is SkillScope.DEPARTMENT
-
-    for_carol_other = await registry.get_skill(
-        "period_comparison_sop", user_id="carol", department_id="finance"
-    )
-    assert for_carol_other is not None and for_carol_other.scope is SkillScope.ENTERPRISE
-
-    # Deactivating user -> falls back to dept; deactivating dept + ent -> falls back to builtin.
-    assert await registry.deactivate_pg_skill("period_comparison_sop", SkillScope.USER, "alice")
-    after_user_off = await registry.get_skill(
-        "period_comparison_sop", user_id="alice", department_id="growth"
-    )
-    assert after_user_off is not None and after_user_off.scope is SkillScope.DEPARTMENT
-
-    assert await registry.deactivate_pg_skill(
-        "period_comparison_sop", SkillScope.DEPARTMENT, "growth"
-    )
-    assert await registry.deactivate_pg_skill("period_comparison_sop", SkillScope.ENTERPRISE)
-    back_to_builtin = await registry.get_skill(
-        "period_comparison_sop", user_id="alice", department_id="growth"
-    )
-    assert back_to_builtin is not None and back_to_builtin.scope is SkillScope.BUILTIN
-
-
-@pytest.mark.parametrize(
-    "malicious_payload",
-    [
-        "<script>alert(1)</script>",
-        "formatter: function(val) { return val + '%'; }",
-        "function fmt(v) { return alert(v); }",
-        "async function fmt(v) { return fetch(v); }",
-        "function* gen() { yield 1; }",
-        "label: (x) => x * 100",
-        "javascript:alert(1)",
-        "vbscript:msgbox(1)",
-        "data:text/html,<h1>x</h1>",
-        '<iframe src="https://evil.example"></iframe>',
-        '<svg onload="alert(1)"></svg>',
-        '<object data="evil.swf"></object>',
-        '<embed src="evil.swf">',
-        "<img src=x onerror=alert(1)>",
-        "def hack(): return 1",
-        "import os",
-        "from pathlib import Path",
-        "exec('print(1)')",
-        "eval('1+1')",
-        "__import__('os')",
-        "subprocess.run(['ls'])",
-        "os.system('id')",
-        "```python\nprint(1)\n```",
-        "```python3\nprint(1)\n```",
-        "~~~python\nprint(1)\n~~~",
-        "~~~js\nalert(1)\n~~~",
-        "```powershell\nGet-ChildItem\n```",
-    ],
-)
-def test_skill_definition_rejects_executable_js_and_python(malicious_payload: str) -> None:
-    with pytest.raises(ValidationError):
-        SkillDefinition(
-            skill_key="bad_skill",
-            kind=SkillKind.ANALYSIS,
-            scope=SkillScope.ENTERPRISE,
-            name="Bad Skill",
-            content_markdown=malicious_payload,
-        )
-    with pytest.raises(ValidationError):
-        SkillDefinition(
-            skill_key="bad_cfg_skill",
-            kind=SkillKind.ANALYSIS,
-            scope=SkillScope.ENTERPRISE,
-            name="Bad Config Skill",
-            content_markdown="Safe body",
-            config_json={"nested": {"hook": malicious_payload}},
-        )
-
-
-def test_skill_registry_rejects_malicious_disk_template(tmp_path: Path) -> None:
-    charts_dir = tmp_path / "charts"
-    charts_dir.mkdir(parents=True)
-    (charts_dir / "xss_chart.md").write_text("# Bad\n<script>alert(1)</script>\n", encoding="utf-8")
-    (charts_dir / "xss_chart.json").write_text(
-        ChartTemplateConfig(chart_type=ChartType.BAR).model_dump_json(),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValidationError):
-        SkillRegistry(tmp_path)

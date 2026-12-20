@@ -104,18 +104,6 @@ class GuardrailResult(BaseModel):
     cache_key: NonEmptyId
 
 
-class SqlCacheEntry(BaseModel):
-    """Policy- and version-bound SQL cache entry (stores SQL text only, never result rows)."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    cache_key: NonEmptyId
-    sql: NonEmptyId
-    dialect: SqlIdent
-    rls_policy_hash: NonEmptyId
-    semantic_version: NonEmptyId
-
-
 def build_sql_cache_key(normalized_sql: str, rls_policy_hash: str, semantic_version: str) -> str:
     """Compute a deterministic SHA-256 key bound to SQL, RLS hash, and semantic version."""
     parts = [normalized_sql.strip(), rls_policy_hash.strip(), semantic_version.strip()]

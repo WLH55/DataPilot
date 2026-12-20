@@ -12,11 +12,9 @@ from datapilot.core.errors import FailClosedError, RecoverableToolError
 from datapilot.core.security import RowFilter, TableGrant, UserContext
 from datapilot.data.guardrails import (
     GuardrailContext,
-    SqlCacheEntry,
     TableGuardrailSpec,
     build_sql_cache_key,
     validate_and_rewrite_sql,
-    validate_cached_sql,
     validate_duckdb_sql,
 )
 
@@ -917,60 +915,6 @@ def test_gate4_chasm_trap_blocks_non_1_to_1_fact_join_and_allows_full_7key_and_c
         with pytest.raises(RecoverableToolError) as exc_multi:
             validate_and_rewrite_sql(bad_multi_fact, ctx)
         assert exc_multi.value.code == "CHASM_TRAP_FANOUT"
-
-
-# --- SQL Cache Gate ---
-
-
-def test_validate_cached_sql_invalidates_on_policy_or_version_change_and_rechecks_rules() -> None:
-    ctx_v1 = _make_standard_ctx(dialect="doris", semantic_version="v1", max_span_days=90)
-    sql = (
-        "SELECT project_id, SUM(clicks) AS clicks FROM fact_ads_daily "
-        "WHERE stat_date BETWEEN '2026-11-01' AND '2026-11-10' GROUP BY project_id"
-    )
-    res = validate_and_rewrite_sql(sql, ctx_v1)
-    entry = SqlCacheEntry(
-        cache_key=res.cache_key,
-        sql=sql,
-        dialect=ctx_v1.dialect,
-        rls_policy_hash=ctx_v1.user_context.rls_policy_hash,
-        semantic_version=ctx_v1.semantic_version,
-    )
-    assert validate_cached_sql(entry, ctx_v1).safe_sql == res.safe_sql
-
-    # Policy hash changed (row filter narrowed/expanded) -> FailClosedError
-    ctx_new_rls = _make_standard_ctx(
-        dialect="doris",
-        row_filters=(RowFilter(column="project_id", op="in", values=(5,)),),
-        semantic_version="v1",
-    )
-    with pytest.raises(FailClosedError) as exc_rls:
-        validate_cached_sql(entry, ctx_new_rls)
-    assert exc_rls.value.code == "SQL_CACHE_POLICY_MISMATCH"
-
-    # Semantic version changed -> FailClosedError
-    ctx_v2 = _make_standard_ctx(dialect="doris", semantic_version="v2")
-    with pytest.raises(FailClosedError) as exc_ver:
-        validate_cached_sql(entry, ctx_v2)
-    assert exc_ver.value.code == "SQL_CACHE_VERSION_MISMATCH"
-
-    # Tampered cache_key -> FailClosedError
-    bad_entry = entry.model_copy(update={"cache_key": "0" * 64})
-    with pytest.raises(FailClosedError) as exc_key:
-        validate_cached_sql(bad_entry, ctx_v1)
-    assert exc_key.value.code == "SQL_CACHE_KEY_MISMATCH"
-
-    # Dialect mismatch -> FailClosedError
-    ctx_mysql = _make_standard_ctx(dialect="mysql", semantic_version="v1")
-    with pytest.raises(FailClosedError) as exc_dialect:
-        validate_cached_sql(entry, ctx_mysql)
-    assert exc_dialect.value.code == "SQL_CACHE_DIALECT_MISMATCH"
-
-    # Same policy/version, but tightened guardrail rule (max_span_days=3) -> re-run blocks it!
-    ctx_tight = _make_standard_ctx(dialect="doris", semantic_version="v1", max_span_days=3)
-    with pytest.raises(RecoverableToolError) as exc_tight:
-        validate_cached_sql(entry, ctx_tight)
-    assert exc_tight.value.code == "PARTITION_SPAN_EXCEEDED"
 
 
 # --- DuckDB Gate ---

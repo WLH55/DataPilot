@@ -7,18 +7,17 @@ import "@testing-library/jest-dom/vitest";
 (globalThis as unknown as { React: typeof React }).React = React;
 import { AdminConsole } from "@/components/AdminConsole";
 import { ChartCard } from "@/components/ChartCard";
-import { ChatPane, normalizePendingInterrupt } from "@/components/ChatPane";
+import { ChatPane } from "@/components/ChatPane";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { ReportCanvas } from "@/components/ReportCanvas";
 import { WorkbenchSidebar } from "@/components/WorkbenchSidebar";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import type {
   AdminUserItem,
   AuthUser,
   ChatTurnRecord,
   ObjectRowsResponse,
   RolePolicyItem,
-  UserPreferenceRecord,
 } from "@/lib/types";
 
 vi.mock("@/components/EChartCanvas", () => ({
@@ -46,9 +45,9 @@ const sampleUser: AuthUser = {
   id: "u-1",
   email: "analyst@company.com",
   display_name: "林悦",
-  dept_id: "growth",
-  requested_dept: "growth",
-  apply_reason: "投放分析",
+  dept_id: "",
+  requested_dept: "",
+  apply_reason: "",
   is_admin: false,
   status: "active",
   roles: ["growth_analyst"],
@@ -68,16 +67,12 @@ const sampleReportTurn: ChatTurnRecord = {
   turn_index: 1,
   trace_id: "trace-101",
   question: "查看美国区近两日 ROAS 表现",
-  requested_mode: "deep",
-  resolved_mode: "deep",
   status: "ok",
   summary_text: "美国区 ROAS 达到 3.42，整体投放效率稳健。",
   report_markdown:
     "## 核心结论\n\n美国区 2026-04-01 当日 ROAS 为 3.42，需关注渠道波动。<script>alert(1)</script>",
+  report_title: "美国区 ROAS 分析 <script>alert(1)</script>",
   is_report: true,
-  report_title: "美国区 ROAS 深度报告 <script>alert(1)</script>",
-  judge_status: "residual_warning",
-  risk_banner: "近 2 天归因窗口尚未完全闭合，ROAS 数据可能存在小幅回补。",
   sql_events: [
     {
       tool_name: "run_warehouse_sql",
@@ -105,22 +100,12 @@ const sampleReportTurn: ChatTurnRecord = {
       eligible_chart_types: ["line", "bar", "table"],
     },
   ],
-  provenance: [
-    {
-      token: "3.42",
-      value: 3.42,
-      source: "obj_1.roas[1]",
-      obj_id: "obj_1",
-      column: "roas",
-    },
-  ],
-  proposed_preferences: [],
   active_obj_ids: ["obj_1"],
   latency_ms: 1450,
   created_at: "2026-04-01T10:00:00Z",
 };
 
-const snapshotRows: ObjectRowsResponse = {
+const liveRows: ObjectRowsResponse = {
   obj_id: "obj_1",
   columns: ["dt", "roas"],
   rows: [
@@ -130,14 +115,12 @@ const snapshotRows: ObjectRowsResponse = {
   total_rows: 2,
   offset: 0,
   limit: 2000,
-  is_snapshot: true,
-  snapshot_created_at: "2026-04-01T10:00:00Z",
   truncated: false,
 };
 
 describe("Web Workbench UI components", () => {
-  it("renders ReportCanvas risk banner, historical snapshot badge, 0ms chart switching, disabled reasons, provenance highlight, and zero XSS", async () => {
-    const getRowsSpy = vi.spyOn(api, "getObjectRows").mockResolvedValue(snapshotRows);
+  it("renders simplified ReportCanvas with 0ms chart switching, disabled reasons, and zero XSS", async () => {
+    const getRowsSpy = vi.spyOn(api, "getObjectRows").mockResolvedValue(liveRows);
 
     const { container } = render(
       <ReportCanvas
@@ -148,19 +131,14 @@ describe("Web Workbench UI components", () => {
       />,
     );
 
-    // Self-Judge amber banner
-    expect(
-      screen.getByText(/近 2 天归因窗口尚未完全闭合/),
-    ).toBeInTheDocument();
-
-    // Historical snapshot gentle badge after rows load
     await waitFor(() => {
-      expect(screen.getByText(/历史快照 · 生成于 2026-04-01/)).toBeInTheDocument();
+      expect(getRowsSpy).toHaveBeenCalledTimes(1);
     });
-    expect(getRowsSpy).toHaveBeenCalledTimes(1);
 
-    // Zero <script> tags injected
+    // Zero <script> tags injected and removed widgets stay absent
     expect(container.querySelectorAll("script")).toHaveLength(0);
+    expect(screen.queryByText(/历史快照/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /导出/ })).not.toBeInTheDocument();
 
     // 0ms legal chart switch to bar -> zero extra backend calls
     const barBtn = screen.getByRole("button", { name: "柱状" });
@@ -175,63 +153,53 @@ describe("Web Workbench UI components", () => {
     const stackedBtn = screen.getByRole("button", { name: "堆叠柱" });
     expect(stackedBtn).toBeDisabled();
     expect(stackedBtn.getAttribute("title")).toMatch(/堆叠/);
+  });
 
-    // Clicking grounded provenance chip switches card to Data Table and highlights matching row
-    const provChip = screen.getByRole("button", { name: "3.42" });
-    fireEvent.click(provChip);
+  it("shows expired hint when object rows endpoint returns HTTP 410 OBJECT_EXPIRED", async () => {
+    vi.spyOn(api, "getObjectRows").mockRejectedValue(
+      new ApiError(410, "OBJECT_EXPIRED", "Object expired"),
+    );
+
+    render(
+      <ReportCanvas
+        turn={sampleReportTurn}
+        fullscreen={false}
+        onToggleFullscreen={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
 
     await waitFor(() => {
-      const highlightedRows = container.querySelectorAll('tr[data-highlighted="true"]');
-      expect(highlightedRows).toHaveLength(1);
-      expect(highlightedRows[0].textContent).toContain("2026-04-01");
-      expect(highlightedRows[0].textContent).toContain("3.42");
+      expect(screen.getByText("数据已过期，请重新提问")).toBeInTheDocument();
     });
   });
 
-  it("renders concise left-pane report card with expandable raw vs RLS SQL and HITL outline/ask_user interrupts", async () => {
-    const onResumeOutline = vi.fn().mockResolvedValue(undefined);
-    const onResumeAskUser = vi.fn().mockResolvedValue(undefined);
+  it("renders concise left-pane chart card with expandable raw vs RLS SQL and no mode/HITL/preference controls", () => {
     const onOpenReport = vi.fn();
 
-    const outlineInterrupt = normalizePendingInterrupt({
-      kind: "outline_interrupt",
-      payload: {
-        outline: {
-          objective: "拆解美国区 ROAS 波动原因",
-          planned_steps: ["按渠道汇总花费与收入", "计算近 14 天 ROAS 趋势"],
-          target_tables: ["analytics.fact_ads"],
-          target_metrics: ["ROAS"],
-          planned_charts: ["每日 ROAS 折线图"],
-          caveats: ["含 2 天归因延迟"],
-        },
-      },
-    });
-
-    const { rerender } = render(
+    render(
       <ChatPane
         user={sampleUser}
         turns={[sampleReportTurn]}
         liveStream={null}
-        pendingInterrupt={outlineInterrupt}
         catalog={null}
-        userPreferences={[]}
-        selectedMode="deep"
-        onModeChange={() => undefined}
         canvasOpen={true}
         activeCanvasTurnId={sampleReportTurn.id}
         onSendQuestion={vi.fn().mockResolvedValue(undefined)}
         onCancelStream={() => undefined}
-        onResumeOutline={onResumeOutline}
-        onResumeAskUser={onResumeAskUser}
         onOpenReport={onOpenReport}
-        onConfirmPreference={vi.fn().mockResolvedValue(undefined)}
         onOpenPermissions={() => undefined}
       />,
     );
 
-    // Concise left pane does NOT dump full markdown headings, shows open-canvas button
-    expect(screen.getByText("在右侧画布查看完整报告")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("在右侧画布查看完整报告"));
+    // Removed controls stay absent
+    expect(screen.queryByRole("button", { name: "深度分析" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "批准执行" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认记住" })).not.toBeInTheDocument();
+
+    // Opens canvas from left pane
+    const openBtn = screen.getByText("在右侧画布查看图表");
+    fireEvent.click(openBtn);
     expect(onOpenReport).toHaveBeenCalledWith(sampleReportTurn);
 
     // Expand SQL transparency pill to compare Raw SQL vs RLS Rewritten SQL
@@ -239,63 +207,17 @@ describe("Web Workbench UI components", () => {
     expect(screen.getByText("原始 SQL")).toBeInTheDocument();
     expect(screen.getByText("RLS 改写执行 SQL")).toBeInTheDocument();
     expect(screen.getByText(/WHERE country = 'US'/)).toBeInTheDocument();
-
-    // Approve outline interrupt
-    fireEvent.click(screen.getByRole("button", { name: "批准执行" }));
-    expect(onResumeOutline).toHaveBeenCalledWith({ action: "approve" });
-
-    // Switch to ask_user interrupt and click an option
-    const askInterrupt = normalizePendingInterrupt({
-      kind: "ask_user_interrupt",
-      payload: {
-        question: "请选择对比时间口径",
-        options: ["近 7 天", "近 30 天"],
-        reason: "问题未明确时间窗口",
-      },
-    });
-
-    rerender(
-      <ChatPane
-        user={sampleUser}
-        turns={[sampleReportTurn]}
-        liveStream={null}
-        pendingInterrupt={askInterrupt}
-        catalog={null}
-        userPreferences={[]}
-        selectedMode="auto"
-        onModeChange={() => undefined}
-        canvasOpen={true}
-        activeCanvasTurnId={sampleReportTurn.id}
-        onSendQuestion={vi.fn().mockResolvedValue(undefined)}
-        onCancelStream={() => undefined}
-        onResumeOutline={onResumeOutline}
-        onResumeAskUser={onResumeAskUser}
-        onOpenReport={onOpenReport}
-        onConfirmPreference={vi.fn().mockResolvedValue(undefined)}
-        onOpenPermissions={() => undefined}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "近 7 天" }));
-    expect(onResumeAskUser).toHaveBeenCalledWith({ answer: "近 7 天", cancelled: false });
   });
 
-  it("hides admin link for non-admin users and shows it strictly for admins in WorkbenchSidebar", () => {
+  it("hides admin link for non-admin users and removes My Reports / Preferences from WorkbenchSidebar", () => {
     const baseProps = {
       sessions: [],
-      reports: [],
       activeSessionId: null,
-      activeReportTurnId: null,
-      preferences: null,
       collapsed: false,
       onToggleCollapse: () => undefined,
       onNewChat: () => undefined,
       onSelectSession: () => undefined,
       onDeleteSession: vi.fn().mockResolvedValue(undefined),
-      onSelectReport: () => undefined,
-      onConfirmPreference: vi.fn().mockResolvedValue(undefined),
-      onDeactivatePreference: vi.fn().mockResolvedValue(undefined),
-      onDeletePreference: vi.fn().mockResolvedValue(undefined),
       onLogout: vi.fn().mockResolvedValue(undefined),
       permissionsModalOpen: false,
       onPermissionsModalOpenChange: () => undefined,
@@ -303,6 +225,8 @@ describe("Web Workbench UI components", () => {
 
     const { rerender } = render(<WorkbenchSidebar user={sampleUser} {...baseProps} />);
     expect(screen.queryByRole("link", { name: /管理后台/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/我的报告/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/长期偏好/)).not.toBeInTheDocument();
 
     rerender(
       <WorkbenchSidebar user={{ ...sampleUser, is_admin: true }} {...baseProps} />,
@@ -310,16 +234,16 @@ describe("Web Workbench UI components", () => {
     expect(screen.getByRole("link", { name: /管理后台/ })).toHaveAttribute("href", "/admin");
   });
 
-  it("renders 6-module AdminConsole for super-admin, switches to Users & Roles, and scopes department-admin view", async () => {
-    const pendingUser: AdminUserItem = {
-      id: "u-pending",
+  it("renders 5-module AdminConsole for super-admin and configures Users & Roles", async () => {
+    const activeUser: AdminUserItem = {
+      id: "u-analyst",
       email: "newbie@company.com",
       display_name: "陈晨",
       dept_id: "",
-      requested_dept: "growth",
-      apply_reason: "需要查询美国区投放数据",
+      requested_dept: "",
+      apply_reason: "",
       is_admin: false,
-      status: "pending_approval",
+      status: "active",
       roles: [],
       role_ids: [],
       rls_scopes: [],
@@ -367,7 +291,7 @@ describe("Web Workbench UI components", () => {
     ]);
     vi.spyOn(api, "listAdminRoles").mockResolvedValue(rolesFixture);
     vi.spyOn(api, "listAdminUsers").mockResolvedValue({
-      items: [pendingUser],
+      items: [activeUser],
       total: 1,
       offset: 0,
       limit: 100,
@@ -381,20 +305,19 @@ describe("Web Workbench UI components", () => {
       value_anchors: [],
       fewshots: [],
     });
-    const approveSpy = vi.spyOn(api, "approveAdminUser").mockResolvedValue({
-      ...pendingUser,
-      status: "active",
-      dept_id: "growth",
+    const updateSpy = vi.spyOn(api, "updateAdminUserPermissions").mockResolvedValue({
+      ...activeUser,
       roles: ["growth_analyst"],
     });
 
-    const { unmount } = render(
+    render(
       <AdminConsole
         currentUser={{ ...sampleUser, is_admin: true }}
         onLogout={vi.fn().mockResolvedValue(undefined)}
       />,
     );
 
+    expect(screen.queryByRole("button", { name: "部门与邀请" })).not.toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByText("Doris 生产数仓")).toBeInTheDocument();
     });
@@ -406,13 +329,12 @@ describe("Web Workbench UI components", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "配置权限" }));
     fireEvent.click(screen.getByLabelText(/增长分析师/));
-    fireEvent.click(screen.getByRole("button", { name: "审批并保存" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存权限" }));
 
     await waitFor(() => {
-      expect(approveSpy).toHaveBeenCalledWith(
-        "u-pending",
+      expect(updateSpy).toHaveBeenCalledWith(
+        "u-analyst",
         expect.objectContaining({
-          dept_id: "growth",
           role_ids: ["role-growth"],
         }),
       );
@@ -420,34 +342,6 @@ describe("Web Workbench UI components", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /角色与表列权限/ }));
     expect(screen.getByText("analytics.fact_ads")).toBeInTheDocument();
-    unmount();
-
-    vi.spyOn(api, "listDepartmentMembers").mockResolvedValue([]);
-    vi.spyOn(api, "listDepartmentInvitations").mockResolvedValue([]);
-    vi.spyOn(api, "listDepartmentRoles").mockResolvedValue([]);
-    vi.spyOn(api, "listDepartmentTableGrants").mockResolvedValue([]);
-    render(
-      <AdminConsole
-        currentUser={{
-          ...sampleUser,
-          is_admin: false,
-          managed_departments: [
-            {
-              dept_id: "growth",
-              dept_key: "growth",
-              display_name: "增长部",
-              description: "",
-              member_role: "owner",
-              joined_at: "2026-12-20T00:00:00Z",
-            },
-          ],
-        }}
-        onLogout={vi.fn().mockResolvedValue(undefined)}
-      />,
-    );
-    expect(screen.getByText("DataPilot 部门管理台")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "数据源管理" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "模型配置" })).not.toBeInTheDocument();
   });
 
   it("rejects protocol-relative //evil.com and javascript: links in MarkdownRenderer while allowing https and relative paths (M1)", () => {
@@ -473,79 +367,13 @@ describe("Web Workbench UI components", () => {
     expect(screen.getByRole("link", { name: "站内路径" })).toHaveAttribute("href", "/admin");
   });
 
-  it("reflects live userPreferences status for persisted object proposed_preferences after reload (M4)", () => {
-    const staleProposedObj: UserPreferenceRecord = {
-      id: "pref-live-1",
-      scope: "user",
-      owner_id: "u-1",
-      preference_key: "display.currency",
-      preference_value: "USD",
-      description: "默认按美元展示花费",
-      status: "proposed",
-      superseded_by: null,
-      created_at: "2026-04-01T08:00:00Z",
-      confirmed_at: null,
-      last_used_at: "2026-04-01T08:00:00Z",
-      updated_at: "2026-04-01T08:00:00Z",
-    };
-
-    const dormantObj: UserPreferenceRecord = {
-      ...staleProposedObj,
-      id: "pref-live-2",
-      preference_key: "format.decimals",
-      preference_value: 2,
-      description: "保留两位小数",
-      status: "proposed",
-    };
-
-    const turnWithProposals: ChatTurnRecord = {
-      ...sampleReportTurn,
-      id: "turn-prop-1",
-      proposed_preferences: [staleProposedObj, dormantObj],
-    };
-
-    const livePreferences: UserPreferenceRecord[] = [
-      { ...staleProposedObj, status: "active", confirmed_at: "2026-04-01T08:05:00Z" },
-      { ...dormantObj, status: "dormant" },
-    ];
-
-    render(
-      <ChatPane
-        user={sampleUser}
-        turns={[turnWithProposals]}
-        liveStream={null}
-        pendingInterrupt={null}
-        catalog={null}
-        userPreferences={livePreferences}
-        selectedMode="auto"
-        onModeChange={() => undefined}
-        canvasOpen={false}
-        activeCanvasTurnId={null}
-        onSendQuestion={vi.fn().mockResolvedValue(undefined)}
-        onCancelStream={() => undefined}
-        onResumeOutline={vi.fn().mockResolvedValue(undefined)}
-        onResumeAskUser={vi.fn().mockResolvedValue(undefined)}
-        onOpenReport={() => undefined}
-        onConfirmPreference={vi.fn().mockResolvedValue(undefined)}
-        onOpenPermissions={() => undefined}
-      />,
-    );
-
-    expect(screen.getByText("已记住")).toBeInTheDocument();
-    expect(screen.getByText("已停用")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "确认记住" })).not.toBeInTheDocument();
-  });
-
   it("switches ChartCard from table back to first non-table chart on 图表视图 click and disables 图表视图 when table-only (L5)", () => {
     const { rerender } = render(
       <ChartCard
         block={sampleReportTurn.chart_blocks[0]}
-        dataset={snapshotRows}
+        dataset={liveRows}
         loading={false}
         error={null}
-        highlightEntry={null}
-        highlightNonce={0}
-        onClearHighlight={() => undefined}
       />,
     );
 
@@ -571,12 +399,9 @@ describe("Web Workbench UI components", () => {
           },
           eligible_chart_types: ["table"],
         }}
-        dataset={snapshotRows}
+        dataset={liveRows}
         loading={false}
         error={null}
-        highlightEntry={null}
-        highlightNonce={0}
-        onClearHighlight={() => undefined}
       />,
     );
     expect(screen.getByRole("button", { name: "图表视图" })).toBeDisabled();

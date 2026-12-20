@@ -18,7 +18,7 @@ from datapilot.core.errors import (
     RecoverableToolError,
     RetryableTransientError,
 )
-from datapilot.core.policy import DEEP_POLICY, FAST_POLICY, HarnessPolicy
+from datapilot.core.policy import DEFAULT_POLICY, HarnessPolicy
 from datapilot.core.security import (
     CoreSettings,
     CredentialCipher,
@@ -35,10 +35,9 @@ __all__ = [
     "ColumnMeta",
     "CoreSettings",
     "CredentialCipher",
-    "DEEP_POLICY",
+    "DEFAULT_POLICY",
     "DataObjectMeta",
     "DataPilotError",
-    "FAST_POLICY",
     "FailClosedError",
     "FailureDisposition",
     "HarnessPolicy",

@@ -24,7 +24,6 @@ from datapilot.api.routes_admin import router as admin_router
 from datapilot.api.routes_auth import router as auth_router
 from datapilot.api.routes_chat import router as chat_router
 from datapilot.api.routes_datasources import router as datasources_router
-from datapilot.api.routes_departments import router as departments_router
 from datapilot.api.routes_models import router as models_router
 from datapilot.api.routes_semantic import router as semantic_router
 from datapilot.api.routes_workbench import router as workbench_router
@@ -47,24 +46,17 @@ from datapilot.db import (
     DatabaseSettings,
     DatasourceRepository,
     LlmConfigRepository,
-    PostgresCheckpointerManager,
 )
 from datapilot.llm import LlmRouter, LlmSettings
-from datapilot.memory import LineageManager, PreferenceManager
-from datapilot.observability import AuditStore
-from datapilot.semantic import SemanticRetriever, SemanticStore, SkillRegistry
+from datapilot.memory import LineageManager
+from datapilot.observability import AuditStore, setup_telemetry
+from datapilot.semantic import SemanticRetriever, SemanticStore
 
 _LOGGER = logging.getLogger(__name__)
-_SKILLS_ROOT = Path(__file__).resolve().parents[3] / "skills"
 
 _FAIL_CLOSED_400_CODES = frozenset(
     {
-        "INVALID_OR_EXPIRED_INVITATION",
-        "INVALID_PREFERENCE_KEY",
-        "INVALID_RESUME_PAYLOAD",
         "INVALID_SESSION_ID",
-        "LAST_DEPARTMENT_OWNER",
-        "NO_PENDING_INTERRUPT",
         "SECRET_KEY_NOT_CONFIGURED",
         "SYSTEM_ROLE_PROTECTED",
     }
@@ -72,10 +64,7 @@ _FAIL_CLOSED_400_CODES = frozenset(
 _RECOVERABLE_404_CODES = frozenset(
     {
         "DATASOURCE_NOT_FOUND",
-        "DEPARTMENT_MEMBER_NOT_FOUND",
-        "DEPARTMENT_NOT_FOUND",
-        "INVITATION_NOT_FOUND",
-        "PREFERENCE_NOT_FOUND",
+        "MODEL_PROFILE_NOT_FOUND",
         "ROLE_NOT_FOUND",
         "SEMANTIC_TABLE_NOT_FOUND",
         "USER_NOT_FOUND",
@@ -89,18 +78,19 @@ _KNOWN_DEV_DEMO_HINTS: tuple[tuple[str, str, str], ...] = (
         "增长投放分析师",
         "仅限 UK/DE 国家数据（RLS: country IN ('DE','UK')）",
     ),
-    ("pending@datapilot.local", "待审批账号", "零权限（等待管理员审批开通）"),
 )
 _DEV_HINT_PROMPT = "请使用本地开发环境启动时配置的演示口令（DATAPILOT_DEMO_PASSWORD）"
 
 
 def _status_for_datapilot_error(exc: DataPilotError) -> int:
     if isinstance(exc, FailClosedError):
+        if exc.code == "OBJECT_EXPIRED":
+            return status.HTTP_410_GONE
         if exc.code in {
             "DATASOURCE_NAME_EXISTS",
-            "DEPARTMENT_KEY_EXISTS",
             "EMAIL_ALREADY_EXISTS",
-            "SETUP_ALREADY_COMPLETED",
+            "MODEL_PROFILE_IN_USE",
+            "MODEL_PROFILE_NAME_EXISTS",
         }:
             return status.HTTP_409_CONFLICT
         if exc.code in _FAIL_CLOSED_400_CODES:
@@ -203,17 +193,14 @@ def create_app(
 
         db_settings = DatabaseSettings()
         db_pool = DatabasePool(db_settings)
-        checkpointer_mgr = PostgresCheckpointerManager(db_settings)
         env_llm_settings = LlmSettings()
         llm_router = LlmRouter(env_llm_settings)
+        telemetry = setup_telemetry(service_name="datapilot")
         try:
-            await checkpointer_mgr.open()
             parquet_store = ParquetStore(Path(resolved_settings.parquet_dir))
             lineage_manager = LineageManager(db_pool.engine)
-            preference_manager = PreferenceManager(db_pool.engine)
             audit_store = AuditStore(db_pool.engine)
             semantic_store = SemanticStore(db_pool.engine)
-            skill_registry = SkillRegistry(_SKILLS_ROOT, engine=db_pool.engine)
             adapters, default_ds_id, cipher, datasource_repo = await _load_active_adapters(db_pool)
             llm_config_repo = LlmConfigRepository(db_pool.engine, cipher)
             try:
@@ -231,9 +218,7 @@ def create_app(
                 data_executor=data_executor,
                 adapters=adapters,
                 semantic_store=semantic_store,
-                skill_registry=skill_registry,
                 lineage_manager=lineage_manager,
-                preference_manager=preference_manager,
                 audit_store=audit_store,
                 default_datasource_id=default_ds_id,
             )
@@ -246,13 +231,15 @@ def create_app(
                 llm_router=llm_router,
                 env_llm_settings=env_llm_settings,
             )
-            orchestrator = AgentOrchestrator(tool_deps, checkpointer=checkpointer_mgr.saver)
+            orchestrator = AgentOrchestrator(
+                tool_deps,
+                tracer=telemetry.tracer,
+                span_exporter=telemetry.exporter,
+            )
             store = WorkbenchStore(
                 db_pool.engine,
                 parquet_store=parquet_store,
                 lineage_manager=lineage_manager,
-                max_snapshot_rows=resolved_settings.max_snapshot_rows,
-                max_snapshot_cell_chars=resolved_settings.max_snapshot_cell_chars,
             )
             await ensure_default_roles(store)
             await bootstrap_initial_admin(store, resolved_settings)
@@ -262,7 +249,6 @@ def create_app(
                 store=store,
                 auth_provider=LocalPasswordAuthProvider(store),
                 orchestrator=orchestrator,
-                preference_manager=preference_manager,
                 lineage_manager=lineage_manager,
                 audit_store=audit_store,
                 semantic_store=semantic_store,
@@ -279,10 +265,10 @@ def create_app(
             yield
         finally:
             try:
-                await llm_router.aclose()
+                telemetry.shutdown()
             finally:
                 try:
-                    await checkpointer_mgr.close()
+                    await llm_router.aclose()
                 finally:
                     await db_pool.dispose()
 
@@ -312,7 +298,6 @@ def create_app(
         }
 
     app.include_router(auth_router)
-    app.include_router(departments_router)
     app.include_router(chat_router)
     app.include_router(workbench_router)
     app.include_router(admin_router)

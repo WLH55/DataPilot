@@ -14,16 +14,19 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { DraftReviewModal } from "@/components/admin/DraftReviewModal";
+import { FieldHint } from "@/components/admin/pickers";
 import { api, ApiError } from "@/lib/api";
 import type {
   DatasourceDialect,
   DatasourceItem,
   DatasourceProbeResponse,
-  DraftDatasourceResponse,
+  DraftPreviewResponse,
 } from "@/lib/types";
 
 interface DatasourcesPanelProps {
   onToast: (msg: string) => void;
+  onJumpToSemantic?: (filter: { datasourceId: string; status: string }) => void;
 }
 
 interface DsFormState {
@@ -60,7 +63,7 @@ const EMPTY_FORM: DsFormState = {
   is_active: true,
 };
 
-export function DatasourcesPanel({ onToast }: DatasourcesPanelProps) {
+export function DatasourcesPanel({ onToast, onJumpToSemantic }: DatasourcesPanelProps) {
   const [items, setItems] = useState<DatasourceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -70,7 +73,7 @@ export function DatasourcesPanel({ onToast }: DatasourcesPanelProps) {
   const [probeResult, setProbeResult] = useState<DatasourceProbeResponse | null>(null);
   const [probingId, setProbingId] = useState<string | null>(null);
   const [draftingId, setDraftingId] = useState<string | null>(null);
-  const [draftSummary, setDraftSummary] = useState<DraftDatasourceResponse | null>(null);
+  const [draftPreview, setDraftPreview] = useState<DraftPreviewResponse | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -195,16 +198,12 @@ export function DatasourcesPanel({ onToast }: DatasourcesPanelProps) {
 
   async function handleDraft(ds: DatasourceItem) {
     setDraftingId(ds.id);
-    setDraftSummary(null);
     setError(null);
     try {
-      const res = await api.draftDatasourceSchema(ds.id);
-      setDraftSummary(res);
-      onToast(
-        `扫描完成：${res.tables_drafted} 张表、${res.columns_drafted} 列、${res.value_anchors_upserted} 条高频值锚点。`,
-      );
+      const res = await api.draftPreviewDatasource(ds.id);
+      setDraftPreview(res);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "扫描数仓失败。");
+      setError(err instanceof ApiError ? err.message : "扫描数仓预览失败。");
     } finally {
       setDraftingId(null);
     }
@@ -262,20 +261,20 @@ export function DatasourcesPanel({ onToast }: DatasourcesPanelProps) {
         </div>
       ) : null}
 
-      {draftSummary ? (
-        <div className="rounded-xl border border-teal-200 bg-[var(--accent-soft)] px-4 py-3 text-xs text-teal-950">
-          <div className="font-semibold">一键扫描建草稿完成</div>
-          <div className="mt-1 tabular-nums">
-            写入/更新表：{draftSummary.tables_drafted} 张 · 字段：{draftSummary.columns_drafted} 列 ·
-            高频值锚点：{draftSummary.value_anchors_upserted} 条 · 漂移告警表：
-            {draftSummary.drifted_tables} 张
-          </div>
-          {draftSummary.errors.length > 0 ? (
-            <div className="mt-1 text-amber-800">
-              提示：{draftSummary.errors.slice(0, 3).join("；")}
-            </div>
-          ) : null}
-        </div>
+      {draftPreview ? (
+        <DraftReviewModal
+          preview={draftPreview}
+          onClose={() => setDraftPreview(null)}
+          onCommitted={(res) => {
+            onToast(
+              `审核入库完成：${res.tables_committed} 张表、${res.columns_committed} 列、${res.value_anchors_upserted} 条值锚点。`,
+            );
+          }}
+          onJumpToSemantic={(filter) => {
+            setDraftPreview(null);
+            onJumpToSemantic?.(filter);
+          }}
+        />
       ) : null}
 
       {loading ? (
@@ -350,7 +349,7 @@ export function DatasourcesPanel({ onToast }: DatasourcesPanelProps) {
                   ) : (
                     <ScanSearch className="h-3.5 w-3.5" />
                   )}
-                  <span>一键扫描建草稿</span>
+                  <span>扫描表结构</span>
                 </button>
 
                 <button
@@ -506,45 +505,65 @@ export function DatasourcesPanel({ onToast }: DatasourcesPanelProps) {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">连接超时(s)</label>
+                  <FieldHint
+                    label="连接超时（秒）"
+                    hint="建连握手最长等待时间"
+                    htmlFor="ds-conn-timeout"
+                  />
                   <input
+                    id="ds-conn-timeout"
                     type="number"
                     min={1}
                     value={form.connect_timeout_sec}
                     onChange={(e) => setForm((f) => ({ ...f, connect_timeout_sec: e.target.value }))}
-                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
+                    className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">查询超时(s)</label>
+                  <FieldHint
+                    label="查询超时（秒）"
+                    hint="单条 SQL 最长执行时间，超时自动熔断"
+                    htmlFor="ds-query-timeout"
+                  />
                   <input
+                    id="ds-query-timeout"
                     type="number"
                     min={1}
                     value={form.query_timeout_sec}
                     onChange={(e) => setForm((f) => ({ ...f, query_timeout_sec: e.target.value }))}
-                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
+                    className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">最大分区(天)</label>
+                  <FieldHint
+                    label="最大分区（天）"
+                    hint="主要保护 Doris/大表：单次最多扫描多少天分区，防止误查数年历史"
+                    htmlFor="ds-max-part"
+                  />
                   <input
+                    id="ds-max-part"
                     type="number"
                     min={1}
                     value={form.max_partitions}
                     onChange={(e) => setForm((f) => ({ ...f, max_partitions: e.target.value }))}
-                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
+                    className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">全表上限行</label>
+                  <FieldHint
+                    label="全表上限行"
+                    hint="主要保护 MySQL：执行前 EXPLAIN 预估全表扫描超过此行数即直接拦截"
+                    htmlFor="ds-max-rows"
+                  />
                   <input
+                    id="ds-max-rows"
                     type="number"
                     min={1}
                     value={form.max_full_scan_rows}
                     onChange={(e) => setForm((f) => ({ ...f, max_full_scan_rows: e.target.value }))}
-                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
+                    className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs"
                   />
                 </div>
               </div>

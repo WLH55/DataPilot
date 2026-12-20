@@ -99,16 +99,16 @@ flowchart TB
     EVAL -. "回归通过并审批后发布" .-> SEM & SKILLS
 ```
 
-### 当前落地阶段总览（MVP Steps 1–4 vs 后续规划）
+### 当前落地阶段总览（2026-12-20 `simplify-to-core-qa-flow` 主链路收缩后）
 
-| 架构层级 | MVP 已落地（Steps 1–4，对应 21 份归档 OpenSpec） | 演进中 / Phase 2 规划（尚未落地） |
+| 架构层级 | 当前已落地主链路（精简稳定版） | 已移除 / 延后至按需重启 |
 | :--- | :--- | :--- |
-| **Layer 1 语义层** | DDL 起草器、PG 语义目录（`0001`）、YAML/JSON `SemanticBundle` 导入导出、字段指纹漂移标 `incompatible`、单表 `semantic_embeddings` 分桶 RRF + `pg_trgm` + `value_anchors` + 无 Embed 目录兜底、`SkillRegistry` | 在线 6 页签语义治理 CRUD 与一键重建索引（`platform-governance-console` 演进中）；跨层 `routes[]` 定期数值对账、事件自动采集旁路、不可变版本快照与回滚（Phase 2） |
-| **Layer 2 执行与护栏** | 4 道通用 `sqlglot[c]` AST 护栏（含子查询包裹 RLS）+ 1 道引擎 `EXPLAIN` 成本预检、Doris/MySQL 只读适配器、本地不可变 Zstd Parquet、瞬时 `:memory:` DuckDB（Arrow 零拷贝注册）、40 行预览 + PII 掩码 + 反 `SELECT NULL` + 0 行探针 + 0-Token 数字溯源、SQL 缓存纯函数门禁 | PG 持久化 SQL 缓存表与运行时缓存读写、多机共享盘/PG Parquet 后端、PyMySQL 受控连接池、上传 CSV 接入（Phase 2） |
-| **Layer 3 Agent 内核** | LangGraph + `AsyncPostgresSaver`、悬挂 `tool_calls` 归一、6+1 硬刹车、`auto`/Fast/Deep 路由、7 个固定原子工具、3 段 KV-Cache Prompt、60% 三级压缩、方案 B 偏好防篡改、HITL 大纲确认、独立 `Self-Judge`（含风险横幅兜底）、出厂 4 图表 + 3 分析 Skill | 第 8 个工具 `run_python_sandbox` 与 `sandbox/` 无网容器池、`Explore` / `Parallel Worker` 子体、后台上传 Skill 与重算切换（Phase 2） |
-| **Layer 4 可观测** | 标准 `opentelemetry-api/sdk` + `PostgresSpanExporter` + `structlog` + PG 1:N `audit_traces` / `sql_audit_logs` | `prometheus-client` `/metrics`、OTLP Exporter（Langfuse/Tempo）、用户评分与费用列（Phase 2） |
-| **Layer 5 / 6 评测进化** | 基础评测模型与离线验证框架 | 模块化评测题库与 `scripts/run_evals.py`（`tianji-evals-and-semantic-pack` 演进中）；Layer 6 `evolution/` 摩擦聚类、提案审批与回归发布（Phase 2） |
-| **Layer 7 交互与网关** | FastAPI REST/SSE（29 端点）、本地 `scrypt` 认证审批 + `HttpOnly` Cookie + 双锁 CSRF、角色/用户 RLS 分离、冻结报告快照、Next.js 15 + ECharts 自适应分屏工作台（0ms 切图/溯源高亮/PNG+CSV+MD 导出）、3 页签管理台、4 角色单默认 LLM 网关 | 零用户 `/setup`、二级部门自服务与上限表、在线模型/数据源热重载（`platform-governance-console` 演进中）；企业 SSO/IM 机器人、只读 FastMCP、PDF/Excel 导出、一键点踩纠偏、报告分享页（Phase 2） |
+| **Layer 1 语义层** | DDL 起草器、PG 语义目录（`0001`–`0005`）、YAML/JSON `SemanticBundle` 导入导出、字段指纹对比 + `draft-commit` 事务内联动标脏受影响已认证指标（`incompatible` + `affected_metrics` 提示）、单表 `semantic_embeddings` 分桶 RRF + `pg_trgm` + `value_anchors` + 无 Embed 目录兜底 | 已移除 `skills/`、`semantic_events`、`check_answerable` 与零调用的 `detect_schema_drift()`；跨层数值对账、事件采集旁路按需延后 |
+| **Layer 2 执行与护栏** | 4 道通用 `sqlglot[c]` AST 护栏（只读、子查询包裹 RLS、禁查列封锁、顶层分区、三态可加性与防扇出）+ 1 道引擎 `EXPLAIN` 成本预检、Doris/MySQL 只读适配器、本地不可变 Zstd Parquet、瞬时 `:memory:` DuckDB（Arrow 零拷贝注册）、40 行预览 + PII 掩码 + 0-Token 数字溯源、过期对象返回 HTTP `410 OBJECT_EXPIRED` | 已移除 SQL 缓存门禁（`validate_cached_sql`）、0 行探针（`build_zero_row_probes`）与冻结报告快照 |
+| **Layer 3 Agent 内核** | 极简 **2 节点（`model ⇄ tools`）** LangGraph ReAct 内核、**3 道硬刹车**（`max_steps=15`、`max_sql_retries=3`、连续重复调用 `max_consecutive_repeats=2`）、固定 **4 个原子工具**（`retrieve_context` / `run_warehouse_sql` / `run_duckdb_sql` / `render_report_block`）、`PromptComposer` 历史预算截断、循环末尾 0-Token 数字溯源钩子（1 次重写 + 兜底摘要） | 已移除 `AsyncPostgresSaver` 断点续传、`Fast/Deep` 拆模、HITL 大纲确认、`ask_user`、`propose_memory` / `user_preferences`、`Self-Judge` 与 `sandbox/` 占位 |
+| **Layer 4 可观测** | 标准 `opentelemetry-api/sdk` + `setup_telemetry()` + `PostgresSpanExporter`（已接入 `app.py` 与 `AgentOrchestrator`，含异常路径将真实 `spans_json` 落入 `audit_traces`）+ `sql_audit_logs` + `structlog` + 管理台 Trace 点击展开步骤耗时 | `prometheus-client` `/metrics`、OTLP Exporter（Langfuse/Tempo）按需延后 |
+| **Layer 5 / 6 评测进化** | 天机业务模块化评测集与 `scripts/run_evals.py` | 已移除 `evolution/` 占位目录 |
+| **Layer 7 交互与网关** | FastAPI REST/SSE、`.env` 种子管理员 + 管理员单事务开户 + `HttpOnly` Cookie + 双锁 CSRF、角色并集 + 用户 RLS（纯 PG 分域 `auth_store.py`/`rbac_store.py`/`chat_store.py` + 薄门面 `store.py`）、Next.js 15 + ECharts 自适应分屏工作台（**7 类 `ChartType`** + 资格矩阵 0ms 切图）、5 面板 `/admin` 管理台（含模型配置池、级联选择器与全类型一键认证） | 已移除部门两级治理（及 2 处越权漏洞）、`/setup`、`/register`、审批流、`我的报告` 与前端导出/溯源点击高亮 |
 
 ---
 

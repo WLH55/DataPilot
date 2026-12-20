@@ -9,11 +9,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
-from datapilot.core.errors import FailClosedError
 from datapilot.core.security import FilterScalar, RowFilter, TableGrant, UserContext
 
 type UserStatus = Literal["pending_approval", "active", "rejected", "disabled"]
-type DepartmentMemberRole = Literal["owner", "admin", "member"]
 
 _IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _TABLE_FQN_RE = re.compile(r"^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*){0,2}$")
@@ -64,7 +62,7 @@ class UserRecord(BaseModel):
     requested_dept: str = ""
     apply_reason: str = ""
     is_admin: bool = False
-    status: UserStatus = "pending_approval"
+    status: UserStatus = "active"
     approved_by: str | None = None
     approved_at: datetime | None = None
     created_at: datetime
@@ -90,7 +88,6 @@ class RoleRecord(BaseModel):
     role_key: str
     display_name: str
     description: str = ""
-    dept_id: str | None = None
     is_system: bool = False
     created_at: datetime
     updated_at: datetime
@@ -141,75 +138,6 @@ class RoleTableGrantRecord(BaseModel):
     @classmethod
     def _normalize_ts(cls, value: datetime | None) -> datetime | None:
         return _ensure_aware_utc(value) if value is not None else None
-
-
-class DepartmentTableGrantRecord(BaseModel):
-    """Platform-assigned table/column/PII ceiling governing one department."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    id: str = ""
-    dept_id: str = ""
-    table_fqn: str
-    allowed_columns: tuple[str, ...] = ()
-    pii_columns: tuple[str, ...] = ()
-    allow_all_columns: bool = False
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
-
-    @field_validator("table_fqn")
-    @classmethod
-    def _validate_table(cls, value: str) -> str:
-        return _normalize_table_fqn(value, allow_wildcard=False)
-
-    @field_validator("allowed_columns", "pii_columns", mode="before")
-    @classmethod
-    def _validate_columns(cls, value: Any) -> tuple[str, ...]:
-        if value is None:
-            return ()
-        return _normalize_ident_tuple(value)
-
-    @field_validator("created_at", "updated_at")
-    @classmethod
-    def _normalize_ts(cls, value: datetime | None) -> datetime | None:
-        return _ensure_aware_utc(value) if value is not None else None
-
-
-def enforce_department_table_ceiling(
-    grants: Sequence[RoleTableGrantRecord],
-    ceilings: Sequence[DepartmentTableGrantRecord],
-    *,
-    semantic_column_policies: Mapping[str, tuple[frozenset[str], frozenset[str]]] | None = None,
-) -> tuple[RoleTableGrantRecord, ...]:
-    """Validate that department-scoped role grants stay within department ceilings and merge PII."""
-    ceiling_map = {item.table_fqn: item for item in ceilings}
-    sem_policies = semantic_column_policies or {}
-    normalized: list[RoleTableGrantRecord] = []
-    for grant in grants:
-        ceiling = ceiling_map.get(grant.table_fqn)
-        if ceiling is None:
-            raise FailClosedError(
-                "DEPARTMENT_CEILING_EXCEEDED",
-                f"Table '{grant.table_fqn}' is not granted in this department's table ceiling.",
-            )
-        sem_forbidden, sem_pii = sem_policies.get(grant.table_fqn, (frozenset(), frozenset()))
-        forbidden_hit = sorted(set(grant.allowed_columns) & sem_forbidden)
-        if forbidden_hit:
-            raise FailClosedError(
-                "FORBIDDEN_COLUMN_NOT_ALLOWED",
-                f"Forbidden columns {forbidden_hit} on '{grant.table_fqn}' cannot be granted.",
-            )
-        if not ceiling.allow_all_columns:
-            allowed_set = set(ceiling.allowed_columns)
-            disallowed = sorted(set(grant.allowed_columns) - allowed_set)
-            if disallowed:
-                raise FailClosedError(
-                    "DEPARTMENT_CEILING_EXCEEDED",
-                    f"Columns {disallowed} on '{grant.table_fqn}' exceed the department ceiling.",
-                )
-        merged_pii = tuple(sorted(set(grant.pii_columns) | set(ceiling.pii_columns) | sem_pii))
-        normalized.append(grant.model_copy(update={"pii_columns": merged_pii}))
-    return tuple(normalized)
 
 
 class RlsScopeInput(BaseModel):
@@ -337,23 +265,6 @@ def _merge_fixed_filters(grants: Sequence[RoleTableGrantRecord]) -> dict[str, Ro
     return merged
 
 
-def _clip_grant_to_ceiling(
-    grant: RoleTableGrantRecord,
-    ceiling: DepartmentTableGrantRecord | None,
-) -> RoleTableGrantRecord | None:
-    if ceiling is None:
-        return None
-    if ceiling.allow_all_columns:
-        allowed = grant.allowed_columns
-    else:
-        ceiling_cols = set(ceiling.allowed_columns)
-        allowed = tuple(col for col in grant.allowed_columns if col in ceiling_cols)
-    if not allowed:
-        return None
-    merged_pii = tuple(sorted(set(grant.pii_columns) | set(ceiling.pii_columns)))
-    return grant.model_copy(update={"allowed_columns": allowed, "pii_columns": merged_pii})
-
-
 def _intersect_row_filters(left: RowFilter, right: RowFilter) -> RowFilter | None:
     """Intersect two RowFilters on the same column; return None when intersection is empty."""
     right_vals = set(right.values)
@@ -372,10 +283,9 @@ def resolve_user_context(
     role_grants: Sequence[RoleTableGrantRecord],
     user_scopes: Sequence[UserRlsScopeRecord],
     *,
-    dept_ceilings: Sequence[DepartmentTableGrantRecord] | None = None,
     semantic_column_policies: Mapping[str, tuple[frozenset[str], frozenset[str]]] | None = None,
 ) -> UserContext:
-    """Resolve a fresh Fail-Closed UserContext from roles, ceilings, grants, and user RLS scopes."""
+    """Resolve a fresh Fail-Closed UserContext from role unions and user RLS scopes."""
     effective_dept = user.dept_id.strip() or "unassigned"
     if user.status != "active" or not roles:
         return UserContext(
@@ -385,42 +295,16 @@ def resolve_user_context(
             table_grants={},
         )
 
-    active_roles: list[RoleRecord] = []
-    dept_scoped_role_ids: set[str] = set()
-    for role in roles:
-        if role.dept_id is not None and role.dept_id.strip():
-            if not user.dept_id.strip() or role.dept_id.strip() != user.dept_id.strip():
-                continue
-            if role.id:
-                dept_scoped_role_ids.add(role.id)
-        active_roles.append(role)
-
-    if not active_roles:
-        return UserContext(
-            user_id=user.id,
-            dept_id=effective_dept,
-            roles=frozenset(),
-            table_grants={},
-        )
-
-    role_ids = {role.id for role in active_roles if role.id}
-    role_keys = frozenset(role.role_key for role in active_roles if role.role_key)
+    role_ids = {role.id for role in roles if role.id}
+    role_keys = frozenset(role.role_key for role in roles if role.role_key)
     owned_scopes = [scope for scope in user_scopes if scope.user_id == user.id]
-    ceiling_by_table: dict[str, DepartmentTableGrantRecord] = {
-        c.table_fqn: c for c in (dept_ceilings or ())
-    }
     sem_policies = semantic_column_policies or {}
 
     grants_by_table: dict[str, list[RoleTableGrantRecord]] = {}
     for grant in role_grants:
         if role_ids and grant.role_id and grant.role_id not in role_ids:
             continue
-        effective_grant: RoleTableGrantRecord | None = grant
-        if grant.role_id in dept_scoped_role_ids and not user.is_admin:
-            effective_grant = _clip_grant_to_ceiling(grant, ceiling_by_table.get(grant.table_fqn))
-        if effective_grant is None:
-            continue
-        grants_by_table.setdefault(effective_grant.table_fqn, []).append(effective_grant)
+        grants_by_table.setdefault(grant.table_fqn, []).append(grant)
 
     wildcard_scopes = [scope for scope in owned_scopes if scope.table_fqn == "*"]
     wildcard_allow_all = any(scope.allow_all_rows for scope in wildcard_scopes)
@@ -438,14 +322,7 @@ def resolve_user_context(
             continue
         pii_cols = frozenset(col for grant in grants for col in grant.pii_columns) | sem_pii
 
-        platform_grants = [g for g in grants if g.role_id not in dept_scoped_role_ids]
-        dept_grants = [g for g in grants if g.role_id in dept_scoped_role_ids]
-        # Department roles MUST NEVER relax row restrictions imposed by platform-global roles.
-        grant_allow_all = (
-            any(g.allow_all_rows for g in platform_grants)
-            if platform_grants
-            else any(g.allow_all_rows for g in dept_grants)
-        )
+        grant_allow_all = any(g.allow_all_rows for g in grants)
         table_scopes = [scope for scope in owned_scopes if scope.table_fqn == tbl]
         table_allow_all = any(scope.allow_all_rows for scope in table_scopes)
         allow_all_rows = grant_allow_all or wildcard_allow_all or table_allow_all
@@ -461,21 +338,7 @@ def resolve_user_context(
         table_by_col: dict[str, UserRlsScopeRecord] = {
             scope.column_name: scope for scope in table_scopes if scope.column_name != "*"
         }
-        # Merge fixed filters: platform fixed filters cannot be widened by department roles.
-        fixed_by_col = _merge_fixed_filters(platform_grants) if platform_grants else {}
-        dept_fixed = _merge_fixed_filters(dept_grants) if dept_grants else {}
-        conflict_empty = False
-        for col, drf in dept_fixed.items():
-            if col in fixed_by_col:
-                inter = _intersect_row_filters(fixed_by_col[col], drf)
-                if inter is None:
-                    conflict_empty = True
-                    break
-                fixed_by_col[col] = inter
-            else:
-                fixed_by_col[col] = drf
-        if conflict_empty:
-            continue
+        fixed_by_col = _merge_fixed_filters(grants)
         required_cols = frozenset(col for grant in grants for col in grant.required_rls_columns)
 
         # Table-specific user scope overrides wildcard scope for the same column.
@@ -486,6 +349,7 @@ def resolve_user_context(
             effective_user_filters[col] = _scope_to_row_filter(scope)
 
         final_filters: dict[str, RowFilter] = dict(fixed_by_col)
+        conflict_empty = False
         for col, maybe_rf in effective_user_filters.items():
             if col in required_cols or col in allowed_cols:
                 if maybe_rf is not None:
@@ -540,8 +404,6 @@ def summarize_table_grants(ctx: UserContext) -> list[TableGrantSummary]:
 
 
 __all__ = [
-    "DepartmentMemberRole",
-    "DepartmentTableGrantRecord",
     "RlsScopeInput",
     "RoleRecord",
     "RoleTableGrantRecord",
@@ -550,7 +412,6 @@ __all__ = [
     "UserRecord",
     "UserRlsScopeRecord",
     "UserStatus",
-    "enforce_department_table_ceiling",
     "resolve_user_context",
     "summarize_table_grants",
 ]

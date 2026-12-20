@@ -22,16 +22,11 @@ export default function AdminPage() {
       .getMe(controller.signal)
       .then((me) => {
         if (!active) return;
-        if (me.status === "pending_approval") {
-          router.replace("/pending");
-          return;
-        }
         if (me.status !== "active") {
           router.replace("/login");
           return;
         }
-        const canManage = me.is_admin || (me.managed_departments?.length ?? 0) > 0;
-        if (!canManage) {
+        if (!me.is_admin) {
           setDenied(true);
           setTimeout(() => {
             if (active) router.replace("/");

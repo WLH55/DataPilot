@@ -17,7 +17,6 @@ from datapilot.core.security import FilterScalar, RowFilter, TableGrant
 from datapilot.data.guardrails.models import (
     GuardrailContext,
     GuardrailResult,
-    SqlCacheEntry,
     TableGuardrailSpec,
     build_sql_cache_key,
 )
@@ -1399,32 +1398,6 @@ def validate_and_rewrite_sql(sql: str, ctx: GuardrailContext) -> GuardrailResult
         rewritten_rls=rewritten_rls,
         cache_key=cache_key,
     )
-
-
-def validate_cached_sql(entry: SqlCacheEntry, ctx: GuardrailContext) -> GuardrailResult:
-    """Re-verify policy/version/key binding and run full AST guardrails on cached SQL."""
-    if entry.dialect != ctx.dialect:
-        raise FailClosedError(
-            "SQL_CACHE_DIALECT_MISMATCH",
-            f"Cached SQL dialect '{entry.dialect}' does not match '{ctx.dialect}'.",
-        )
-    if entry.rls_policy_hash != ctx.user_context.rls_policy_hash:
-        raise FailClosedError(
-            "SQL_CACHE_POLICY_MISMATCH",
-            "Cached SQL RLS policy hash does not match current UserContext.",
-        )
-    if entry.semantic_version != ctx.semantic_version:
-        raise FailClosedError(
-            "SQL_CACHE_VERSION_MISMATCH",
-            "Cached SQL semantic version does not match current GuardrailContext.",
-        )
-    result = validate_and_rewrite_sql(entry.sql, ctx)
-    raw_key = build_sql_cache_key(entry.sql, ctx.user_context.rls_policy_hash, ctx.semantic_version)
-    if entry.cache_key not in {result.cache_key, raw_key}:
-        raise FailClosedError(
-            "SQL_CACHE_KEY_MISMATCH", "Cached SQL key integrity verification failed."
-        )
-    return result
 
 
 def validate_duckdb_sql(sql: str, allowed_obj_ids: frozenset[str]) -> str:

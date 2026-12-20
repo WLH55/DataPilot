@@ -20,6 +20,12 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import {
+  ColumnSingleSelect,
+  FieldHint,
+  SearchableTableMultiSelect,
+  SearchableTableSelect,
+} from "@/components/admin/pickers";
 import { api, ApiError } from "@/lib/api";
 import type {
   Additivity,
@@ -29,6 +35,7 @@ import type {
   SemanticImportResponse,
   SemanticMetricItem,
   SemanticRuleItem,
+  SemanticStatus,
   SemanticTableFull,
   SemanticTermItem,
   ValueAnchorItem,
@@ -36,9 +43,24 @@ import type {
 
 interface SemanticCatalogPanelProps {
   onToast: (msg: string) => void;
+  initialDatasourceId?: string;
+  initialStatus?: string;
 }
 
 type SemanticTab = "tables" | "metrics" | "terms" | "rules" | "fewshots" | "anchors";
+
+const SEMANTIC_STATUS_META: Record<SemanticStatus, { label: string; cls: string }> = {
+  certified: { label: "已认证", cls: "bg-[var(--accent-soft)] text-[var(--accent-primary)]" },
+  draft: { label: "草稿", cls: "bg-amber-50 text-amber-800" },
+  incompatible: { label: "冲突待复核", cls: "bg-red-50 text-[var(--danger)]" },
+  deprecated: { label: "已废弃", cls: "bg-slate-100 text-slate-500" },
+};
+
+const ACTIVE_STATUS_META: Record<"active" | "inactive" | "deprecated", { label: string; cls: string }> = {
+  active: { label: "生效中", cls: "bg-[var(--accent-soft)] text-[var(--accent-primary)]" },
+  inactive: { label: "已停用", cls: "bg-slate-100 text-slate-600" },
+  deprecated: { label: "已废弃", cls: "bg-slate-100 text-slate-500" },
+};
 
 function splitCsv(raw: string): string[] {
   return raw
@@ -47,11 +69,16 @@ function splitCsv(raw: string): string[] {
     .filter(Boolean);
 }
 
-export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
+export function SemanticCatalogPanel({
+  onToast,
+  initialDatasourceId,
+  initialStatus,
+}: SemanticCatalogPanelProps) {
   const [subTab, setSubTab] = useState<SemanticTab>("tables");
   const [catalog, setCatalog] = useState<SemanticBundlePayload | null>(null);
   const [datasources, setDatasources] = useState<DatasourceItem[]>([]);
-  const [dsFilter, setDsFilter] = useState("");
+  const [dsFilter, setDsFilter] = useState(initialDatasourceId ?? "");
+  const [statusFilter, setStatusFilter] = useState(initialStatus ?? "all");
   const [domainFilter, setDomainFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -65,6 +92,7 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
 
   // Table editor modal
   const [editingTable, setEditingTable] = useState<SemanticTableFull | null>(null);
+  const [tablePartitionEnabled, setTablePartitionEnabled] = useState(false);
 
   // Metric editor modal
   const [editingMetric, setEditingMetric] = useState<SemanticMetricItem | null>(null);
@@ -100,6 +128,11 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
       setLoading(false);
     }
   }, [domainFilter, dsFilter]);
+
+  useEffect(() => {
+    if (initialDatasourceId !== undefined) setDsFilter(initialDatasourceId);
+    if (initialStatus !== undefined) setStatusFilter(initialStatus || "all");
+  }, [initialDatasourceId, initialStatus]);
 
   useEffect(() => {
     void load();
@@ -208,6 +241,47 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
     }
   }
 
+  async function handleCertifyMetric(metricName: string) {
+    try {
+      await api.certifySemanticMetric(metricName);
+      onToast(`指标「${metricName}」已晋升为已认证 (certified)。`);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "指标认证失败。");
+    }
+  }
+
+  async function handleCertifyTerm(term: SemanticTermItem) {
+    try {
+      await api.upsertSemanticTerm({ ...term, status: "certified" });
+      onToast(`术语「${term.name}」已晋升为已认证 (certified)。`);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "术语认证失败。");
+    }
+  }
+
+  async function handleCertifyFewShot(shot: SemanticFewShotItem) {
+    try {
+      await api.upsertSemanticFewShot({ ...shot, status: "certified" });
+      onToast("问答样例已晋升为已认证 (certified)。");
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "样例认证失败。");
+    }
+  }
+
+  async function handleToggleRuleStatus(rule: SemanticRuleItem) {
+    const nextStatus = rule.status === "active" ? "inactive" : "active";
+    try {
+      await api.upsertSemanticRule({ ...rule, status: nextStatus });
+      onToast(`规则「${rule.rule_key}」已${nextStatus === "active" ? "启用" : "停用"}。`);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "切换规则状态失败。");
+    }
+  }
+
   async function handleDeleteTable(tableId: string, fqn: string) {
     if (!window.confirm(`确认删除语义表「${fqn}」及其列与值锚点？`)) return;
     try {
@@ -304,12 +378,23 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
     }
   }
 
-  const tables = catalog?.tables ?? [];
-  const metrics = catalog?.metrics ?? [];
-  const terms = catalog?.terms ?? [];
+  const allTables = catalog?.tables ?? [];
+  const tables =
+    statusFilter === "all" ? allTables : allTables.filter((t) => t.status === statusFilter);
+  const allMetrics = catalog?.metrics ?? [];
+  const metrics =
+    statusFilter === "all" ? allMetrics : allMetrics.filter((m) => m.status === statusFilter);
+  const allTerms = catalog?.terms ?? [];
+  const terms =
+    statusFilter === "all" ? allTerms : allTerms.filter((t) => t.status === statusFilter);
   const rules = catalog?.rules ?? [];
-  const fewshots = catalog?.fewshots ?? [];
+  const allFewshots = catalog?.fewshots ?? [];
+  const fewshots =
+    statusFilter === "all" ? allFewshots : allFewshots.filter((s) => s.status === statusFilter);
   const anchors = catalog?.value_anchors ?? [];
+  const anchorSelectedTable = editingAnchor
+    ? allTables.find((t) => t.table_fqn === editingAnchor.table_fqn)
+    : undefined;
 
   return (
     <div className="space-y-4">
@@ -333,6 +418,18 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
                 {d.name} ({d.dialect})
               </option>
             ))}
+          </select>
+          <select
+            aria-label="语义状态筛选"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
+          >
+            <option value="all">全部状态</option>
+            <option value="draft">草稿 (draft)</option>
+            <option value="certified">已认证 (certified)</option>
+            <option value="incompatible">冲突待复核 (incompatible)</option>
+            <option value="deprecated">已废弃 (deprecated)</option>
           </select>
           <input
             value={domainFilter}
@@ -431,7 +528,8 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
           <div className="flex justify-end">
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                setTablePartitionEnabled(false);
                 setEditingTable({
                   datasource_id: datasources[0]?.id ?? "default",
                   dialect: datasources[0]?.dialect ?? "doris",
@@ -443,12 +541,12 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
                   primary_key: [],
                   partition_column: null,
                   partition_format: "date",
-                  max_partition_span_days: 90,
+                  max_partition_span_days: null,
                   status: "draft",
                   metadata_json: {},
                   columns: [],
-                })
-              }
+                });
+              }}
               className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -478,13 +576,9 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
                             {t.dialect}
                           </span>
                           <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                              t.status === "certified"
-                                ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]"
-                                : "bg-amber-50 text-amber-800"
-                            }`}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${SEMANTIC_STATUS_META[t.status].cls}`}
                           >
-                            {t.status}
+                            {SEMANTIC_STATUS_META[t.status].label}
                           </span>
                           {domainTag ? (
                             <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
@@ -510,12 +604,16 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
                             className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-primary)]"
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>认证</span>
+                            <span>{t.status === "incompatible" ? "重新认证" : "认证"}</span>
                           </button>
                         ) : null}
                         <button
                           type="button"
-                          onClick={() => setEditingTable(structuredClone(t))}
+                          onClick={() => {
+                            const cloned = structuredClone(t);
+                            setTablePartitionEnabled(Boolean(cloned.partition_column));
+                            setEditingTable(cloned);
+                          }}
                           className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1 text-[11px]"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
@@ -554,7 +652,7 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
                   synonyms: [],
                   expression: "",
                   additivity: "additive",
-                  unit: "USD",
+                  unit: null,
                   routes: [],
                   domain: domainFilter.trim() || null,
                   status: "certified",
@@ -581,19 +679,34 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
                       <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px]">
                         {m.additivity}
                       </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${SEMANTIC_STATUS_META[m.status].cls}`}
+                      >
+                        {SEMANTIC_STATUS_META[m.status].label}
+                      </span>
                     </div>
                     <div className="mt-1 font-mono text-[11px] text-[var(--accent-primary)]">
                       {m.expression}
                     </div>
                     <div className="mt-1 text-[11px] text-[var(--text-muted)]">
-                      路由数：{m.routes.length} · 主题：{m.domain || "通用"} · 状态：{m.status}
+                      路由数：{m.routes.length} · 主题：{m.domain || "通用"}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-2">
+                    {m.status !== "certified" ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleCertifyMetric(m.name)}
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-teal-200 bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--accent-primary)]"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>{m.status === "incompatible" ? "重新认证" : "认证"}</span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => setEditingMetric(structuredClone(m))}
-                      className="text-[var(--accent-primary)] hover:underline"
+                      className="whitespace-nowrap text-[var(--accent-primary)] hover:underline"
                     >
                       编辑
                     </button>
@@ -647,19 +760,36 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
               <div key={t.id ?? t.name} className="dp-card rounded-2xl p-4 text-xs">
                 <div className="flex items-start justify-between">
                   <div>
-                    <div className="font-semibold text-[var(--text-primary)]">
-                      {t.display_name || t.name} ({t.name})
+                    <div className="flex flex-wrap items-center gap-2 font-semibold text-[var(--text-primary)]">
+                      <span>
+                        {t.display_name || t.name} ({t.name})
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${SEMANTIC_STATUS_META[t.status].cls}`}
+                      >
+                        {SEMANTIC_STATUS_META[t.status].label}
+                      </span>
                     </div>
                     <p className="mt-1 text-[var(--text-secondary)]">{t.description}</p>
                     <div className="mt-1 text-[11px] text-[var(--text-muted)]">
                       同义词：{t.synonyms.join(", ") || "—"}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-2">
+                    {t.status !== "certified" ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleCertifyTerm(t)}
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-teal-200 bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--accent-primary)]"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>{t.status === "incompatible" ? "重新认证" : "认证"}</span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => setEditingTerm(structuredClone(t))}
-                      className="text-[var(--accent-primary)] hover:underline"
+                      className="whitespace-nowrap text-[var(--accent-primary)] hover:underline"
                     >
                       编辑
                     </button>
@@ -728,6 +858,11 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
                       >
                         {r.severity}
                       </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${ACTIVE_STATUS_META[r.status].cls}`}
+                      >
+                        {ACTIVE_STATUS_META[r.status].label}
+                      </span>
                     </div>
                     <p className="mt-1 whitespace-pre-wrap text-[var(--text-secondary)]">
                       {r.rule_body}
@@ -736,11 +871,18 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
                       适用表：{r.applies_to_tables.join(", ") || "全局"}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleRuleStatus(r)}
+                      className="whitespace-nowrap rounded-lg border border-[var(--border-hairline)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                    >
+                      {r.status === "active" ? "停用" : "启用"}
+                    </button>
                     <button
                       type="button"
                       onClick={() => setEditingRule(structuredClone(r))}
-                      className="text-[var(--accent-primary)] hover:underline"
+                      className="whitespace-nowrap text-[var(--accent-primary)] hover:underline"
                     >
                       编辑
                     </button>
@@ -793,18 +935,35 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
               <div key={s.id ?? s.question} className="dp-card rounded-2xl p-4 text-xs">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-[var(--text-primary)]">
-                      [{s.dialect}] {s.question}
+                    <div className="flex flex-wrap items-center gap-2 font-semibold text-[var(--text-primary)]">
+                      <span>
+                        [{s.dialect}] {s.question}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${SEMANTIC_STATUS_META[s.status].cls}`}
+                      >
+                        {SEMANTIC_STATUS_META[s.status].label}
+                      </span>
                     </div>
                     <pre className="mt-2 overflow-x-auto whitespace-pre-wrap rounded-xl bg-slate-900 p-2.5 font-mono text-[11px] text-slate-100">
                       {s.sql}
                     </pre>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
+                    {s.status !== "certified" ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleCertifyFewShot(s)}
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-teal-200 bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--accent-primary)]"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>{s.status === "incompatible" ? "重新认证" : "认证"}</span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => setEditingShot(structuredClone(s))}
-                      className="text-[var(--accent-primary)] hover:underline"
+                      className="whitespace-nowrap text-[var(--accent-primary)] hover:underline"
                     >
                       编辑
                     </button>
@@ -832,19 +991,26 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
       {/* Tab 6: Value Anchors */}
       {!loading && subTab === "anchors" ? (
         <div className="space-y-3">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200/70 bg-[var(--accent-soft)]/50 px-3.5 py-2.5 text-xs text-teal-950">
+            <span>
+              <strong>值锚点说明：</strong>把业务大白话映射成库里的真实编码（例如提问「美国」↔ 库中{" "}
+              <code className="rounded bg-white/80 px-1 font-mono">country_code = &apos;US&apos;</code>
+              ，或「视频素材」↔{" "}
+              <code className="rounded bg-white/80 px-1 font-mono">asset_type = 2</code>
+              ），防止 AI 拼错条件查出空结果。
+            </span>
             <button
               type="button"
               onClick={() =>
                 setEditingAnchor({
-                  table_fqn: tables[0]?.table_fqn ?? "",
+                  table_fqn: allTables[0]?.table_fqn ?? "",
                   column_name: "",
                   raw_value: "",
                   display_label: "",
                   frequency: 100,
                 })
               }
-              className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-white"
+              className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-white"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>新增值锚点</span>
@@ -1048,61 +1214,121 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
               placeholder="大白话业务说明与口径提示"
               className="w-full rounded-xl border border-[var(--border-hairline)] p-2.5"
             />
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              <select
-                value={editingTable.table_role}
-                onChange={(e) =>
-                  setEditingTable({
-                    ...editingTable,
-                    table_role: e.target.value as "fact" | "dimension",
-                  })
-                }
-                className="rounded-xl border border-[var(--border-hairline)] px-2 py-1.5"
-              >
-                <option value="fact">事实表 (fact)</option>
-                <option value="dimension">维表 (dimension)</option>
-              </select>
-              <input
-                value={editingTable.partition_column ?? ""}
-                onChange={(e) =>
-                  setEditingTable({
-                    ...editingTable,
-                    partition_column: e.target.value.trim() || null,
-                  })
-                }
-                placeholder="分区列（如 stat_date）"
-                className="rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5 font-mono"
-              />
-              <select
-                value={editingTable.partition_format}
-                onChange={(e) =>
-                  setEditingTable({
-                    ...editingTable,
-                    partition_format: e.target.value as "date" | "int_yyyymmdd",
-                  })
-                }
-                className="rounded-xl border border-[var(--border-hairline)] px-2 py-1.5"
-              >
-                <option value="date">DATE / YYYY-MM-DD</option>
-                <option value="int_yyyymmdd">INT YYYYMMDD</option>
-              </select>
-              <input
-                type="number"
-                value={editingTable.max_partition_span_days ?? 90}
-                onChange={(e) =>
-                  setEditingTable({
-                    ...editingTable,
-                    max_partition_span_days: Number(e.target.value) || 90,
-                  })
-                }
-                placeholder="最大跨度天数"
-                className="rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5"
-              />
+            <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
+              <div>
+                <FieldHint
+                  label="表角色分类"
+                  hint="事实表：按天/事件持续增长的流水与指标表（如消耗、订单）；维表：相对稳定的字典/属性表（如国家、项目）。护栏会禁止两张事实表直接关联以防数据翻倍。"
+                />
+                <select
+                  value={editingTable.table_role}
+                  onChange={(e) => {
+                    const role = e.target.value as "fact" | "dimension";
+                    if (role === "dimension" && !editingTable.partition_column) {
+                      setTablePartitionEnabled(false);
+                    }
+                    setEditingTable({
+                      ...editingTable,
+                      table_role: role,
+                      ...(role === "dimension" && !editingTable.partition_column
+                        ? { partition_column: null, max_partition_span_days: null }
+                        : {}),
+                    });
+                  }}
+                  className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] bg-white px-2.5 py-1.5 sm:w-56"
+                >
+                  <option value="fact">事实表 (fact)</option>
+                  <option value="dimension">维表 (dimension)</option>
+                </select>
+              </div>
+
+              <div className="border-t border-[var(--border-hairline)] pt-2.5">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+                  <input
+                    type="checkbox"
+                    checked={tablePartitionEnabled}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setTablePartitionEnabled(on);
+                      if (!on) {
+                        setEditingTable({
+                          ...editingTable,
+                          partition_column: null,
+                          max_partition_span_days: null,
+                        });
+                      }
+                    }}
+                  />
+                  <span>开启大表时间/分区范围保护（可选）</span>
+                </label>
+                <p className="mt-0.5 pl-5 text-[10px] text-[var(--text-muted)]">
+                  维表和小表无需开启。开启后，护栏会要求 SQL 带上该日期列的过滤条件（兼容 Doris 分区大表与 MySQL 带日期索引的大表）。
+                </p>
+
+                {tablePartitionEnabled ? (
+                  <div className="mt-2.5 grid grid-cols-1 gap-2.5 pl-5 sm:grid-cols-3">
+                    <div>
+                      <FieldHint label="时间/分区列" hint="从当前表字段选择" />
+                      <ColumnSingleSelect
+                        columns={editingTable.columns}
+                        value={editingTable.partition_column ?? ""}
+                        onChange={(col) =>
+                          setEditingTable({
+                            ...editingTable,
+                            partition_column: col || null,
+                          })
+                        }
+                        className="mt-1"
+                      />
+                    </div>
+                    <div>
+                      <FieldHint label="日期格式" />
+                      <select
+                        value={editingTable.partition_format}
+                        onChange={(e) =>
+                          setEditingTable({
+                            ...editingTable,
+                            partition_format: e.target.value as "date" | "int_yyyymmdd",
+                          })
+                        }
+                        className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] bg-white px-2 py-1.5"
+                      >
+                        <option value="date">日期 (YYYY-MM-DD)</option>
+                        <option value="int_yyyymmdd">整数 (YYYYMMDD)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <FieldHint label="最大查询跨度（天）" optional hint="留空则不限制天数" />
+                      <input
+                        type="number"
+                        min={1}
+                        value={editingTable.max_partition_span_days ?? ""}
+                        onChange={(e) =>
+                          setEditingTable({
+                            ...editingTable,
+                            max_partition_span_days: e.target.value
+                              ? Number(e.target.value)
+                              : null,
+                          })
+                        }
+                        placeholder="留空不限（建议大表填 90）"
+                        className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] bg-white px-2.5 py-1.5 font-mono"
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </div>
             </div>
 
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold">字段列表 ({editingTable.columns.length})</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-semibold">字段列表 ({editingTable.columns.length})</span>
+                  <p className="text-[10px] text-[var(--text-muted)]">
+                    可加性说明：<strong>维度</strong>（分组标签不求和） · <strong>可加</strong>（跨天跨国家直接 SUM） ·{" "}
+                    <strong>半可加</strong>（同日可加、跨天禁 SUM，如活跃人数/余额） · <strong>不可加</strong>（CTR/ROAS 等比率禁 SUM/AVG）。
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() =>
@@ -1286,37 +1512,65 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
               placeholder="计算公式，如 SUM(cost_micros)/1000000.0"
               className="w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5 font-mono"
             />
-            <div className="grid grid-cols-3 gap-2">
-              <select
-                value={editingMetric.additivity}
-                onChange={(e) =>
-                  setEditingMetric({
-                    ...editingMetric,
-                    additivity: e.target.value as Additivity,
-                  })
-                }
-                className="rounded-xl border border-[var(--border-hairline)] px-2 py-1.5"
-              >
-                <option value="additive">可加 (additive)</option>
-                <option value="semi_additive">半可加 (semi_additive)</option>
-                <option value="non_additive">不可加 (non_additive)</option>
-              </select>
-              <input
-                value={editingMetric.unit ?? ""}
-                onChange={(e) =>
-                  setEditingMetric({ ...editingMetric, unit: e.target.value || null })
-                }
-                placeholder="单位(USD/%)"
-                className="rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5"
-              />
-              <input
-                value={editingMetric.domain ?? ""}
-                onChange={(e) =>
-                  setEditingMetric({ ...editingMetric, domain: e.target.value || null })
-                }
-                placeholder="主题标签(可选)"
-                className="rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5"
-              />
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <FieldHint label="可加性类型" hint="比率选不可加，人数快照选半可加" />
+                <select
+                  value={editingMetric.additivity}
+                  onChange={(e) =>
+                    setEditingMetric({
+                      ...editingMetric,
+                      additivity: e.target.value as Additivity,
+                    })
+                  }
+                  className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] px-2 py-1.5"
+                >
+                  <option value="additive">可加 (additive)</option>
+                  <option value="semi_additive">半可加 (semi_additive)</option>
+                  <option value="non_additive">不可加 (non_additive)</option>
+                </select>
+              </div>
+              <div>
+                <FieldHint label="展示单位" optional hint="如 元 / USD / % / 人，可留空" />
+                <input
+                  value={editingMetric.unit ?? ""}
+                  onChange={(e) =>
+                    setEditingMetric({ ...editingMetric, unit: e.target.value || null })
+                  }
+                  placeholder="留空无单位，或填 元 / USD / %"
+                  className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <FieldHint label="主题标签" optional hint="便于按模块筛选导出" />
+                <input
+                  value={editingMetric.domain ?? ""}
+                  onChange={(e) =>
+                    setEditingMetric({ ...editingMetric, domain: e.target.value || null })
+                  }
+                  placeholder="如 realtime / iaa"
+                  className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <FieldHint label="认证状态" hint="冲突待复核不会参与 AI 检索，核对公式后切回已认证" />
+                <select
+                  aria-label="指标认证状态"
+                  value={editingMetric.status}
+                  onChange={(e) =>
+                    setEditingMetric({
+                      ...editingMetric,
+                      status: e.target.value as SemanticStatus,
+                    })
+                  }
+                  className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] px-2 py-1.5"
+                >
+                  <option value="certified">已认证 (certified)</option>
+                  <option value="draft">草稿 (draft)</option>
+                  <option value="incompatible">冲突待复核 (incompatible)</option>
+                  <option value="deprecated">已废弃 (deprecated)</option>
+                </select>
+              </div>
             </div>
             <textarea
               rows={2}
@@ -1327,7 +1581,10 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
             />
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <span className="font-medium">适用数据表路由 routes[]</span>
+                <FieldHint
+                  label="适用数据表路由 routes[]"
+                  hint="告诉 AI 该指标可以从哪几张已录入表查询，以及适用场景与优先级"
+                />
                 <button
                   type="button"
                   onClick={() =>
@@ -1339,26 +1596,28 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
                       ],
                     })
                   }
-                  className="text-[var(--accent-primary)] hover:underline"
+                  className="shrink-0 text-[var(--accent-primary)] hover:underline"
                 >
                   + 添加路由
                 </button>
               </div>
               {editingMetric.routes.map((rt, i) => (
-                <div key={i} className="grid grid-cols-12 gap-1.5">
-                  <input
-                    value={rt.table_fqn}
-                    onChange={(e) =>
-                      setEditingMetric({
-                        ...editingMetric,
-                        routes: editingMetric.routes.map((r, idx) =>
-                          idx === i ? { ...r, table_fqn: e.target.value } : r,
-                        ),
-                      })
-                    }
-                    placeholder="表全名"
-                    className="col-span-5 rounded border border-[var(--border-hairline)] px-2 py-1 font-mono"
-                  />
+                <div key={i} className="grid grid-cols-12 items-center gap-1.5">
+                  <div className="col-span-6">
+                    <SearchableTableSelect
+                      tables={allTables}
+                      value={rt.table_fqn}
+                      onChange={(fqn) =>
+                        setEditingMetric({
+                          ...editingMetric,
+                          routes: editingMetric.routes.map((r, idx) =>
+                            idx === i ? { ...r, table_fqn: fqn } : r,
+                          ),
+                        })
+                      }
+                      placeholder="选择数据表..."
+                    />
+                  </div>
                   <input
                     value={rt.notes}
                     onChange={(e) =>
@@ -1369,8 +1628,8 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
                         ),
                       })
                     }
-                    placeholder="路由适用说明"
-                    className="col-span-6 rounded border border-[var(--border-hairline)] px-2 py-1"
+                    placeholder="适用场景说明（如近7日实时）"
+                    className="col-span-5 rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5"
                   />
                   <button
                     type="button"
@@ -1442,6 +1701,22 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
               placeholder="同义词（逗号分隔）"
               className="w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5"
             />
+            <div>
+              <FieldHint label="认证状态" />
+              <select
+                aria-label="术语认证状态"
+                value={editingTerm.status}
+                onChange={(e) =>
+                  setEditingTerm({ ...editingTerm, status: e.target.value as SemanticStatus })
+                }
+                className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5 sm:w-56"
+              >
+                <option value="certified">已认证 (certified)</option>
+                <option value="draft">草稿 (draft)</option>
+                <option value="incompatible">冲突待复核 (incompatible)</option>
+                <option value="deprecated">已废弃 (deprecated)</option>
+              </select>
+            </div>
             <textarea
               rows={3}
               value={editingTerm.description}
@@ -1497,29 +1772,59 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
                 className="rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={editingRule.severity}
-                onChange={(e) =>
-                  setEditingRule({
-                    ...editingRule,
-                    severity: e.target.value as "info" | "warning" | "error",
-                  })
-                }
-                className="rounded-xl border border-[var(--border-hairline)] px-2 py-1.5"
-              >
-                <option value="error">严重禁令 (error)</option>
-                <option value="warning">注意事项 (warning)</option>
-                <option value="info">背景说明 (info)</option>
-              </select>
-              <input
-                value={editingRule.applies_to_tables.join(", ")}
-                onChange={(e) =>
-                  setEditingRule({ ...editingRule, applies_to_tables: splitCsv(e.target.value) })
-                }
-                placeholder="适用表（逗号分隔）"
-                className="rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5 font-mono"
-              />
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <FieldHint
+                  label="严重级别"
+                  hint="提示词与 Deep 模式 Self-Judge 复核的权重标签（非底层 SQL 语法硬拦截）：严重禁令(error)=红线口径违背即算错；注意事项(warning)=需在结论注明风险；背景说明(info)=业务背景参考。"
+                />
+                <select
+                  value={editingRule.severity}
+                  onChange={(e) =>
+                    setEditingRule({
+                      ...editingRule,
+                      severity: e.target.value as "info" | "warning" | "error",
+                    })
+                  }
+                  className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5"
+                >
+                  <option value="error">严重禁令 (error)</option>
+                  <option value="warning">注意事项 (warning)</option>
+                  <option value="info">背景说明 (info)</option>
+                </select>
+              </div>
+              <div>
+                <FieldHint label="启用状态" hint="停用后不再注入提示词与 Self-Judge 复核" />
+                <select
+                  aria-label="规则启用状态"
+                  value={editingRule.status}
+                  onChange={(e) =>
+                    setEditingRule({
+                      ...editingRule,
+                      status: e.target.value as "active" | "inactive" | "deprecated",
+                    })
+                  }
+                  className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5"
+                >
+                  <option value="active">生效中 (active)</option>
+                  <option value="inactive">已停用 (inactive)</option>
+                  <option value="deprecated">已废弃 (deprecated)</option>
+                </select>
+              </div>
+            </div>
+            <div className="space-y-2.5">
+              <div>
+                <FieldHint label="适用数据表" optional hint="留空表示对所有业务查询生效" />
+                <div className="mt-1">
+                  <SearchableTableMultiSelect
+                    tables={allTables}
+                    values={editingRule.applies_to_tables}
+                    onChange={(next) =>
+                      setEditingRule({ ...editingRule, applies_to_tables: next })
+                    }
+                  />
+                </div>
+              </div>
             </div>
             <textarea
               required
@@ -1568,23 +1873,49 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
               placeholder="业务提问示例"
               className="w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5"
             />
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={editingShot.dialect}
-                onChange={(e) => setEditingShot({ ...editingShot, dialect: e.target.value })}
-                className="rounded-xl border border-[var(--border-hairline)] px-2 py-1.5"
-              >
-                <option value="doris">doris</option>
-                <option value="mysql">mysql</option>
-              </select>
-              <input
-                value={editingShot.referenced_tables.join(", ")}
-                onChange={(e) =>
-                  setEditingShot({ ...editingShot, referenced_tables: splitCsv(e.target.value) })
-                }
-                placeholder="涉及表（逗号分隔）"
-                className="rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5 font-mono"
-              />
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <FieldHint label="SQL 方言" />
+                <select
+                  value={editingShot.dialect}
+                  onChange={(e) => setEditingShot({ ...editingShot, dialect: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] px-2 py-1.5"
+                >
+                  <option value="doris">doris</option>
+                  <option value="mysql">mysql</option>
+                </select>
+              </div>
+              <div>
+                <FieldHint label="认证状态" />
+                <select
+                  aria-label="样例认证状态"
+                  value={editingShot.status}
+                  onChange={(e) =>
+                    setEditingShot({ ...editingShot, status: e.target.value as SemanticStatus })
+                  }
+                  className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] px-2 py-1.5"
+                >
+                  <option value="certified">已认证 (certified)</option>
+                  <option value="draft">草稿 (draft)</option>
+                  <option value="incompatible">冲突待复核 (incompatible)</option>
+                  <option value="deprecated">已废弃 (deprecated)</option>
+                </select>
+              </div>
+            </div>
+            <div className="space-y-2.5">
+              <div>
+                <FieldHint label="涉及数据表" hint="从已录入语义表多选，用于检索精准召回" />
+                <div className="mt-1">
+                  <SearchableTableMultiSelect
+                    tables={allTables}
+                    values={editingShot.referenced_tables}
+                    onChange={(next) =>
+                      setEditingShot({ ...editingShot, referenced_tables: next })
+                    }
+                    placeholder="选择此示例用到的表..."
+                  />
+                </div>
+              </div>
             </div>
             <textarea
               required
@@ -1632,35 +1963,51 @@ export function SemanticCatalogPanel({ onToast }: SemanticCatalogPanelProps) {
             className="dp-popover w-full max-w-md space-y-2.5 rounded-2xl p-5 text-xs"
           >
             <h3 className="text-sm font-semibold">新增值锚点别名映射</h3>
-            <input
-              required
-              value={editingAnchor.table_fqn}
-              onChange={(e) => setEditingAnchor({ ...editingAnchor, table_fqn: e.target.value })}
-              placeholder="表全名"
-              className="w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5 font-mono"
-            />
-            <input
-              required
-              value={editingAnchor.column_name}
-              onChange={(e) => setEditingAnchor({ ...editingAnchor, column_name: e.target.value })}
-              placeholder="列名（如 country_code）"
-              className="w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5 font-mono"
-            />
-            <input
-              required
-              value={editingAnchor.raw_value}
-              onChange={(e) => setEditingAnchor({ ...editingAnchor, raw_value: e.target.value })}
-              placeholder="库中原始值（如 US）"
-              className="w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5 font-mono"
-            />
-            <input
-              value={editingAnchor.display_label ?? ""}
-              onChange={(e) =>
-                setEditingAnchor({ ...editingAnchor, display_label: e.target.value || null })
-              }
-              placeholder="中文业务别名（如 美国）"
-              className="w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5"
-            />
+            <p className="rounded-lg bg-[var(--accent-soft)]/50 px-2.5 py-1.5 text-[11px] text-teal-950">
+              把业务口语（如「美国」）映射到库中实际存储编码（如 <code className="font-mono">US</code>），帮助 AI 写准 WHERE 条件。
+            </p>
+            <div>
+              <FieldHint label="所属数据表" />
+              <SearchableTableSelect
+                tables={allTables}
+                value={editingAnchor.table_fqn}
+                onChange={(fqn) =>
+                  setEditingAnchor({ ...editingAnchor, table_fqn: fqn, column_name: "" })
+                }
+                className="mt-1"
+              />
+            </div>
+            <div>
+              <FieldHint label="所属列名" hint="选表后自动带出该表字段" />
+              <ColumnSingleSelect
+                columns={anchorSelectedTable?.columns ?? []}
+                value={editingAnchor.column_name}
+                onChange={(col) => setEditingAnchor({ ...editingAnchor, column_name: col })}
+                placeholder="选择枚举列名（如 country_code）"
+                className="mt-1"
+              />
+            </div>
+            <div>
+              <FieldHint label="库中原始值" />
+              <input
+                required
+                value={editingAnchor.raw_value}
+                onChange={(e) => setEditingAnchor({ ...editingAnchor, raw_value: e.target.value })}
+                placeholder="例如：US 或 2"
+                className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5 font-mono"
+              />
+            </div>
+            <div>
+              <FieldHint label="中文业务别名" optional />
+              <input
+                value={editingAnchor.display_label ?? ""}
+                onChange={(e) =>
+                  setEditingAnchor({ ...editingAnchor, display_label: e.target.value || null })
+                }
+                placeholder="例如：美国 或 视频素材"
+                className="mt-1 w-full rounded-xl border border-[var(--border-hairline)] px-2.5 py-1.5"
+              />
+            </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"

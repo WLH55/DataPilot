@@ -20,7 +20,6 @@ from datapilot.db.datasources import DatasourceRepository
 from datapilot.db.llm_configs import LlmConfigRepository
 from datapilot.llm import LlmRouter, LlmSettings
 from datapilot.memory.lineage import LineageManager
-from datapilot.memory.preferences import PreferenceManager
 from datapilot.observability.audit import AuditStore
 from datapilot.semantic.store import SemanticStore
 
@@ -33,7 +32,6 @@ class WorkbenchRuntime:
     store: WorkbenchStore
     auth_provider: AuthProvider
     orchestrator: Any = None
-    preference_manager: PreferenceManager | None = None
     lineage_manager: LineageManager | None = None
     audit_store: AuditStore | None = None
     semantic_store: SemanticStore | SemanticStoreProtocol | None = None

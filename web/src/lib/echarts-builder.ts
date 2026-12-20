@@ -12,7 +12,6 @@ export const CHART_PALETTE = [
   "#475569",
 ] as const;
 
-const HEATMAP_PALETTE = ["#F0FDFA", "#99F6E4", "#2DD4BF", "#0F766E", "#115E59"] as const;
 const TEXT_PRIMARY = "#0F172A";
 const TEXT_SECONDARY = "#475569";
 const TEXT_MUTED = "#64748B";
@@ -49,13 +48,6 @@ export const CHART_TYPE_META: Record<ChartType, ChartTypeMeta> = {
     icon: "Layers",
     category: "composition",
   },
-  stacked_area: {
-    type: "stacked_area",
-    label: "堆叠面积图",
-    shortLabel: "面积",
-    icon: "AreaChart",
-    category: "trend",
-  },
   pie: {
     type: "pie",
     label: "饼图",
@@ -69,34 +61,6 @@ export const CHART_TYPE_META: Record<ChartType, ChartTypeMeta> = {
     shortLabel: "双轴",
     icon: "TrendingUp",
     category: "comparison",
-  },
-  funnel: {
-    type: "funnel",
-    label: "漏斗图",
-    shortLabel: "漏斗",
-    icon: "Filter",
-    category: "composition",
-  },
-  waterfall: {
-    type: "waterfall",
-    label: "瀑布图",
-    shortLabel: "瀑布",
-    icon: "SlidersHorizontal",
-    category: "composition",
-  },
-  heatmap: {
-    type: "heatmap",
-    label: "热力图",
-    shortLabel: "热力",
-    icon: "Grid3X3",
-    category: "relationship",
-  },
-  scatter: {
-    type: "scatter",
-    label: "散点图",
-    shortLabel: "散点",
-    icon: "ScatterChart",
-    category: "relationship",
   },
   table: {
     type: "table",
@@ -332,7 +296,7 @@ function buildCategorySeriesData(
 }
 
 function buildCartesianOption(
-  chartType: "line" | "bar" | "stacked_bar" | "stacked_area",
+  chartType: "line" | "bar" | "stacked_bar",
   spec: ChartSpec,
   rows: readonly DataRow[],
   showTitle: boolean,
@@ -342,8 +306,8 @@ function buildCartesianOption(
   const topPadding = showTitle ? (spec.note ? 62 : 48) : 20;
   const bottomPadding = showLegend ? 46 : 24;
 
-  const isLine = chartType === "line" || chartType === "stacked_area";
-  const isStacked = chartType === "stacked_bar" || chartType === "stacked_area";
+  const isLine = chartType === "line";
+  const isStacked = chartType === "stacked_bar";
 
   const series: SeriesOption[] = seriesList.map((entry) =>
     isLine
@@ -351,8 +315,6 @@ function buildCartesianOption(
           name: entry.name,
           type: "line",
           data: entry.values,
-          stack: isStacked ? "total" : undefined,
-          areaStyle: chartType === "stacked_area" ? { opacity: 0.26 } : undefined,
           smooth: false,
           symbol: "circle",
           symbolSize: 5,
@@ -569,351 +531,6 @@ function buildDualAxisOption(
   };
 }
 
-function buildFunnelOption(
-  spec: ChartSpec,
-  rows: readonly DataRow[],
-  showTitle: boolean,
-): EChartsOption {
-  const xKey = spec.encodings.x ?? "";
-  const yKey = spec.encodings.y[0] ?? "";
-  const data = rows.map((row, idx) => ({
-    name: xKey ? toPlainText(row[xKey]) : `步骤 ${idx + 1}`,
-    value: toFiniteNumber(row[yKey]) ?? 0,
-  }));
-
-  return {
-    ...buildBaseOption(spec, showTitle, "item"),
-    legend: {
-      bottom: 6,
-      type: "scroll",
-      textStyle: { color: TEXT_SECONDARY, fontSize: 12 },
-    },
-    series: [
-      {
-        name: toPlainText(yKey || spec.title),
-        type: "funnel",
-        left: "12%",
-        right: "12%",
-        top: showTitle ? 56 : 20,
-        bottom: 48,
-        minSize: "14%",
-        maxSize: "100%",
-        sort: "none",
-        gap: 3,
-        itemStyle: {
-          borderColor: "#FFFFFF",
-          borderWidth: 1.5,
-        },
-        label: {
-          show: true,
-          position: "inside",
-          color: "#FFFFFF",
-          fontSize: 12,
-          formatter: "{b}: {c}",
-        },
-        data,
-      },
-    ],
-  };
-}
-
-function buildWaterfallOption(
-  spec: ChartSpec,
-  rows: readonly DataRow[],
-  showTitle: boolean,
-): EChartsOption {
-  const xKey = spec.encodings.x ?? "";
-  const yKey = spec.encodings.y[0] ?? "";
-  const categories = rows.map((row, idx) => (xKey ? toPlainText(row[xKey]) : `项 ${idx + 1}`));
-  const baseValues: (number | null)[] = [];
-  const positiveValues: (number | null)[] = [];
-  const negativeValues: (number | null)[] = [];
-
-  let running = 0;
-  for (const row of rows) {
-    const delta = toFiniteNumber(row[yKey]) ?? 0;
-    if (delta >= 0) {
-      baseValues.push(running);
-      positiveValues.push(delta);
-      negativeValues.push(null);
-    } else {
-      const next = running + delta;
-      if (next >= 0) {
-        baseValues.push(next);
-        positiveValues.push(null);
-        negativeValues.push(Math.abs(delta));
-      } else {
-        baseValues.push(running < 0 ? running : 0);
-        positiveValues.push(null);
-        negativeValues.push(delta);
-      }
-    }
-    running += delta;
-  }
-
-  const topPadding = showTitle ? (spec.note ? 62 : 48) : 20;
-  return {
-    ...buildBaseOption(spec, showTitle, "axis"),
-    tooltip: {
-      trigger: "axis",
-      renderMode: "richText",
-      confine: true,
-      axisPointer: { type: "shadow" },
-      backgroundColor: "#FFFFFF",
-      borderColor: BORDER_HAIRLINE,
-      borderWidth: 1,
-      textStyle: { color: TEXT_PRIMARY, fontSize: 12 },
-    },
-    legend: {
-      bottom: 6,
-      data: ["正向增幅", "负向扣减"],
-      textStyle: { color: TEXT_SECONDARY, fontSize: 12 },
-    },
-    grid: {
-      top: topPadding,
-      left: 16,
-      right: 20,
-      bottom: 46,
-      containLabel: true,
-    },
-    xAxis: {
-      type: "category",
-      data: categories,
-      axisLine: { lineStyle: { color: BORDER_HAIRLINE } },
-      axisTick: { show: false },
-      axisLabel: { color: TEXT_MUTED, fontSize: 11 },
-    },
-    yAxis: {
-      type: "value",
-      splitLine: { lineStyle: { color: BORDER_HAIRLINE, type: "dashed" } },
-      axisLabel: {
-        color: TEXT_MUTED,
-        fontSize: 11,
-        fontFamily: MONO_FONT,
-        formatter: (val: number) => formatCompactAxisNumber(val),
-      },
-    },
-    series: [
-      {
-        name: "基准偏移",
-        type: "bar",
-        stack: "waterfall",
-        silent: true,
-        tooltip: { show: false },
-        itemStyle: { borderColor: "transparent", color: "transparent" },
-        emphasis: { itemStyle: { borderColor: "transparent", color: "transparent" } },
-        data: baseValues,
-      },
-      {
-        name: "正向增幅",
-        type: "bar",
-        stack: "waterfall",
-        barMaxWidth: 36,
-        itemStyle: { color: CHART_PALETTE[0], borderRadius: [3, 3, 0, 0] },
-        data: positiveValues,
-      },
-      {
-        name: "负向扣减",
-        type: "bar",
-        stack: "waterfall",
-        barMaxWidth: 36,
-        itemStyle: { color: CHART_PALETTE[3], borderRadius: [0, 0, 3, 3] },
-        data: negativeValues,
-      },
-    ],
-  };
-}
-
-function buildHeatmapOption(
-  spec: ChartSpec,
-  rows: readonly DataRow[],
-  showTitle: boolean,
-): EChartsOption {
-  const xKey = spec.encodings.x ?? "";
-  const yDimKey = spec.encodings.series ?? "";
-  const valKey = spec.encodings.y[0] ?? "";
-
-  const xCats = uniqueOrderedStrings(rows.map((r) => toPlainText(r[xKey])));
-  const yCats = uniqueOrderedStrings(rows.map((r) => toPlainText(r[yDimKey])));
-  const xIndex = new Map(xCats.map((v, i) => [v, i]));
-  const yIndex = new Map(yCats.map((v, i) => [v, i]));
-
-  const points: [number, number, number][] = [];
-  let minVal = Number.POSITIVE_INFINITY;
-  let maxVal = Number.NEGATIVE_INFINITY;
-
-  for (const row of rows) {
-    const xi = xIndex.get(toPlainText(row[xKey]));
-    const yi = yIndex.get(toPlainText(row[yDimKey]));
-    const val = toFiniteNumber(row[valKey]);
-    if (xi !== undefined && yi !== undefined && val !== null) {
-      points.push([xi, yi, val]);
-      if (val < minVal) minVal = val;
-      if (val > maxVal) maxVal = val;
-    }
-  }
-
-  if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
-    minVal = 0;
-    maxVal = 1;
-  } else if (minVal === maxVal) {
-    maxVal = minVal + 1;
-  }
-
-  const topPadding = showTitle ? (spec.note ? 62 : 48) : 20;
-  return {
-    ...buildBaseOption(spec, showTitle, "item"),
-    grid: {
-      top: topPadding,
-      left: 16,
-      right: 20,
-      bottom: 56,
-      containLabel: true,
-    },
-    xAxis: {
-      type: "category",
-      data: xCats,
-      splitArea: { show: true },
-      axisLine: { lineStyle: { color: BORDER_HAIRLINE } },
-      axisLabel: { color: TEXT_MUTED, fontSize: 11 },
-    },
-    yAxis: {
-      type: "category",
-      data: yCats,
-      splitArea: { show: true },
-      axisLine: { lineStyle: { color: BORDER_HAIRLINE } },
-      axisLabel: { color: TEXT_MUTED, fontSize: 11 },
-    },
-    visualMap: {
-      min: minVal,
-      max: maxVal,
-      calculable: false,
-      orient: "horizontal",
-      left: "center",
-      bottom: 6,
-      inRange: { color: [...HEATMAP_PALETTE] },
-      textStyle: { color: TEXT_MUTED, fontSize: 11 },
-    },
-    series: [
-      {
-        name: toPlainText(valKey || spec.title),
-        type: "heatmap",
-        data: points,
-        label: {
-          show: points.length <= 64,
-          color: TEXT_PRIMARY,
-          fontSize: 11,
-          fontFamily: MONO_FONT,
-        },
-        emphasis: {
-          itemStyle: {
-            borderColor: TEXT_PRIMARY,
-            borderWidth: 1,
-          },
-        },
-      },
-    ],
-  };
-}
-
-function buildScatterOption(
-  spec: ChartSpec,
-  rows: readonly DataRow[],
-  showTitle: boolean,
-): EChartsOption {
-  const xKey = spec.encodings.x ?? "";
-  const yKey = spec.encodings.y[0] ?? "";
-  const seriesKey = spec.encodings.series ?? null;
-
-  const series: SeriesOption[] = [];
-  if (seriesKey) {
-    const groups = new Map<string, [number, number][]>();
-    for (const row of rows) {
-      const xVal = toFiniteNumber(row[xKey]);
-      const yVal = toFiniteNumber(row[yKey]);
-      if (xVal === null || yVal === null) continue;
-      const key = toPlainText(row[seriesKey]);
-      let bucket = groups.get(key);
-      if (!bucket) {
-        bucket = [];
-        groups.set(key, bucket);
-      }
-      bucket.push([xVal, yVal]);
-    }
-    for (const [name, pts] of groups.entries()) {
-      series.push({
-        name,
-        type: "scatter",
-        symbolSize: 10,
-        data: pts,
-        emphasis: { focus: "series" },
-      });
-    }
-  } else {
-    const pts: [number, number][] = [];
-    for (const row of rows) {
-      const xVal = toFiniteNumber(row[xKey]);
-      const yVal = toFiniteNumber(row[yKey]);
-      if (xVal !== null && yVal !== null) {
-        pts.push([xVal, yVal]);
-      }
-    }
-    series.push({
-      name: toPlainText(yKey || spec.title),
-      type: "scatter",
-      symbolSize: 10,
-      data: pts,
-    });
-  }
-
-  const showLegend = series.length > 1;
-  const topPadding = showTitle ? (spec.note ? 62 : 48) : 20;
-  return {
-    ...buildBaseOption(spec, showTitle, "item"),
-    legend: showLegend
-      ? {
-          bottom: 6,
-          type: "scroll",
-          textStyle: { color: TEXT_SECONDARY, fontSize: 12 },
-        }
-      : undefined,
-    grid: {
-      top: topPadding,
-      left: 16,
-      right: 24,
-      bottom: showLegend ? 48 : 30,
-      containLabel: true,
-    },
-    xAxis: {
-      type: "value",
-      name: toPlainText(xKey),
-      nameLocation: "middle",
-      nameGap: 24,
-      nameTextStyle: { color: TEXT_MUTED, fontSize: 11 },
-      splitLine: { lineStyle: { color: BORDER_HAIRLINE, type: "dashed" } },
-      axisLabel: {
-        color: TEXT_MUTED,
-        fontSize: 11,
-        fontFamily: MONO_FONT,
-        formatter: (val: number) => formatCompactAxisNumber(val),
-      },
-    },
-    yAxis: {
-      type: "value",
-      name: toPlainText(yKey),
-      nameTextStyle: { color: TEXT_MUTED, fontSize: 11 },
-      splitLine: { lineStyle: { color: BORDER_HAIRLINE, type: "dashed" } },
-      axisLabel: {
-        color: TEXT_MUTED,
-        fontSize: 11,
-        fontFamily: MONO_FONT,
-        formatter: (val: number) => formatCompactAxisNumber(val),
-      },
-    },
-    series,
-  };
-}
-
 function buildKpiCardView(spec: ChartSpec, rows: readonly DataRow[]): KpiCardView {
   const firstRow = rows[0] ?? {};
   const metricCols =
@@ -984,7 +601,6 @@ export function buildChartRenderModel(
     case "line":
     case "bar":
     case "stacked_bar":
-    case "stacked_area":
       option = buildCartesianOption(targetType, spec, rows, showTitle);
       break;
     case "pie":
@@ -992,18 +608,6 @@ export function buildChartRenderModel(
       break;
     case "dual_axis":
       option = buildDualAxisOption(spec, rows, showTitle);
-      break;
-    case "funnel":
-      option = buildFunnelOption(spec, rows, showTitle);
-      break;
-    case "waterfall":
-      option = buildWaterfallOption(spec, rows, showTitle);
-      break;
-    case "heatmap":
-      option = buildHeatmapOption(spec, rows, showTitle);
-      break;
-    case "scatter":
-      option = buildScatterOption(spec, rows, showTitle);
       break;
   }
 
@@ -1047,7 +651,7 @@ export function explainIneligibleChart(
       if (!hasX) {
         return "缺少横轴时间或分类维度，无法绘制趋势或对比图";
       }
-      return "当前横轴为连续数值维度，更适合使用散点图或数据表查看";
+      return "当前横轴不支持趋势或对比图展示";
     case "stacked_bar":
       if (hasY2) {
         return "包含左右双轴指标，不支持堆叠柱状图展示";
@@ -1059,65 +663,19 @@ export function explainIneligibleChart(
         return "当前指标属于不可直接相加的比率/非可加指标，堆叠累加会导致口径失真";
       }
       return "当前数据结构不支持堆叠柱状图展示";
-    case "stacked_area":
-      if (hasY2) {
-        return "包含左右双轴指标，不支持堆叠面积图展示";
-      }
-      if (!hasStackDim) {
-        return "堆叠面积图需要时间横轴及多个指标或分组系列维度";
-      }
-      if (eligibleTypes.includes("stacked_bar")) {
-        return "堆叠面积图仅适用于时间趋势横轴，当前横轴为非时间分类维度";
-      }
-      if (eligibleTypes.includes("line")) {
-        return "当前指标属于不可直接相加的比率/非可加指标，或横轴非时间维度，不能进行面积堆叠";
-      }
-      return "当前数据结构不支持堆叠面积图展示";
     case "pie":
       if (hasSeries || yCount !== 1 || hasY2) {
         return "饼图仅适用于单一分类维度与单个完全可加指标的占比展示";
       }
-      if (eligibleTypes.includes("bar") && !eligibleTypes.includes("funnel")) {
-        return "当前指标属于不可加比率/均值指标，各分类之和不构成 100% 整体，禁止使用饼图";
-      }
       if (eligibleTypes.includes("bar")) {
-        return "饼图仅适用于分类维度的完全可加指标（如金额、次数），不适用于时间趋势或半可加指标";
+        return "当前指标属于不可加比率或横轴非分类维度（如时间趋势），禁止使用饼图";
       }
       return "当前数据结构不支持饼图占比展示";
-    case "waterfall":
-      if (hasSeries || yCount !== 1 || hasY2) {
-        return "瀑布图仅适用于单一分类维度与单个完全可加指标的增减拆解";
-      }
-      if (eligibleTypes.includes("bar")) {
-        return "瀑布图要求指标可累加且横轴为分类维度，比率/非可加或时间趋势指标不支持瀑布拆解";
-      }
-      return "当前数据结构不支持瀑布图展示";
-    case "funnel":
-      if (hasSeries || yCount !== 1 || hasY2) {
-        return "漏斗图仅适用于单步骤分类维度与单指标的转化递减展示";
-      }
-      if (eligibleTypes.includes("bar")) {
-        return "当前指标属于非可加比率指标或横轴非分类步骤维度，不适用漏斗图";
-      }
-      return "当前数据结构不支持漏斗图展示";
     case "dual_axis":
       if (!hasY2) {
         return "双轴图需要同时配置主纵轴与次纵轴（不同量纲）指标";
       }
       return "当前数据结构不支持双轴图展示";
-    case "heatmap":
-      if (!hasX || !hasSeries) {
-        return "热力图需要横轴与分组纵轴两个维度来构成二维矩阵";
-      }
-      if (yCount !== 1 || hasY2) {
-        return "热力图仅支持单一数值指标映射颜色深浅";
-      }
-      return "当前数据结构不支持热力图展示";
-    case "scatter":
-      if (!hasX || yCount !== 1 || hasY2) {
-        return "散点图需要横轴与纵轴均为单一数值指标来观察相关性";
-      }
-      return "散点图要求横轴为连续数值维度，当前横轴为时间或分类维度";
     case "table":
       return "当前数据集暂不支持数据表展示";
   }

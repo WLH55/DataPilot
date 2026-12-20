@@ -15,7 +15,6 @@ import {
   flushSseBuffer,
   parseSseChunk,
   streamChat,
-  streamChatResume,
 } from "@/lib/api";
 import type { SseEvent } from "@/lib/types";
 
@@ -132,24 +131,18 @@ describe("SSE parser and API client", () => {
     });
   });
 
-  it("streams chat and resume SSE events incrementally with CSRF header", async () => {
+  it("streams chat SSE events incrementally with CSRF header", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
         new Response(
           makeStream([
-            'event: mode_selected\ndata: {"mode":"deep"}\n\n',
-            'event: outline_interrupt\ndata: {"objective":"分析留存"}\n\n',
+            'event: session_ready\ndata: {"session_id":"sess_1","trace_id":"t1"}\n\n',
+            'event: sql_executed\ndata: {"tool_name":"run_warehouse_sql","raw_sql":"SELECT 1","decision":"allowed"}\n\n',
+            'event: chart_block\ndata: {"spec":{"chart_type":"line","obj_id":"obj_1","title":"ROAS","encodings":{"x":"dt","y":["roas"]}},"eligible_chart_types":["line","table"]}\n\n',
+            'event: final_report\ndata: {"status":"ok","summary_text":"完成"}\n\n',
+            'event: turn_saved\ndata: {"turn_id":"turn_9"}\n\n',
           ]),
-          {
-            status: 200,
-            headers: { "Content-Type": "text/event-stream" },
-          },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          makeStream(['event: turn_saved\ndata: {"turn_id":"turn_9"}\n\n']),
           {
             status: 200,
             headers: { "Content-Type": "text/event-stream" },
@@ -158,20 +151,19 @@ describe("SSE parser and API client", () => {
       );
 
     const events: SseEvent[] = [];
-    await streamChat({ question: "分析近30天留存", mode: "deep" }, (evt) => events.push(evt));
-    expect(events.map((e) => e.event)).toEqual(["mode_selected", "outline_interrupt"]);
+    await streamChat({ question: "分析近30天留存" }, (evt) => events.push(evt));
+    expect(events.map((e) => e.event)).toEqual([
+      "session_ready",
+      "sql_executed",
+      "chart_block",
+      "final_report",
+      "turn_saved",
+    ]);
 
     const [, init] = fetchMock.mock.calls[0];
     const reqHeaders = new Headers(init?.headers);
     expect(reqHeaders.get(CSRF_HEADER_NAME)).toBe(CSRF_HEADER_VALUE);
     expect(reqHeaders.get("Accept")).toBe("text/event-stream");
-
-    const resumed: SseEvent[] = [];
-    await streamChatResume(
-      { session_id: "sess_1", outline_decision: { action: "approve" } },
-      (evt) => resumed.push(evt),
-    );
-    expect(resumed).toEqual([{ event: "turn_saved", data: { turn_id: "turn_9" } }]);
   });
 });
 

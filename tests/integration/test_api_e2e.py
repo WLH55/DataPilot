@@ -16,7 +16,7 @@ import pytest
 from cryptography.fernet import Fernet
 from httpx import ASGITransport
 from pydantic import SecretStr
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from datapilot.agent import AgentOrchestrator, ToolRuntimeDeps
@@ -37,7 +37,6 @@ from datapilot.db import (
     DatabaseSettings,
     DatasourceCreate,
     DatasourceRepository,
-    PostgresCheckpointerManager,
     audit_traces,
     chat_sessions,
     chat_turns,
@@ -46,13 +45,11 @@ from datapilot.db import (
     role_table_grants,
     roles,
     semantic_columns,
-    semantic_events,
     semantic_metrics,
     semantic_rules,
     semantic_tables,
     semantic_terms,
     sql_audit_logs,
-    user_preferences,
     user_rls_scopes,
     user_roles,
     user_sessions,
@@ -60,16 +57,14 @@ from datapilot.db import (
     value_anchors,
 )
 from datapilot.llm import ChatCompletionResult, LlmMessage, ModelRole, ToolCallRequest
-from datapilot.memory import LineageManager, PreferenceManager
-from datapilot.observability import AuditStore
-from datapilot.semantic import SemanticDrafter, SemanticRetriever, SemanticStore, SkillRegistry
+from datapilot.memory import LineageManager
+from datapilot.observability import AuditStore, PostgresSpanExporter, setup_telemetry
+from datapilot.semantic import SemanticDrafter, SemanticRetriever, SemanticStore
 
 pytestmark = pytest.mark.integration
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _WAREHOUSE_ENV_PATH = _REPO_ROOT / "deploy" / "test-warehouse" / ".env"
-_SKILLS_ROOT = _REPO_ROOT / "skills"
-_CHECKPOINT_TABLES = ("checkpoint_writes", "checkpoint_blobs", "checkpoints")
 _CSRF_HEADERS: dict[str, str] = {"X-Requested-With": "DataPilot"}
 _E2E_USER_CRED = "LiveE2E_Credential_2026!"
 
@@ -122,10 +117,8 @@ class _ApiCleanupScope:
     term_name: str
     metric_spend: str
     rule_key: str
-    event_key: str
     role_ids: list[str]
     user_ids: list[str]
-    dept_ids: list[str]
     session_ids: list[str]
     obj_ids: list[str]
     drafted_table_ids: list[str]
@@ -271,12 +264,6 @@ async def _cleanup_all_rows(scope: _ApiCleanupScope) -> None:
                 cond = cond | extra
             await conn.execute(delete(data_objects).where(cond))
 
-        owners = [*scope.user_ids, *scope.dept_ids]
-        if owners:
-            await conn.execute(
-                delete(user_preferences).where(user_preferences.c.owner_id.in_(owners))
-            )
-
         if scope.session_ids:
             await conn.execute(
                 delete(chat_turns).where(chat_turns.c.session_id.in_(scope.session_ids))
@@ -304,9 +291,6 @@ async def _cleanup_all_rows(scope: _ApiCleanupScope) -> None:
             )
             await conn.execute(delete(roles).where(roles.c.id.in_(scope.role_ids)))
 
-        await conn.execute(
-            delete(semantic_events).where(semantic_events.c.event_key == scope.event_key)
-        )
         await conn.execute(
             delete(semantic_rules).where(semantic_rules.c.rule_key == scope.rule_key)
         )
@@ -340,24 +324,10 @@ async def _cleanup_all_rows(scope: _ApiCleanupScope) -> None:
             )
         )
 
-        if scope.session_ids:
-            for ckpt_table in _CHECKPOINT_TABLES:
-                exists = (
-                    await conn.execute(
-                        text("SELECT to_regclass(:tbl)"), {"tbl": f"public.{ckpt_table}"}
-                    )
-                ).scalar_one_or_none()
-                if exists is not None:
-                    await conn.execute(
-                        text(f"DELETE FROM {ckpt_table} WHERE thread_id = ANY(:tids)"),
-                        {"tids": list(scope.session_ids)},
-                    )
-
 
 async def _count_residual(scope: _ApiCleanupScope) -> dict[str, int]:
     counts: dict[str, int] = {}
     ds_ids = (scope.ds_doris_id, scope.ds_mysql_id)
-    owners = [*scope.user_ids, *scope.dept_ids]
 
     async with scope.engine.connect() as conn:
         for name, stmt in (
@@ -388,12 +358,6 @@ async def _count_residual(scope: _ApiCleanupScope) -> dict[str, int]:
                 select(func.count())
                 .select_from(semantic_rules)
                 .where(semantic_rules.c.rule_key == scope.rule_key),
-            ),
-            (
-                "semantic_events",
-                select(func.count())
-                .select_from(semantic_events)
-                .where(semantic_events.c.event_key == scope.event_key),
             ),
             (
                 "users",
@@ -446,12 +410,6 @@ async def _count_residual(scope: _ApiCleanupScope) -> dict[str, int]:
                 .where(data_objects.c.user_id.in_(scope.user_ids)),
             ),
             (
-                "user_preferences",
-                select(func.count())
-                .select_from(user_preferences)
-                .where(user_preferences.c.owner_id.in_(owners)),
-            ),
-            (
                 "audit_traces",
                 select(func.count())
                 .select_from(audit_traces)
@@ -465,24 +423,6 @@ async def _count_residual(scope: _ApiCleanupScope) -> dict[str, int]:
             ),
         ):
             counts[name] = int((await conn.execute(stmt)).scalar_one())
-
-        for ckpt_table in _CHECKPOINT_TABLES:
-            exists = (
-                await conn.execute(
-                    text("SELECT to_regclass(:tbl)"), {"tbl": f"public.{ckpt_table}"}
-                )
-            ).scalar_one_or_none()
-            if exists is not None and scope.session_ids:
-                counts[ckpt_table] = int(
-                    (
-                        await conn.execute(
-                            text(f"SELECT COUNT(*) FROM {ckpt_table} WHERE thread_id = ANY(:tids)"),
-                            {"tids": list(scope.session_ids)},
-                        )
-                    ).scalar_one()
-                )
-            else:
-                counts[ckpt_table] = 0
     return counts
 
 
@@ -507,10 +447,9 @@ async def test_api_workbench_live_e2e_pg17_mysql_doris(tmp_path: Path) -> None:
     ds_repo = DatasourceRepository(pool.engine, cipher)
     semantic_store = SemanticStore(pool.engine)
     retriever = SemanticRetriever(pool.engine, embedder=None)
-    skill_registry = SkillRegistry(_SKILLS_ROOT, engine=pool.engine)
     lineage_mgr = LineageManager(pool.engine)
-    pref_mgr = PreferenceManager(pool.engine)
     audit_store = AuditStore(pool.engine)
+    telemetry = setup_telemetry(f"datapilot-{prefix}", exporter=PostgresSpanExporter())
     parquet_dir = tmp_path / "parquet"
     parquet_store = ParquetStore(parquet_dir)
     wb_store = WorkbenchStore(
@@ -526,9 +465,6 @@ async def test_api_workbench_live_e2e_pg17_mysql_doris(tmp_path: Path) -> None:
     term_name = f"{prefix}_cost_term"
     metric_spend = f"{prefix}_spend_micros"
     rule_key = f"{prefix}_rule"
-    event_key = f"{prefix}_event"
-    dept_growth = f"{prefix}_growth"
-    dept_platform = f"{prefix}_platform"
 
     cleanup = _ApiCleanupScope(
         engine=pool.engine,
@@ -539,10 +475,8 @@ async def test_api_workbench_live_e2e_pg17_mysql_doris(tmp_path: Path) -> None:
         term_name=term_name,
         metric_spend=metric_spend,
         rule_key=rule_key,
-        event_key=event_key,
         role_ids=[],
         user_ids=[],
-        dept_ids=[dept_growth, dept_platform],
         session_ids=[],
         obj_ids=[],
         drafted_table_ids=[],
@@ -660,16 +594,6 @@ rules:
     applies_to_metrics: [{metric_spend}]
     severity: warning
     status: active
-events:
-  - event_key: {event_key}
-    title: API E2E 渠道出价调整
-    description: 2026-12-10 调整投放渠道出价。
-    event_type: campaign_change
-    start_time: 2026-12-08T00:00:00Z
-    end_time: 2026-12-17T23:59:59Z
-    affected_tables: [ads_google_ads_realtime_daily]
-    affected_metrics: [{metric_spend}]
-    status: active
 """
         await semantic_store.import_yaml(synthetic_yaml)
         assert await semantic_store.certify_metric(metric_spend) is True
@@ -740,7 +664,7 @@ events:
             email=admin_email,
             display_name="E2E Admin",
             password_hash=hash_password(_E2E_USER_CRED),
-            dept_id=dept_platform,
+            dept_id="",
             is_admin=True,
             status="active",
             approved_by="e2e",
@@ -758,7 +682,7 @@ events:
             email=user_b_email,
             display_name="E2E Other Analyst",
             password_hash=hash_password(_E2E_USER_CRED),
-            dept_id=dept_growth,
+            dept_id="",
             is_admin=False,
             status="active",
             approved_by=admin_user.id,
@@ -771,490 +695,290 @@ events:
         )
         cleanup.user_ids.append(user_b.id)
 
-        # 4. Wire real AgentOrchestrator + AsyncPostgresSaver + FastAPI app.
+        # 4. Wire real AgentOrchestrator (no checkpointer) + FastAPI app.
         llm = _ScriptedLlmRouter()
-        async with PostgresCheckpointerManager(db_settings) as ckpt_mgr:
-            deps = ToolRuntimeDeps(
-                llm_router=llm,
-                retriever=retriever,
-                data_executor=DataExecutor(parquet_store),
-                adapters={
-                    ds_doris_id: doris_adapter,
-                    ds_mysql_id: mysql_adapter,
-                },
-                semantic_store=semantic_store,
-                skill_registry=skill_registry,
-                lineage_manager=lineage_mgr,
-                preference_manager=pref_mgr,
-                audit_store=audit_store,
-                default_datasource_id=ds_doris_id,
-            )
-            orch = AgentOrchestrator(deps, checkpointer=ckpt_mgr.saver)
-            api_settings = ApiSettings(
-                app_env="test",
-                allowed_origins=("http://localhost:3000", "http://testserver"),
-            )
-            runtime = WorkbenchRuntime(
-                settings=api_settings,
-                store=wb_store,
-                auth_provider=LocalPasswordAuthProvider(wb_store),
-                orchestrator=orch,
-                preference_manager=pref_mgr,
-                lineage_manager=lineage_mgr,
-                audit_store=audit_store,
-                semantic_store=semantic_store,
-                parquet_store=parquet_store,
-            )
-            app = create_app(runtime=runtime, settings=api_settings)
+        deps = ToolRuntimeDeps(
+            llm_router=llm,
+            retriever=retriever,
+            data_executor=DataExecutor(parquet_store),
+            adapters={
+                ds_doris_id: doris_adapter,
+                ds_mysql_id: mysql_adapter,
+            },
+            semantic_store=semantic_store,
+            lineage_manager=lineage_mgr,
+            audit_store=audit_store,
+            default_datasource_id=ds_doris_id,
+        )
+        orch = AgentOrchestrator(
+            deps,
+            tracer=telemetry.tracer,
+            span_exporter=telemetry.exporter,
+        )
+        api_settings = ApiSettings(
+            app_env="test",
+            allowed_origins=("http://localhost:3000", "http://testserver"),
+        )
+        runtime = WorkbenchRuntime(
+            settings=api_settings,
+            store=wb_store,
+            auth_provider=LocalPasswordAuthProvider(wb_store),
+            orchestrator=orch,
+            lineage_manager=lineage_mgr,
+            audit_store=audit_store,
+            semantic_store=semantic_store,
+            parquet_store=parquet_store,
+        )
+        app = create_app(runtime=runtime, settings=api_settings)
 
-            async with (
-                httpx.AsyncClient(
-                    transport=ASGITransport(app=app), base_url="http://testserver"
-                ) as admin_client,
-                httpx.AsyncClient(
-                    transport=ASGITransport(app=app), base_url="http://testserver"
-                ) as user_a_client,
-                httpx.AsyncClient(
-                    transport=ASGITransport(app=app), base_url="http://testserver"
-                ) as user_b_client,
-            ):
-                # --- A. Register (Immediate Active + Zero Grants) -> Admin Assign Roles/RLS ---
-                user_a_email = f"{prefix}_analyst@datapilot.local"
-                reg = await user_a_client.post(
+        async with (
+            httpx.AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ) as admin_client,
+            httpx.AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ) as user_a_client,
+            httpx.AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ) as user_b_client,
+        ):
+            # --- A. Admin creates active user with role + RLS in single transaction ---
+            assert (
+                await admin_client.post(
+                    "/api/v1/auth/login",
+                    json={"email": admin_email, "password": _E2E_USER_CRED},
+                    headers=_CSRF_HEADERS,
+                )
+            ).status_code == 200
+            assert (
+                await user_a_client.post(
                     "/api/v1/auth/register",
                     json={
-                        "email": user_a_email,
-                        "display_name": "E2E Growth Analyst",
+                        "email": "blocked@co.com",
+                        "display_name": "X",
                         "password": _E2E_USER_CRED,
                     },
                     headers=_CSRF_HEADERS,
                 )
-                assert reg.status_code == 201
-                assert reg.json()["status"] == "active"
-                assert reg.json()["table_grants_summary"] == []
-                user_a_id = reg.json()["id"]
-                cleanup.user_ids.append(user_a_id)
+            ).status_code == 404
 
-                login_a = await user_a_client.post(
+            user_a_email = f"{prefix}_analyst@datapilot.local"
+            created = await admin_client.post(
+                "/api/v1/admin/users",
+                json={
+                    "email": user_a_email,
+                    "display_name": "E2E Growth Analyst",
+                    "password": _E2E_USER_CRED,
+                    "role_ids": [growth_role.role.id],
+                    "rls_scopes": [
+                        {
+                            "table_fqn": "ads_google_ads_realtime_daily",
+                            "column_name": "project_id",
+                            "op": "eq",
+                            "values": [5],
+                        }
+                    ],
+                },
+                headers=_CSRF_HEADERS,
+            )
+            assert created.status_code == 201
+            assert created.json()["status"] == "active"
+            user_a_id = created.json()["id"]
+            cleanup.user_ids.append(user_a_id)
+
+            login_a = await user_a_client.post(
+                "/api/v1/auth/login",
+                json={"email": user_a_email, "password": _E2E_USER_CRED},
+                headers=_CSRF_HEADERS,
+            )
+            assert login_a.status_code == 200
+            raw_cookie_a = user_a_client.cookies.get("dp_session")
+            assert raw_cookie_a is not None
+            assert raw_cookie_a not in login_a.text
+
+            me_a = (await user_a_client.get("/api/v1/auth/me")).json()
+            assert me_a["status"] == "active"
+            assert len(me_a["table_grants_summary"]) == 2
+
+            # --- B. Fast SSE hitting Doris + Yellow-card retry + RLS + Snapshot fallback ---
+            fast_obj_id = f"{prefix}_fast_daily"
+            cleanup.obj_ids.append(fast_obj_id)
+
+            def _fast_grounded_answer(
+                messages: list[dict[str, Any]],
+            ) -> ChatCompletionResult:
+                rows = _extract_preview_rows(messages, obj_id=fast_obj_id)
+                assert len(rows) == 3
+                first, last = rows[0], rows[-1]
+                return _llm_text(
+                    ModelRole.REASONING,
+                    (
+                        f"已基于 Doris 实时投放表完成趋势统计：{first['stat_date']} 的 "
+                        f"total_cost_micros 为 {first['total_cost_micros']}、total_clicks 为 "
+                        f"{first['total_clicks']}；{last['stat_date']} 的 "
+                        f"total_cost_micros 为 {last['total_cost_micros']}、total_clicks 为 "
+                        f"{last['total_clicks']}。"
+                    ),
+                )
+
+            llm.push(
+                ModelRole.REASONING,
+                _llm_tools(
+                    (
+                        "fast_rc",
+                        "retrieve_context",
+                        {
+                            "query": f"AG_Broad_01 {metric_spend} cost_micros",
+                            "datasource_id": ds_doris_id,
+                        },
+                    )
+                ),
+                # Missing partition predicate -> real Gate 3 yellow card
+                _llm_tools(
+                    (
+                        "fast_sql_bad",
+                        "run_warehouse_sql",
+                        {
+                            "sql": (
+                                "SELECT stat_date, SUM(cost_micros) AS total_cost_micros, "
+                                "SUM(clicks) AS total_clicks "
+                                "FROM ads_google_ads_realtime_daily "
+                                "GROUP BY stat_date ORDER BY stat_date"
+                            ),
+                            "datasource_id": ds_doris_id,
+                            "obj_id": fast_obj_id,
+                        },
+                    )
+                ),
+                # Valid Doris SQL -> real Gate 2 injects project_id = 5 RLS
+                _llm_tools(
+                    (
+                        "fast_sql_ok",
+                        "run_warehouse_sql",
+                        {
+                            "sql": (
+                                "SELECT stat_date, SUM(cost_micros) AS total_cost_micros, "
+                                "SUM(clicks) AS total_clicks "
+                                "FROM ads_google_ads_realtime_daily "
+                                "WHERE stat_date BETWEEN '2026-12-08' AND '2026-12-10' "
+                                "GROUP BY stat_date ORDER BY stat_date"
+                            ),
+                            "datasource_id": ds_doris_id,
+                            "obj_id": fast_obj_id,
+                        },
+                    )
+                ),
+                _llm_tools(
+                    (
+                        "fast_chart",
+                        "render_report_block",
+                        {
+                            "obj_id": fast_obj_id,
+                            "chart_type": "line",
+                            "title": "项目 5 近 3 天投放趋势",
+                            "encodings": {"x": "stat_date", "y": ["total_cost_micros"]},
+                        },
+                    ),
+                ),
+                _fast_grounded_answer,
+            )
+
+            fast_sse = await user_a_client.post(
+                "/api/v1/chat/stream",
+                json={"question": f"查询 AG_Broad_01 {metric_spend} cost_micros"},
+                headers=_CSRF_HEADERS,
+            )
+            assert fast_sse.status_code == 200
+            fast_events = _parse_sse(fast_sse.text)
+            fast_names = [n for n, _ in fast_events]
+            assert fast_names[0] == "session_ready"
+            assert fast_names[-1] == "turn_saved"
+            assert fast_names.count("sql_executed") == 2
+            assert "chart_block" in fast_names
+            assert "final_report" in fast_names
+
+            fast_sid = fast_events[0][1]["session_id"]
+            cleanup.session_ids.append(fast_sid)
+            fast_saved = fast_events[-1][1]
+            fast_tid = fast_saved["turn_id"]
+            assert fast_saved["is_report"] is True
+
+            # Verify live Parquet rows.
+            live_rows = (
+                await user_a_client.get(
+                    f"/api/v1/objects/{fast_obj_id}/rows",
+                    params={"turn_id": fast_tid, "limit": 50},
+                )
+            ).json()
+            assert live_rows["is_snapshot"] is False
+            assert live_rows["total_rows"] == 3
+
+            # Expire PG data_objects TTL + remove Parquet file -> HTTP 410 OBJECT_EXPIRED.
+            async with pool.engine.begin() as conn:
+                await conn.execute(
+                    update(data_objects)
+                    .where(data_objects.c.obj_id == fast_obj_id)
+                    .values(expires_at=datetime.now(UTC) - timedelta(hours=2))
+                )
+            (parquet_dir / f"{fast_obj_id}.parquet").unlink(missing_ok=True)
+
+            expired_resp = await user_a_client.get(
+                f"/api/v1/objects/{fast_obj_id}/rows",
+                params={"turn_id": fast_tid, "limit": 50},
+            )
+            assert expired_resp.status_code == 410
+            assert expired_resp.json()["detail"]["code"] == "OBJECT_EXPIRED"
+
+            # --- C. Cross-user IDOR + Admin Audit & Traces spans_json + Logout ---
+            assert (
+                await user_b_client.post(
                     "/api/v1/auth/login",
-                    json={"email": user_a_email, "password": _E2E_USER_CRED},
+                    json={"email": user_b_email, "password": _E2E_USER_CRED},
                     headers=_CSRF_HEADERS,
                 )
-                assert login_a.status_code == 200
-                raw_cookie_a = user_a_client.cookies.get("dp_session")
-                assert raw_cookie_a is not None
-                assert raw_cookie_a not in login_a.text
-
-                # Active account with zero table grants can open empty workbench but has no tables.
-                sessions_before = await user_a_client.get("/api/v1/sessions")
-                assert sessions_before.status_code == 200
-                assert sessions_before.json()["items"] == []
-                me_before = (await user_a_client.get("/api/v1/auth/me")).json()
-                assert me_before["table_grants_summary"] == []
-
-                assert (
-                    await admin_client.post(
-                        "/api/v1/auth/login",
-                        json={"email": admin_email, "password": _E2E_USER_CRED},
-                        headers=_CSRF_HEADERS,
-                    )
-                ).status_code == 200
-
-                approve = await admin_client.post(
-                    f"/api/v1/admin/users/{user_a_id}/approve",
-                    json={
-                        "dept_id": dept_growth,
-                        "role_ids": [growth_role.role.id],
-                        "rls_scopes": [
-                            {
-                                "table_fqn": "ads_google_ads_realtime_daily",
-                                "column_name": "project_id",
-                                "op": "eq",
-                                "values": [5],
-                            }
-                        ],
-                    },
-                    headers=_CSRF_HEADERS,
+            ).status_code == 200
+            assert (await user_b_client.get(f"/api/v1/sessions/{fast_sid}")).status_code == 404
+            assert (
+                await user_b_client.get(
+                    f"/api/v1/objects/{fast_obj_id}/rows", params={"turn_id": fast_tid}
                 )
-                assert approve.status_code == 200
-                assert approve.json()["status"] == "active"
+            ).status_code == 404
 
-                # Instant active context without re-login!
-                me_a = (await user_a_client.get("/api/v1/auth/me")).json()
-                assert me_a["status"] == "active"
-                assert len(me_a["table_grants_summary"]) == 2
-
-                # --- B. Fast SSE hitting Doris + Yellow-card retry + RLS + Snapshot fallback ---
-                fast_obj_id = f"{prefix}_fast_daily"
-                cleanup.obj_ids.append(fast_obj_id)
-
-                def _fast_grounded_answer(
-                    messages: list[dict[str, Any]],
-                ) -> ChatCompletionResult:
-                    rows = _extract_preview_rows(messages, obj_id=fast_obj_id)
-                    assert len(rows) == 3
-                    first, last = rows[0], rows[-1]
-                    return _llm_text(
-                        ModelRole.REASONING,
-                        (
-                            f"已基于 Doris 实时投放表完成趋势统计：{first['stat_date']} 的 "
-                            f"total_cost_micros 为 {first['total_cost_micros']}、total_clicks 为 "
-                            f"{first['total_clicks']}；{last['stat_date']} 的 "
-                            f"total_cost_micros 为 {last['total_cost_micros']}、total_clicks 为 "
-                            f"{last['total_clicks']}。"
-                        ),
-                    )
-
-                llm.push(
-                    ModelRole.REASONING,
-                    _llm_tools(
-                        (
-                            "fast_rc",
-                            "retrieve_context",
-                            {
-                                "query": f"AG_Broad_01 {metric_spend} cost_micros",
-                                "datasource_id": ds_doris_id,
-                            },
-                        )
-                    ),
-                    # Missing partition predicate -> real Gate 3 yellow card
-                    _llm_tools(
-                        (
-                            "fast_sql_bad",
-                            "run_warehouse_sql",
-                            {
-                                "sql": (
-                                    "SELECT stat_date, SUM(cost_micros) AS total_cost_micros, "
-                                    "SUM(clicks) AS total_clicks "
-                                    "FROM ads_google_ads_realtime_daily "
-                                    "GROUP BY stat_date ORDER BY stat_date"
-                                ),
-                                "datasource_id": ds_doris_id,
-                                "obj_id": fast_obj_id,
-                            },
-                        )
-                    ),
-                    # Valid Doris SQL -> real Gate 2 injects project_id = 5 RLS
-                    _llm_tools(
-                        (
-                            "fast_sql_ok",
-                            "run_warehouse_sql",
-                            {
-                                "sql": (
-                                    "SELECT stat_date, SUM(cost_micros) AS total_cost_micros, "
-                                    "SUM(clicks) AS total_clicks "
-                                    "FROM ads_google_ads_realtime_daily "
-                                    "WHERE stat_date BETWEEN '2026-12-08' AND '2026-12-10' "
-                                    "GROUP BY stat_date ORDER BY stat_date"
-                                ),
-                                "datasource_id": ds_doris_id,
-                                "obj_id": fast_obj_id,
-                            },
-                        )
-                    ),
-                    _llm_tools(
-                        (
-                            "fast_chart",
-                            "render_report_block",
-                            {
-                                "obj_id": fast_obj_id,
-                                "chart_type": "line",
-                                "title": "项目 5 近 3 天投放趋势",
-                                "encodings": {"x": "stat_date", "y": ["total_cost_micros"]},
-                            },
-                        ),
-                        (
-                            "fast_pref",
-                            "propose_memory",
-                            {
-                                "preference_key": "display.currency",
-                                "preference_value": "USD",
-                                "description": "默认按美元展示花费",
-                            },
-                        ),
-                    ),
-                    _fast_grounded_answer,
+            sql_audit = (
+                await admin_client.get(
+                    "/api/v1/admin/audit/sql", params={"user_id": user_a_id, "limit": 20}
                 )
+            ).json()
+            assert sql_audit["total"] >= 2
+            assert any(item["decision"] == "blocked" for item in sql_audit["items"])
+            assert any(
+                item["decision"] == "allowed" and item["rls_rewritten"]
+                for item in sql_audit["items"]
+            )
 
-                fast_sse = await user_a_client.post(
-                    "/api/v1/chat/stream",
-                    json={
-                        "question": f"查询 AG_Broad_01 {metric_spend} cost_micros",
-                        "mode": "fast",
-                    },
-                    headers=_CSRF_HEADERS,
+            traces = (
+                await admin_client.get(
+                    "/api/v1/admin/audit/traces", params={"user_id": user_a_id, "limit": 20}
                 )
-                assert fast_sse.status_code == 200
-                fast_events = _parse_sse(fast_sse.text)
-                fast_names = [n for n, _ in fast_events]
-                assert fast_names[0] == "session_ready"
-                assert fast_names[-1] == "turn_saved"
-                assert fast_names.count("sql_executed") == 2
-                assert "chart_block" in fast_names
-                assert "final_report" in fast_names
+            ).json()
+            assert traces["total"] >= 1
+            spans = traces["items"][0]["spans_json"]
+            assert len(spans) > 0
+            assert any(s.get("name") == "agent.turn" for s in spans)
+            assert (
+                await admin_client.get("/api/v1/admin/assets/datasources", params={"limit": 100})
+            ).status_code == 404
 
-                fast_sid = fast_events[0][1]["session_id"]
-                cleanup.session_ids.append(fast_sid)
-                fast_saved = fast_events[-1][1]
-                fast_tid = fast_saved["turn_id"]
-                assert fast_saved["is_report"] is True
-                assert len(fast_saved["provenance"]) >= 2
-
-                # Verify live Parquet rows (is_snapshot=False).
-                live_rows = (
-                    await user_a_client.get(
-                        f"/api/v1/objects/{fast_obj_id}/rows",
-                        params={"turn_id": fast_tid, "limit": 50},
-                    )
-                ).json()
-                assert live_rows["is_snapshot"] is False
-                assert live_rows["total_rows"] == 3
-
-                # Expire PG data_objects TTL + remove Parquet file -> transparent snapshot fallback!
-                async with pool.engine.begin() as conn:
-                    await conn.execute(
-                        update(data_objects)
-                        .where(data_objects.c.obj_id == fast_obj_id)
-                        .values(expires_at=datetime.now(UTC) - timedelta(hours=2))
-                    )
-                (parquet_dir / f"{fast_obj_id}.parquet").unlink(missing_ok=True)
-
-                snap_rows = (
-                    await user_a_client.get(
-                        f"/api/v1/objects/{fast_obj_id}/rows",
-                        params={"turn_id": fast_tid, "limit": 50},
-                    )
-                ).json()
-                assert snap_rows["is_snapshot"] is True
-                assert snap_rows["snapshot_created_at"] is not None
-                assert snap_rows["total_rows"] == 3
-                assert snap_rows["rows"] == live_rows["rows"]
-
-                # Confirm -> deactivate -> delete the agent-proposed preference via API!
-                prefs_before = (await user_a_client.get("/api/v1/preferences")).json()
-                assert len(prefs_before["user_preferences"]) == 1
-                pref_id = prefs_before["user_preferences"][0]["id"]
-                assert prefs_before["user_preferences"][0]["status"] == "proposed"
-
-                assert (
-                    await user_a_client.post(
-                        f"/api/v1/preferences/{pref_id}/confirm", headers=_CSRF_HEADERS
-                    )
-                ).json()["status"] == "active"
-                assert (
-                    await user_a_client.post(
-                        f"/api/v1/preferences/{pref_id}/deactivate", headers=_CSRF_HEADERS
-                    )
-                ).json()["status"] == "dormant"
-                assert (
-                    await user_a_client.delete(
-                        f"/api/v1/preferences/{pref_id}", headers=_CSRF_HEADERS
-                    )
-                ).status_code == 204
-
-                # --- C. Deep HITL outline_interrupt -> PG resume (Doris + MySQL + DuckDB) ---
-                doris_obj = f"{prefix}_deep_doris"
-                mysql_obj = f"{prefix}_deep_mysql"
-                join_obj = f"{prefix}_deep_join"
-                cleanup.obj_ids.extend((doris_obj, mysql_obj, join_obj))
-
-                outline_json = json.dumps(
-                    {
-                        "objective": "分析项目 5 跨库投放表现与维度关联",
-                        "planned_steps": [
-                            "查询 Doris 实时表获取各网络花费",
-                            "查询 MySQL projects 表并在 DuckDB 联表汇总",
-                        ],
-                        "target_tables": ["ads_google_ads_realtime_daily", "projects"],
-                        "target_metrics": [metric_spend],
-                        "planned_charts": ["bar"],
-                        "caveats": ["近期数据存在归因延迟"],
-                    },
-                    ensure_ascii=False,
-                )
-                llm.push(ModelRole.FAST, _llm_text(ModelRole.FAST, outline_json))
-
-                deep_pause = await user_a_client.post(
-                    "/api/v1/chat/stream",
-                    json={
-                        "question": (
-                            f"为什么 AG_Broad_01 cost_micros projects {metric_spend} "
-                            "波动？出份分析报告"
-                        ),
-                        "mode": "deep",
-                    },
-                    headers=_CSRF_HEADERS,
-                )
-                assert deep_pause.status_code == 200
-                pause_events = _parse_sse(deep_pause.text)
-                assert any(n == "outline_interrupt" for n, _ in pause_events)
-                deep_sid = pause_events[0][1]["session_id"]
-                cleanup.session_ids.append(deep_sid)
-
-                paused_sess = (await user_a_client.get(f"/api/v1/sessions/{deep_sid}")).json()
-                assert paused_sess["status"] == "interrupted"
-                assert paused_sess["pending_interrupt"]["kind"] == "outline_interrupt"
-
-                def _deep_grounded_answer(
-                    messages: list[dict[str, Any]],
-                ) -> ChatCompletionResult:
-                    rows = _extract_preview_rows(messages, obj_id=join_obj)
-                    assert len(rows) >= 1
-                    top = rows[0]
-                    return _llm_text(
-                        ModelRole.REASONING,
-                        (
-                            f"# 跨库投放深度分析报告\n\n"
-                            f"项目「{top['property_name']}」在 {top['ad_network_type']} 渠道的 "
-                            f"total_cost_micros 为 {top['total_cost_micros']}。"
-                            "注：近期数据存在归因延迟，出价调整事件尚未完成对照验证，仅供参考。"
-                        ),
-                    )
-
-                llm.push(
-                    ModelRole.REASONING,
-                    _llm_tools(
-                        (
-                            "deep_doris",
-                            "run_warehouse_sql",
-                            {
-                                "sql": (
-                                    "SELECT project_id, ad_network_type, "
-                                    "SUM(cost_micros) AS total_cost_micros "
-                                    "FROM ads_google_ads_realtime_daily "
-                                    "WHERE stat_date BETWEEN '2026-12-08' AND '2026-12-10' "
-                                    "GROUP BY project_id, ad_network_type"
-                                ),
-                                "datasource_id": ds_doris_id,
-                                "obj_id": doris_obj,
-                            },
-                        ),
-                        (
-                            "deep_mysql",
-                            "run_warehouse_sql",
-                            {
-                                "sql": (
-                                    "SELECT id, property_name, platform FROM projects WHERE id = 5"
-                                ),
-                                "datasource_id": ds_mysql_id,
-                                "obj_id": mysql_obj,
-                            },
-                        ),
-                    ),
-                    _llm_tools(
-                        (
-                            "deep_duck",
-                            "run_duckdb_sql",
-                            {
-                                "sql": (
-                                    "SELECT p.property_name, d.ad_network_type, "
-                                    "d.total_cost_micros "
-                                    f"FROM {doris_obj} d JOIN {mysql_obj} p "
-                                    "ON d.project_id = p.id "
-                                    "ORDER BY d.total_cost_micros DESC"
-                                ),
-                                "input_obj_ids": [doris_obj, mysql_obj],
-                                "output_obj_id": join_obj,
-                            },
-                        )
-                    ),
-                    _llm_tools(
-                        (
-                            "deep_chart",
-                            "render_report_block",
-                            {
-                                "obj_id": join_obj,
-                                "chart_type": "bar",
-                                "title": "项目 5 分网络花费对比",
-                                "encodings": {"x": "ad_network_type", "y": ["total_cost_micros"]},
-                            },
-                        )
-                    ),
-                    _deep_grounded_answer,
-                )
-                llm.push(
-                    ModelRole.JUDGE,
-                    _llm_text(
-                        ModelRole.JUDGE,
-                        json.dumps({"passed": True, "findings": []}, ensure_ascii=False),
-                    ),
-                )
-
-                deep_resume = await user_a_client.post(
-                    "/api/v1/chat/resume/stream",
-                    json={
-                        "session_id": deep_sid,
-                        "interrupt_kind": "outline_interrupt",
-                        "outline_decision": {"action": "approve"},
-                    },
-                    headers=_CSRF_HEADERS,
-                )
-                assert deep_resume.status_code == 200
-                resume_events = _parse_sse(deep_resume.text)
-                assert resume_events[-1][0] == "turn_saved"
-                assert resume_events[-1][1]["is_report"] is True
-
-                done_sess = (await user_a_client.get(f"/api/v1/sessions/{deep_sid}")).json()
-                assert done_sess["status"] == "active"
-                assert done_sess["pending_interrupt"] is None
-                assert len(done_sess["turns"]) == 1
-                assert done_sess["turns"][0]["judge_status"] == "passed"
-
-                # --- D. Cross-user IDOR + Admin Audit & Datasource safety + Logout ---
-                assert (
-                    await user_b_client.post(
-                        "/api/v1/auth/login",
-                        json={"email": user_b_email, "password": _E2E_USER_CRED},
-                        headers=_CSRF_HEADERS,
-                    )
-                ).status_code == 200
-                assert (await user_b_client.get(f"/api/v1/sessions/{fast_sid}")).status_code == 404
-                assert (await user_b_client.get(f"/api/v1/reports/{fast_tid}")).status_code == 404
-                assert (
-                    await user_b_client.get(
-                        f"/api/v1/objects/{fast_obj_id}/rows", params={"turn_id": fast_tid}
-                    )
-                ).status_code == 404
-
-                sql_audit = (
-                    await admin_client.get(
-                        "/api/v1/admin/audit/sql", params={"user_id": user_a_id, "limit": 20}
-                    )
-                ).json()
-                assert sql_audit["total"] >= 4
-                assert any(item["decision"] == "blocked" for item in sql_audit["items"])
-                assert any(
-                    item["decision"] == "allowed" and item["rls_rewritten"]
-                    for item in sql_audit["items"]
-                )
-
-                traces = (
-                    await admin_client.get(
-                        "/api/v1/admin/audit/traces", params={"user_id": user_a_id, "limit": 20}
-                    )
-                ).json()
-                assert traces["total"] >= 2
-
-                ds_assets = (
-                    await admin_client.get(
-                        "/api/v1/admin/assets/datasources", params={"limit": 100}
-                    )
-                ).json()
-                our_ds = [d for d in ds_assets["items"] if d["id"] in (ds_doris_id, ds_mysql_id)]
-                assert len(our_ds) == 2
-                for item in our_ds:
-                    assert "encrypted_password" not in item
-                    assert "password" not in item
-
-                # Logout revokes PG session immediately.
-                assert (
-                    await user_a_client.post("/api/v1/auth/logout", headers=_CSRF_HEADERS)
-                ).status_code == 200
-                user_a_client.cookies.set("dp_session", raw_cookie_a)
-                assert (await user_a_client.get("/api/v1/auth/me")).status_code == 401
+            # Logout revokes PG session immediately.
+            assert (
+                await user_a_client.post("/api/v1/auth/logout", headers=_CSRF_HEADERS)
+            ).status_code == 200
+            user_a_client.cookies.set("dp_session", raw_cookie_a)
+            assert (await user_a_client.get("/api/v1/auth/me")).status_code == 401
 
         test_succeeded = True
     finally:
+        telemetry.shutdown()
         await _cleanup_all_rows(cleanup)
         residual = await _count_residual(cleanup)
         await pool.dispose()

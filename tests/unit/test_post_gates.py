@@ -6,13 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from datapilot.core.contracts import Additivity
 from datapilot.core.errors import RecoverableToolError
-from datapilot.core.security import RowFilter, TableGrant, UserContext
-from datapilot.data.guardrails import GuardrailContext, TableGuardrailSpec, validate_and_rewrite_sql
 from datapilot.data.post_gates import (
     build_dual_output,
-    build_zero_row_probes,
     check_select_null_cheat,
     format_grounded_fallback_summary,
     verify_answer_numbers,
@@ -93,53 +89,6 @@ def test_check_select_null_cheat_blocks_tableless_null_and_allows_real_aggregate
     # Non-null values and empty results MUST pass.
     check_select_null_cheat("SELECT 1 AS ok", "mysql", [{"ok": 1}])
     check_select_null_cheat("SELECT NULL AS cost", "mysql", [])
-
-
-def test_build_zero_row_probes_extracts_top_level_predicates_and_unwraps_rls() -> None:
-    sql = (
-        "SELECT project_id, SUM(cost) FROM db.fact_ads "
-        "WHERE project_id = 5 AND country_code = 'indonesia' "
-        "AND stat_date BETWEEN '2026-07-01' AND '2026-07-07' "
-        "AND channel = 'google' "
-        "GROUP BY project_id"
-    )
-    probes = build_zero_row_probes(sql, "mysql", max_probes=3)
-    assert len(probes) == 3
-    assert [p.predicate_sql for p in probes] == [
-        "project_id = 5",
-        "country_code = 'indonesia'",
-        "stat_date BETWEEN '2026-07-01' AND '2026-07-07'",
-    ]
-    assert all(p.probe_sql.startswith("SELECT 1 FROM db.fact_ads WHERE ") for p in probes)
-    assert all(p.probe_sql.endswith("LIMIT 1") for p in probes)
-
-    rls_sql = (
-        "SELECT f.country_code FROM "
-        "(SELECT country_code, project_id FROM db.fact_ads WHERE project_id IN (5)) AS f "
-        "WHERE f.country_code = 'indonesia' AND (f.project_id = 5 OR f.project_id = 8)"
-    )
-    rls_probes = build_zero_row_probes(rls_sql, "mysql")
-    assert len(rls_probes) == 1
-    assert rls_probes[0].predicate_sql == "f.country_code = 'indonesia'"
-    assert "FROM db.fact_ads AS f" in rls_probes[0].probe_sql
-
-    join_sql = (
-        "SELECT a.id FROM fact_a AS a JOIN dim_b AS b ON a.id = b.id "
-        "WHERE a.country IN ('US', 'ID') AND a.id = b.id "
-        "AND b.tier = 'gold' AND a.id IN (SELECT id FROM other_tbl) "
-        "AND unqualified_col = 1"
-    )
-    join_probes = build_zero_row_probes(join_sql, "mysql")
-    assert [p.predicate_sql for p in join_probes] == [
-        "a.country IN ('US', 'ID')",
-        "b.tier = 'gold'",
-    ]
-    assert "FROM fact_a AS a" in join_probes[0].probe_sql
-    assert "FROM dim_b AS b" in join_probes[1].probe_sql
-    assert (
-        build_zero_row_probes("WITH c AS (SELECT 1 AS x) SELECT x FROM c WHERE x = 1", "mysql")
-        == []
-    )
 
 
 def test_verify_answer_numbers_accepts_grounded_values_and_derivations(tmp_path: Path) -> None:
@@ -296,50 +245,3 @@ def test_verify_answer_numbers_catches_scale_currency_pp_and_double_sign_bypasse
     fallback = format_grounded_fallback_summary([meta], store)
     assert "### 数据对象: report-999" in fallback
     assert verify_answer_numbers(fallback, [meta], store).passed is True
-
-
-def test_build_zero_row_probes_preserve_columns_passes_partition_guardrails() -> None:
-    sql = (
-        "SELECT project_id, SUM(cost) AS total_cost FROM db.fact_ads "
-        "WHERE project_id = 5 AND country_code = 'indonesia' "
-        "AND stat_date >= '2026-07-01' AND stat_date <= '2026-07-07' "
-        "GROUP BY project_id"
-    )
-    probes = build_zero_row_probes(
-        sql, "mysql", max_probes=3, preserve_columns=frozenset({"stat_date"})
-    )
-    assert len(probes) == 3
-    assert [p.predicate_sql for p in probes] == [
-        "project_id = 5",
-        "country_code = 'indonesia'",
-        "stat_date >= '2026-07-01' AND stat_date <= '2026-07-07'",
-    ]
-
-    user_ctx = UserContext(
-        user_id="u1",
-        dept_id="d1",
-        table_grants={
-            "db.fact_ads": TableGrant(
-                allowed_columns=frozenset({"project_id", "country_code", "stat_date", "cost"}),
-                row_filters=(RowFilter(column="project_id", op="eq", values=(5,)),),
-            )
-        },
-    )
-    ctx = GuardrailContext(
-        dialect="mysql",
-        user_context=user_ctx,
-        visible_tables=frozenset({"db.fact_ads"}),
-        table_specs={
-            "db.fact_ads": TableGuardrailSpec(
-                table_fqn="db.fact_ads",
-                table_role="fact",
-                partition_column="stat_date",
-                max_partition_span_days=30,
-                column_additivity={"cost": Additivity.ADDITIVE},
-            )
-        },
-    )
-    for probe in probes:
-        result = validate_and_rewrite_sql(probe.probe_sql, ctx)
-        assert "LIMIT 1" in result.safe_sql
-        assert result.rewritten_rls is True
