@@ -2,7 +2,7 @@
 
 Generates 100% synthetic (non-production) fixture data for all 26 MySQL tables and
 4 Apache Doris tables under ``tianji_bi``, strictly aligned with the IDs, date slices,
-and business pitfalls tested by the 64 eval cases in ``evals/datasets/``.
+and business pitfalls tested by the 60 eval cases in ``evals/datasets/``.
 
 Usage:
     # 1. Init schemas + seed both Docker MySQL and Docker Doris (default)
@@ -34,7 +34,7 @@ BASE_DIR = Path(__file__).resolve().parent
 MYSQL_SCHEMA_PATH = BASE_DIR / "schema" / "mysql" / "01_tianji_bi_schema.sql"
 DORIS_SCHEMA_PATH = BASE_DIR / "schema" / "doris" / "01_tianji_bi_schema.sql"
 DEFAULT_SEED = 20261218
-BATCH_SIZE = 200
+BATCH_SIZE = 500
 
 COUNTRIES: tuple[tuple[int, str, str, float], ...] = (
     (2360, "ID", "Indonesia", 3.2),
@@ -151,6 +151,39 @@ def _r6(val: float) -> Decimal:
     return Decimal(f"{val:.6f}")
 
 
+def _split_exact_int(total: int, weights: list[float]) -> list[int]:
+    """Deterministically split an integer total across buckets so sum(parts) == total."""
+    if not weights:
+        return []
+    weight_sum = sum(weights)
+    if weight_sum <= 0:
+        base, rem = divmod(total, len(weights))
+        return [base + (1 if idx < rem else 0) for idx in range(len(weights))]
+    raw = [total * (w / weight_sum) for w in weights]
+    parts = [int(x) for x in raw]
+    remainder = total - sum(parts)
+    if remainder > 0:
+        order = sorted(
+            range(len(weights)), key=lambda i: (raw[i] - parts[i], weights[i]), reverse=True
+        )
+        for idx in order[:remainder]:
+            parts[idx] += 1
+    elif remainder < 0:
+        order = sorted(
+            range(len(weights)), key=lambda i: (parts[i] - raw[i], -weights[i]), reverse=True
+        )
+        for idx in order[:-remainder]:
+            parts[idx] -= 1
+    return parts
+
+
+def _split_exact_decimal6(total: Decimal, weights: list[float]) -> list[Decimal]:
+    """Deterministically split a 6-decimal-place Decimal so sum(parts) == total."""
+    scaled_total = int((total * Decimal("1000000")).to_integral_value())
+    scaled_parts = _split_exact_int(scaled_total, weights)
+    return [Decimal(p) / Decimal("1000000") for p in scaled_parts]
+
+
 def _build_doris_tables(rng: random.Random) -> dict[str, list[dict[str, Any]]]:
     country_rows = [
         {
@@ -168,83 +201,158 @@ def _build_doris_tables(rng: random.Random) -> dict[str, list[dict[str, Any]]]:
         for cid, code, name, _ in COUNTRIES
     ]
 
-    realtime_daily: list[dict[str, Any]] = []
+    # Generate 2 active projects x 10 continuous days (2026-12-08..2026-12-17, covering 7d window)
+    # x 24 hours FIRST, then derive exact micro-unit-reconciled daily country rows.
+    realtime_projects: tuple[
+        tuple[int, int, str, int, str, tuple[tuple[int, str, float], ...], float], ...
+    ] = (
+        (
+            5,
+            4052355625,
+            "Test_Google_Ads_P5",
+            23430389989,
+            "vv05-Whats Recovery_WW_3.0_Whole_260105",
+            ((190001, "AG_Broad_01", 0.65), (190002, "AG_Retarget_02", 0.35)),
+            1.00,
+        ),
+        (
+            9,
+            8524908472,
+            "Test_Google_Ads_P9",
+            23406923438,
+            "vv05 Video Downloader_ww_3.0_aro_1229",
+            ((290001, "AG_VD_Broad_01", 0.62), (290002, "AG_VD_Retarget_02", 0.38)),
+            0.48,
+        ),
+    )
     rt_countries = COUNTRIES[:10]
     rt_networks = ((2, 0.50), (8, 0.42), (4, 0.05), (3, 0.03))
-    for d in _date_range(date(2026, 12, 8), date(2026, 12, 17)):
-        for cid, ccode, cname, cweight in rt_countries:
-            for net_id, nweight in rt_networks:
-                for ag_id, ag_name in ((190001, "AG_Broad_01"), (190002, "AG_Retarget_02")):
-                    ag_factor = 0.65 if ag_id == 190001 else 0.35
-                    cost_yuan = 180.0 * cweight * nweight * ag_factor * rng.uniform(0.85, 1.18)
-                    cost_micros = int(round(cost_yuan * 1_000_000))
-                    impressions = max(100, int(cost_yuan * rng.uniform(110, 175)))
-                    clicks = max(5, int(impressions * rng.uniform(0.009, 0.022)))
-                    conversions = round(clicks * rng.uniform(0.28, 0.46) + 0.35, 6)
-                    conv_val = round(cost_yuan * rng.uniform(0.08, 0.34), 6)
-                    interactions = max(clicks, int(impressions * rng.uniform(0.05, 0.21)))
-                    realtime_daily.append(
-                        {
-                            "stat_date": d.isoformat(),
-                            "project_id": 5,
-                            "customer_id": 4052355625,
-                            "campaign_id": 23430389989,
-                            "ad_group_id": ag_id,
-                            "country_criterion_id": cid,
-                            "ad_network_type": net_id,
-                            "customer_name": "Test_Google_Ads_P5",
-                            "campaign_name": "vv05-Whats Recovery_WW_3.0_Whole_260105",
-                            "ad_group_name": ag_name,
-                            "currency_code": "HKD",
-                            "account_time_zone": "Asia/Hong_Kong",
-                            "cost_micros": cost_micros,
-                            "impressions": impressions,
-                            "clicks": clicks,
-                            "conversions": _r6(conversions),
-                            "all_conversions_value": _r6(conv_val),
-                            "interactions": interactions,
-                            "batch_id": f"seed_{d.strftime('%Y%m%d')}",
-                            "run_id": 1001,
-                            "published_at": f"{d.isoformat()} 23:55:00.000000",
-                            "country_code": ccode,
-                            "country_name": cname,
-                        }
-                    )
+    rt_dates = _date_range(date(2026, 12, 8), date(2026, 12, 17))
+    # Deterministic day trend (visible spend surge on 2026-12-17 vs 12-16 for alert-style evals)
+    day_multipliers = {
+        "2026-12-08": 0.92,
+        "2026-12-09": 0.96,
+        "2026-12-10": 1.01,
+        "2026-12-11": 0.98,
+        "2026-12-12": 1.04,
+        "2026-12-13": 1.07,
+        "2026-12-14": 1.00,
+        "2026-12-15": 1.03,
+        "2026-12-16": 0.95,
+        "2026-12-17": 1.22,
+    }
 
     realtime_hourly: list[dict[str, Any]] = []
-    for d in (date(2026, 12, 13), date(2026, 12, 16), date(2026, 12, 17)):
-        for hour in range(24):
-            hour_curve = 0.6 + (0.8 if 12 <= hour <= 22 else 0.1)
-            for net_id, nweight in ((2, 0.55), (8, 0.45)):
-                cost_yuan = 68.0 * hour_curve * nweight * rng.uniform(0.85, 1.15)
-                impressions = max(80, int(cost_yuan * rng.uniform(115, 165)))
-                clicks = max(3, int(impressions * rng.uniform(0.010, 0.020)))
-                conversions = round(clicks * rng.uniform(0.30, 0.44), 6)
-                realtime_hourly.append(
-                    {
-                        "stat_date": d.isoformat(),
-                        "project_id": 5,
-                        "customer_id": 4052355625,
-                        "campaign_id": 23430389989,
-                        "ad_group_id": 190001,
-                        "stat_hour": hour,
-                        "ad_network_type": net_id,
-                        "customer_name": "Test_Google_Ads_P5",
-                        "campaign_name": "vv05-Whats Recovery_WW_3.0_Whole_260105",
-                        "ad_group_name": "AG_Broad_01",
-                        "currency_code": "HKD",
-                        "account_time_zone": "Asia/Hong_Kong",
-                        "cost_micros": int(round(cost_yuan * 1_000_000)),
-                        "impressions": impressions,
-                        "clicks": clicks,
-                        "conversions": _r6(conversions),
-                        "all_conversions_value": _r6(cost_yuan * rng.uniform(0.10, 0.28)),
-                        "interactions": max(clicks, int(impressions * rng.uniform(0.06, 0.16))),
-                        "batch_id": f"seed_{d.strftime('%Y%m%d')}_{hour:02d}",
-                        "run_id": 1002,
-                        "published_at": f"{d.isoformat()} {hour:02d}:50:00.000000",
-                    }
-                )
+    realtime_daily: list[dict[str, Any]] = []
+    for d in rt_dates:
+        ds = d.isoformat()
+        day_mult = day_multipliers[ds]
+        for pid, cust_id, cust_name, camp_id, camp_name, ad_groups, proj_scale in realtime_projects:
+            for ag_id, ag_name, ag_factor in ad_groups:
+                for net_id, nweight in rt_networks:
+                    day_cost_micros = 0
+                    day_impressions = 0
+                    day_clicks = 0
+                    day_interactions = 0
+                    day_conversions = Decimal("0.000000")
+                    day_conv_val = Decimal("0.000000")
+
+                    for hour in range(24):
+                        if 18 <= hour <= 22:
+                            hour_curve = 1.45
+                        elif 10 <= hour <= 17:
+                            hour_curve = 1.05
+                        elif 7 <= hour <= 9:
+                            hour_curve = 0.80
+                        else:
+                            hour_curve = 0.45
+                        cost_yuan = (
+                            75.0
+                            * proj_scale
+                            * day_mult
+                            * ag_factor
+                            * nweight
+                            * hour_curve
+                            * rng.uniform(0.88, 1.14)
+                        )
+                        cost_micros = max(100_000, int(round(cost_yuan * 1_000_000)))
+                        impressions = max(40, int(cost_yuan * rng.uniform(115, 165)))
+                        clicks = max(2, int(impressions * rng.uniform(0.010, 0.022)))
+                        interactions = max(clicks, int(impressions * rng.uniform(0.06, 0.17)))
+                        conversions = _r6(clicks * rng.uniform(0.28, 0.44) + 0.05)
+                        conv_val = _r6(cost_yuan * rng.uniform(0.10, 0.32))
+
+                        day_cost_micros += cost_micros
+                        day_impressions += impressions
+                        day_clicks += clicks
+                        day_interactions += interactions
+                        day_conversions += conversions
+                        day_conv_val += conv_val
+
+                        realtime_hourly.append(
+                            {
+                                "stat_date": ds,
+                                "project_id": pid,
+                                "customer_id": cust_id,
+                                "campaign_id": camp_id,
+                                "ad_group_id": ag_id,
+                                "stat_hour": hour,
+                                "ad_network_type": net_id,
+                                "customer_name": cust_name,
+                                "campaign_name": camp_name,
+                                "ad_group_name": ag_name,
+                                "currency_code": "HKD",
+                                "account_time_zone": "Asia/Hong_Kong",
+                                "cost_micros": cost_micros,
+                                "impressions": impressions,
+                                "clicks": clicks,
+                                "conversions": conversions,
+                                "all_conversions_value": conv_val,
+                                "interactions": interactions,
+                                "batch_id": f"seed_{d.strftime('%Y%m%d')}_{hour:02d}",
+                                "run_id": 1002,
+                                "published_at": f"{ds} {hour:02d}:50:00.000000",
+                            }
+                        )
+
+                    # Deterministically split exact 24h totals across 10 countries so
+                    # SUM(hourly) == SUM(daily) down to the single micro-unit!
+                    c_weights = [cw * rng.uniform(0.92, 1.08) for _, _, _, cw in rt_countries]
+                    c_costs = _split_exact_int(day_cost_micros, c_weights)
+                    c_imps = _split_exact_int(day_impressions, c_weights)
+                    c_clks = _split_exact_int(day_clicks, c_weights)
+                    c_ints = _split_exact_int(day_interactions, c_weights)
+                    c_convs = _split_exact_decimal6(day_conversions, c_weights)
+                    c_vals = _split_exact_decimal6(day_conv_val, c_weights)
+
+                    for idx, (cid, ccode, cname, _) in enumerate(rt_countries):
+                        realtime_daily.append(
+                            {
+                                "stat_date": ds,
+                                "project_id": pid,
+                                "customer_id": cust_id,
+                                "campaign_id": camp_id,
+                                "ad_group_id": ag_id,
+                                "country_criterion_id": cid,
+                                "ad_network_type": net_id,
+                                "customer_name": cust_name,
+                                "campaign_name": camp_name,
+                                "ad_group_name": ag_name,
+                                "currency_code": "HKD",
+                                "account_time_zone": "Asia/Hong_Kong",
+                                "cost_micros": c_costs[idx],
+                                "impressions": c_imps[idx],
+                                "clicks": c_clks[idx],
+                                "conversions": c_convs[idx],
+                                "all_conversions_value": c_vals[idx],
+                                "interactions": c_ints[idx],
+                                "batch_id": f"seed_{d.strftime('%Y%m%d')}",
+                                "run_id": 1001,
+                                "published_at": f"{ds} 23:55:00.000000",
+                                "country_code": ccode,
+                                "country_name": cname,
+                            }
+                        )
 
     # 20 synthetic materials across asset_type (2=video, 4=image, 5=text), 5 designers, 6 planners
     material_specs: list[tuple[str, int, str, str, list[int], float]] = [
@@ -342,7 +450,9 @@ def _build_mysql_tables(rng: random.Random) -> dict[str, list[dict[str, Any]]]:
             "property_id": "306422963",
             "platform": "android",
             "ga_secret_file_name": "placeholder_ga_p3.json",
+            "admob_secret_file_name": "placeholder_admob_p3.json",
             "ads_secret_file_name": "placeholder_ads_p3.json",
+            "ads_yaml_file_name": "placeholder_ads_p3.yaml",
             "bq_secret_file_name": "placeholder_bq_p3.json",
             "ads": json.dumps({"mode": "synthetic_fixture"}),
             "status": 0,
@@ -361,7 +471,9 @@ def _build_mysql_tables(rng: random.Random) -> dict[str, list[dict[str, Any]]]:
             "property_id": "291869580",
             "platform": "android",
             "ga_secret_file_name": "placeholder_ga_p5.json",
+            "admob_secret_file_name": "placeholder_admob_p5.json",
             "ads_secret_file_name": "placeholder_ads_p5.json",
+            "ads_yaml_file_name": "placeholder_ads_p5.yaml",
             "bq_secret_file_name": "placeholder_bq_p5.json",
             "ads": json.dumps({"mode": "synthetic_fixture"}),
             "status": 0,
@@ -380,7 +492,9 @@ def _build_mysql_tables(rng: random.Random) -> dict[str, list[dict[str, Any]]]:
             "property_id": "465939616",
             "platform": "android",
             "ga_secret_file_name": "placeholder_ga_p9.json",
+            "admob_secret_file_name": "placeholder_admob_p9.json",
             "ads_secret_file_name": "placeholder_ads_p9.json",
+            "ads_yaml_file_name": "placeholder_ads_p9.yaml",
             "bq_secret_file_name": "placeholder_bq_p9.json",
             "ads": json.dumps({"mode": "synthetic_fixture"}),
             "status": 0,
@@ -439,6 +553,7 @@ def _build_mysql_tables(rng: random.Random) -> dict[str, list[dict[str, Any]]]:
         for plat, etype, enum_num, ecode, ename in DIM_ENUMS
     ]
 
+    # Standardized decimal-ratio target_roi covering July/Aug and full 3-month window (2026-09..11)
     target_rois = [
         {
             "project_id": 5,
@@ -447,18 +562,18 @@ def _build_mysql_tables(rng: random.Random) -> dict[str, list[dict[str, Any]]]:
             "target_roi": _r6(0.30),
             "target_daily_cost": _r6(200.0),
             "goal_roi": _r6(0.40),
-            "effective_start_date": "2026-11-08",
-            "effective_end_date": "2026-11-12",
+            "effective_start_date": "2026-07-01",
+            "effective_end_date": "2026-12-31",
         },
         {
             "project_id": 9,
             "project_name": "(正式·local)vv05-VideoDownloader",
             "uid": 6,
-            "target_roi": _r6(33.0),
-            "target_daily_cost": _r6(45.0),
-            "goal_roi": _r6(23.0),
-            "effective_start_date": "2026-08-01",
-            "effective_end_date": "2026-08-27",
+            "target_roi": _r6(0.33),
+            "target_daily_cost": _r6(85.0),
+            "goal_roi": _r6(0.42),
+            "effective_start_date": "2026-07-01",
+            "effective_end_date": "2026-12-31",
         },
     ]
 
@@ -838,87 +953,214 @@ def _build_mysql_tables(rng: random.Random) -> dict[str, list[dict[str, Any]]]:
                 }
             )
 
-    # 3) Clean Nov fixture (2026-11-08 ~ 2026-11-12) for Project 5 target_roi / estimated_profit
-    nov_plan = (
-        ("2026-11-08", 40.0, 5.0, 3.0),
-        ("2026-11-09", 40.0, 6.0, 4.0),
-        ("2026-11-10", 40.0, 7.0, 4.0),
-        ("2026-11-11", 50.0, 9.0, 6.0),
-        ("2026-11-12", 100.0, 18.0, 12.0),
-    )
-    for ds, cost_yuan, ad_d0, iap_d1 in nov_plan:
-        gad_daily.append(
-            {
-                "project_id": 5,
-                "stat_date": ds,
-                "customer_id": 4052355625,
-                "campaign_id": 23430389989,
-                "ad_group_id": 50001,
-                "country_criterion_id": 2360,
-                "ad_network_type": "2",
-                "country_code": "ID",
-                "impressions": 8000,
-                "clicks": 240,
-                "cost_micros": int(round(cost_yuan * 1_000_000)),
-                "conversions": _r6(60.0),
-                "conversions_value": _r6(ad_d0),
-                "all_conversions_value": _r6(ad_d0 + iap_d1),
-                "ctr": _r6(0.03),
-                "cpc_micros": int(round(cost_yuan * 1_000_000 / 240)),
-                "cpm_micros": int(round(cost_yuan * 1_000_000 * 1000 / 8000)),
-                "video_views": 1000,
-                "view_through_conversions": _r6(2.0),
-            }
-        )
-        ltv_rows.append(
-            {
-                "project_id": 5,
-                "property_id": 291869580,
-                "first_session_date": ds,
-                "campaign_id": 23430389989,
-                "ad_group_id": 50001,
-                "country_code": "ID",
-                "new_users": int(cost_yuan * 1.2),
-                "total_ad_revenue_0": _r6(ad_d0),
-                "taxed_purchase_revenue_0": _r6(0.0),
-                "total_revenue_0": _r6(ad_d0),
-                "total_ad_revenue_1": _r6(0.0),
-                "taxed_purchase_revenue_1": _r6(iap_d1),
-                "total_revenue_1": _r6(iap_d1 * 1.15),
-            }
-        )
-
-    # 4) Slot daily (Project 9, 2026-09-01 ~ 2026-09-07; YouTube slot=5 > 98% share)
-    slot_rows: list[dict[str, Any]] = []
-    slot_weights = (("8", "5", 38.0), ("4", "5", 0.20), ("2", "4", 0.16), ("2", "3", 0.12))
-    for d in _date_range(date(2026, 9, 1), date(2026, 9, 7)):
+    # 3) Continuous 3 full calendar months (2026-09-01 ~ 2026-11-30) for Projects 5 & 9
+    # Preserves 3x ad_network_type bridge fanout + clean monthly ROI progression vs target_roi!
+    monthly_countries = [c for c in COUNTRIES if c[1] in ("ID", "IN", "BR", "MX", "US")]
+    month_roi_lift = {9: 0.90, 10: 1.04, 11: 1.15}
+    for d in _date_range(date(2026, 9, 1), date(2026, 11, 30)):
         ds = d.isoformat()
-        for net_s, slot_s, base_cost in slot_weights:
-            cost_yuan = base_cost * rng.uniform(0.90, 1.10)
-            imp = max(50, int(cost_yuan * 150))
-            clk = max(2, int(imp * 0.02))
+        roi_lift = month_roi_lift[d.month]
+        for pid, prop_id, cust_id, camp_id, ag_id, pscale in paid_units:
+            for cid, ccode, _, cweight in monthly_countries:
+                bridge_cost_yuan = 0.0
+                for net_str, nshare in (("2", 0.45), ("8", 0.40), ("4", 0.15)):
+                    cost_yuan = 16.0 * pscale * cweight * nshare * rng.uniform(0.88, 1.14)
+                    bridge_cost_yuan += cost_yuan
+                    imp = max(80, int(cost_yuan * rng.uniform(95, 150)))
+                    clk = max(3, int(imp * rng.uniform(0.022, 0.040)))
+                    conv = round(clk * rng.uniform(0.24, 0.38), 6)
+                    acv0 = round(cost_yuan * 0.10 * roi_lift * rng.uniform(0.90, 1.12), 6)
+                    acv6 = round(acv0 + cost_yuan * 0.23 * roi_lift * rng.uniform(0.90, 1.12), 6)
+                    gad_daily.append(
+                        {
+                            "project_id": pid,
+                            "stat_date": ds,
+                            "customer_id": cust_id,
+                            "campaign_id": camp_id,
+                            "ad_group_id": ag_id,
+                            "country_criterion_id": cid,
+                            "ad_network_type": net_str,
+                            "country_code": ccode,
+                            "impressions": imp,
+                            "clicks": clk,
+                            "cost_micros": int(round(cost_yuan * 1_000_000)),
+                            "conversions": _r6(conv),
+                            "conversions_value": _r6(acv0),
+                            "all_conversions_value": _r6(acv6),
+                            "ctr": _r6(clk / imp),
+                            "cpc_micros": int(round(cost_yuan * 1_000_000 / clk)),
+                            "cpm_micros": int(round(cost_yuan * 1_000_000 * 1000 / imp)),
+                            "video_views": int(imp * 0.18),
+                            "view_through_conversions": _r6(conv * 0.05),
+                        }
+                    )
+                    gad_d7.append(
+                        {
+                            "project_id": pid,
+                            "stat_date": ds,
+                            "customer_id": cust_id,
+                            "campaign_id": camp_id,
+                            "ad_group_id": ag_id,
+                            "country_criterion_id": cid,
+                            "ad_network_type": net_str,
+                            "country_code": ccode,
+                            "conversions_value_0": _r6(acv0 * 0.9),
+                            "all_conversions_value_0": _r6(acv0),
+                            "conversions_value_6": _r6(acv6 * 0.9),
+                            "all_conversions_value_6": _r6(acv6),
+                        }
+                    )
+
+                new_u = max(3, int(bridge_cost_yuan * rng.uniform(0.75, 1.35)))
+                payers = max(1, int(new_u * rng.uniform(0.03, 0.07)))
+                ad_imp = int(new_u * rng.uniform(3.4, 6.2))
+                ad_clk = max(1, int(ad_imp * rng.uniform(0.04, 0.08)))
+                # Calibrated D0..D6 incremental revenue -> realistic ~0.27..0.37 ROI across months
+                d0_ad = round(bridge_cost_yuan * 0.125 * roi_lift * rng.uniform(0.92, 1.08), 6)
+                d0_iap = round(bridge_cost_yuan * 0.055 * roi_lift * rng.uniform(0.92, 1.08), 6)
+                gnu_rows.append(
+                    {
+                        "project_id": pid,
+                        "property_id": prop_id,
+                        "first_session_date": ds,
+                        "campaign_id": camp_id,
+                        "ad_group_id": ag_id,
+                        "country_code": ccode,
+                        "new_users": new_u,
+                        "first_time_purchasers": payers,
+                        "publisher_ad_clicks": ad_clk,
+                        "publisher_ad_impressions": ad_imp,
+                        "total_ad_revenue": _r6(d0_ad * 1.6),
+                        "total_revenue": _r6((d0_ad + d0_iap) * 1.7),
+                        "key_events_in_app_purchase": _r6(payers * 1.1),
+                        "key_events_app_store_subscription_convert": _r6(payers * 0.24),
+                        "key_events_app_store_subscription_renew": _r6(payers * 0.09),
+                    }
+                )
+                ltv_row_m: dict[str, Any] = {
+                    "project_id": pid,
+                    "property_id": prop_id,
+                    "first_session_date": ds,
+                    "campaign_id": camp_id,
+                    "ad_group_id": ag_id,
+                    "country_code": ccode,
+                    "new_users": new_u,
+                }
+                for day_i in range(7):
+                    decay = 1.0 if day_i == 0 else 0.24 / day_i
+                    ad_i = round(d0_ad * decay, 6)
+                    iap_i = round(d0_iap * decay, 6)
+                    ltv_row_m[f"total_ad_revenue_{day_i}"] = _r6(ad_i)
+                    ltv_row_m[f"taxed_purchase_revenue_{day_i}"] = _r6(iap_i)
+                    ltv_row_m[f"total_revenue_{day_i}"] = _r6(ad_i + iap_i * 1.15)
+                ltv_rows.append(ltv_row_m)
+
+                left_row_m: dict[str, Any] = {
+                    "project_id": pid,
+                    "property_id": prop_id,
+                    "first_session_date": ds,
+                    "campaign_id": camp_id,
+                    "ad_group_id": ag_id,
+                    "country_code": ccode,
+                    "new_users": new_u,
+                }
+                for day_k in range(1, 14):
+                    left_row_m[f"active_users_{day_k}"] = max(
+                        0, int(new_u * (0.31 / (day_k**0.65)))
+                    )
+                left_rows.append(left_row_m)
+
+                iap_total = round(max(1.0, payers * rng.uniform(1.05, 1.25)), 6)
+                conv_total = round(max(0.20, payers * rng.uniform(0.22, 0.34)), 6)
+                ren_total = round(max(0.08, conv_total * rng.uniform(0.28, 0.46)), 6)
+                sub_rows.append(
+                    {
+                        "project_id": pid,
+                        "property_id": prop_id,
+                        "first_session_date": ds,
+                        "campaign_id": camp_id,
+                        "ad_group_id": ag_id,
+                        "country_code": ccode,
+                        "key_events_in_app_purchase_0": _r6(iap_total * 0.7),
+                        "key_events_in_app_purchase_1": _r6(iap_total * 0.3),
+                        "key_events_app_store_subscription_convert_3": _r6(conv_total * 0.6),
+                        "key_events_app_store_subscription_convert_7": _r6(conv_total * 0.4),
+                        "key_events_app_store_subscription_renew_10": _r6(ren_total * 0.5),
+                        "key_events_app_store_subscription_renew_20": _r6(ren_total * 0.5),
+                    }
+                )
+
+    # 4) Slot daily derived deterministically from country_daily so for EVERY
+    # (project_id, stat_date, ad_group_id, ad_network_type), SUM(slot_daily) == SUM(country_daily)
+    # down to the exact single micro-unit!
+    slot_agg: dict[tuple[int, str, int, int, int, str], dict[str, Any]] = {}
+    for row in gad_daily:
+        skey = (
+            int(row["project_id"]),
+            str(row["stat_date"]),
+            int(row["customer_id"]),
+            int(row["campaign_id"]),
+            int(row["ad_group_id"]),
+            str(row["ad_network_type"]),
+        )
+        bucket = slot_agg.setdefault(
+            skey,
+            {
+                "cost_micros": 0,
+                "impressions": 0,
+                "clicks": 0,
+                "conversions": Decimal("0.000000"),
+                "conversions_value": Decimal("0.000000"),
+                "view_through_conversions": Decimal("0.000000"),
+            },
+        )
+        bucket["cost_micros"] += int(row["cost_micros"])
+        bucket["impressions"] += int(row["impressions"])
+        bucket["clicks"] += int(row["clicks"])
+        bucket["conversions"] += Decimal(str(row["conversions"]))
+        bucket["conversions_value"] += Decimal(str(row["conversions_value"]))
+        bucket["view_through_conversions"] += Decimal(str(row["view_through_conversions"]))
+
+    slot_rows: list[dict[str, Any]] = []
+    for (pid, ds, cust_id, camp_id, ag_id, net_s), totals in sorted(slot_agg.items()):
+        if net_s == "2":
+            slot_splits: tuple[tuple[str, float], ...] = (("3", 0.72), ("4", 0.28))
+        else:
+            # YouTube ("8") and Content ("4") map to slot "5" (CONTENT/GDN)
+            slot_splits = (("5", 1.0),)
+        s_weights = [w for _, w in slot_splits]
+        s_costs = _split_exact_int(totals["cost_micros"], s_weights)
+        s_imps = _split_exact_int(totals["impressions"], s_weights)
+        s_clks = _split_exact_int(totals["clicks"], s_weights)
+        s_convs = _split_exact_decimal6(totals["conversions"], s_weights)
+        s_cvals = _split_exact_decimal6(totals["conversions_value"], s_weights)
+        s_vtcs = _split_exact_decimal6(totals["view_through_conversions"], s_weights)
+        for idx, (slot_s, _) in enumerate(slot_splits):
+            imp = s_imps[idx]
+            clk = s_clks[idx]
+            cost_m = s_costs[idx]
             slot_rows.append(
                 {
-                    "project_id": 9,
+                    "project_id": pid,
                     "stat_date": ds,
-                    "customer_id": 8524908472,
-                    "campaign_id": 23406923438,
-                    "ad_group_id": 90001,
+                    "customer_id": cust_id,
+                    "campaign_id": camp_id,
+                    "ad_group_id": ag_id,
                     "ad_network_type": net_s,
                     "slot": slot_s,
                     "impressions": imp,
                     "clicks": clk,
-                    "cost_micros": int(round(cost_yuan * 1_000_000)),
-                    "conversions": _r6(clk * 0.25),
-                    "conversions_value": _r6(cost_yuan * 0.2),
-                    "ctr": _r6(clk / imp),
-                    "cpc_micros": int(round(cost_yuan * 1_000_000 / clk)),
-                    "cpm_micros": int(round(cost_yuan * 1_000_000 * 1000 / imp)),
-                    "view_through_conversions": _r6(0.0),
+                    "cost_micros": cost_m,
+                    "conversions": s_convs[idx],
+                    "conversions_value": s_cvals[idx],
+                    "ctr": _r6(clk / imp) if imp > 0 else _r6(0.0),
+                    "cpc_micros": int(round(cost_m / clk)) if clk > 0 else 0,
+                    "cpm_micros": int(round(cost_m * 1000 / imp)) if imp > 0 else 0,
+                    "view_through_conversions": s_vtcs[idx],
                 }
             )
 
-    # 5) Version / Device Branding / Model (Project 9, 2026-07-29 ~ 2026-08-12, 0-based day_n)
+    # 5) Version / Device Branding / Model (Projects 5 & 9 across Aug + Sept-Nov, 0-based day_n)
     ver_rows: list[dict[str, Any]] = []
     brand_rows: list[dict[str, Any]] = []
     model_rows: list[dict[str, Any]] = []
@@ -928,82 +1170,105 @@ def _build_mysql_tables(rng: random.Random) -> dict[str, list[dict[str, Any]]]:
         date(2026, 8, 5),
         date(2026, 8, 10),
         date(2026, 8, 12),
+        date(2026, 9, 15),
+        date(2026, 10, 15),
+        date(2026, 11, 15),
     ]
-    app_versions = (
-        ("2.5.3", 23406923438, 180),
-        ("2.5.2", 0, 18),
-        ("2.4", 0, 8),
-        ("2.3.2", 0, 5),
-        ("2.5.1", 0, 4),
-        ("2.1.3", 0, 3),
+    vd_project_specs = (
+        (
+            9,
+            465939616,
+            23406923438,
+            90001,
+            (
+                ("2.5.3", 23406923438, 180),
+                ("2.5.2", 0, 18),
+                ("2.4", 0, 8),
+                ("2.3.2", 0, 5),
+                ("2.5.1", 0, 4),
+                ("2.1.3", 0, 3),
+            ),
+        ),
+        (
+            5,
+            291869580,
+            23430389989,
+            50001,
+            (
+                ("2.14.1", 23430389989, 260),
+                ("2.14", 23430389989, 110),
+                ("2.13", 0, 24),
+            ),
+        ),
     )
-    for fsd in vd_dates:
-        for ver, camp_id, base_u in app_versions:
-            d0_u = max(1, int(base_u * rng.uniform(0.85, 1.15)))
-            d1_u = max(0, int(d0_u * rng.uniform(0.03, 0.09)))
-            for day_n, au, imp_mult, ftp in (
-                (0, d0_u, 1.8, max(0, int(d0_u * 0.004))),
-                (1, d1_u, 1.2, max(0, int(d1_u * 0.02))),
-            ):
-                imp = int(au * imp_mult)
-                ver_rows.append(
+    for pid, prop_id, main_camp_id, main_ag_id, app_versions in vd_project_specs:
+        for fsd in vd_dates:
+            for ver, camp_id, base_u in app_versions:
+                d0_u = max(1, int(base_u * rng.uniform(0.85, 1.15)))
+                d1_u = max(0, int(d0_u * rng.uniform(0.03, 0.09)))
+                for day_n, au, imp_mult, ftp in (
+                    (0, d0_u, 1.8, max(1 if d0_u >= 5 else 0, int(round(d0_u * 0.035)))),
+                    (1, d1_u, 1.2, max(0, int(round(d1_u * 0.025)))),
+                ):
+                    imp = int(au * imp_mult)
+                    ver_rows.append(
+                        {
+                            "project_id": pid,
+                            "property_id": prop_id,
+                            "stat_date": (fsd + timedelta(days=day_n)).isoformat(),
+                            "first_session_date": fsd.isoformat(),
+                            "campaign_id": camp_id,
+                            "ad_group_id": main_ag_id if camp_id else 0,
+                            "app_version": ver,
+                            "active_users": au,
+                            "publisher_ad_impressions": imp,
+                            "total_ad_revenue": _r6(imp * rng.uniform(0.030, 0.045)),
+                            "first_time_purchasers": ftp,
+                            "day_n": day_n,
+                        }
+                    )
+
+            for brand, bweight in DEVICE_BRANDS:
+                d0_u = max(2, int(220 * bweight * rng.uniform(0.85, 1.15)))
+                d1_u = max(0, int(d0_u * rng.uniform(0.02, 0.08)))
+                for day_n, au, ftp in ((0, d0_u, 1 if d0_u > 30 else 0), (1, d1_u, 0)):
+                    imp = int(au * rng.uniform(1.5, 2.6))
+                    brand_rows.append(
+                        {
+                            "project_id": pid,
+                            "property_id": prop_id,
+                            "stat_date": (fsd + timedelta(days=day_n)).isoformat(),
+                            "first_session_date": fsd.isoformat(),
+                            "campaign_id": main_camp_id,
+                            "ad_group_id": main_ag_id,
+                            "mobile_device_branding": brand,
+                            "active_users": au,
+                            "publisher_ad_impressions": imp,
+                            "total_ad_revenue": _r6(imp * rng.uniform(0.028, 0.046)),
+                            "first_time_purchasers": ftp,
+                            "day_n": day_n,
+                        }
+                    )
+
+            for idx, model in enumerate(DEVICE_MODELS):
+                d0_u = max(1, int((15 - idx) * rng.uniform(0.8, 1.2)))
+                imp = int(d0_u * rng.uniform(1.5, 2.5))
+                model_rows.append(
                     {
-                        "project_id": 9,
-                        "property_id": 465939616,
-                        "stat_date": (fsd + timedelta(days=day_n)).isoformat(),
+                        "project_id": pid,
+                        "property_id": prop_id,
+                        "stat_date": fsd.isoformat(),
                         "first_session_date": fsd.isoformat(),
-                        "campaign_id": camp_id,
-                        "ad_group_id": 90001 if camp_id else 0,
-                        "app_version": ver,
-                        "active_users": au,
+                        "campaign_id": main_camp_id,
+                        "ad_group_id": main_ag_id,
+                        "device_model": model,
+                        "active_users": d0_u,
                         "publisher_ad_impressions": imp,
-                        "total_ad_revenue": _r6(imp * rng.uniform(0.030, 0.045)),
-                        "first_time_purchasers": ftp,
-                        "day_n": day_n,
+                        "total_ad_revenue": _r6(imp * rng.uniform(0.025, 0.042)),
+                        "first_time_purchasers": 0,
+                        "day_n": 0,
                     }
                 )
-
-        for brand, bweight in DEVICE_BRANDS:
-            d0_u = max(2, int(220 * bweight * rng.uniform(0.85, 1.15)))
-            d1_u = max(0, int(d0_u * rng.uniform(0.02, 0.08)))
-            for day_n, au, ftp in ((0, d0_u, 1 if d0_u > 30 else 0), (1, d1_u, 0)):
-                imp = int(au * rng.uniform(1.5, 2.6))
-                brand_rows.append(
-                    {
-                        "project_id": 9,
-                        "property_id": 465939616,
-                        "stat_date": (fsd + timedelta(days=day_n)).isoformat(),
-                        "first_session_date": fsd.isoformat(),
-                        "campaign_id": 23406923438,
-                        "ad_group_id": 90001,
-                        "mobile_device_branding": brand,
-                        "active_users": au,
-                        "publisher_ad_impressions": imp,
-                        "total_ad_revenue": _r6(imp * rng.uniform(0.028, 0.046)),
-                        "first_time_purchasers": ftp,
-                        "day_n": day_n,
-                    }
-                )
-
-        for idx, model in enumerate(DEVICE_MODELS):
-            d0_u = max(1, int((15 - idx) * rng.uniform(0.8, 1.2)))
-            imp = int(d0_u * rng.uniform(1.5, 2.5))
-            model_rows.append(
-                {
-                    "project_id": 9,
-                    "property_id": 465939616,
-                    "stat_date": fsd.isoformat(),
-                    "first_session_date": fsd.isoformat(),
-                    "campaign_id": 23406923438,
-                    "ad_group_id": 90001,
-                    "device_model": model,
-                    "active_users": d0_u,
-                    "publisher_ad_impressions": imp,
-                    "total_ad_revenue": _r6(imp * rng.uniform(0.025, 0.042)),
-                    "first_time_purchasers": 0,
-                    "day_n": 0,
-                }
-            )
 
     # 6) IAA Reports (report_id = 1, 5, 11) — 1-based day_n & INT YYYYMMDD dates
     ga_reports: list[dict[str, Any]] = []

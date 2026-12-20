@@ -40,3 +40,6 @@ web/coverage/
 web/next-env.d.ts
 *.tsbuildinfo
 .env.local
+
+# Ephemeral evaluation run reports
+evals/reports/

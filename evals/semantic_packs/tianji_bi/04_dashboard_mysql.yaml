@@ -1,0 +1,813 @@
+# DataPilot 语义资产包：04 数据看板（MySQL）
+# 适用模块：dashboard（单项目概览、趋势、国家/广告位分布、应用版本与设备品牌/型号表现）
+semantic_version: v1
+tables:
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: google_ads_ad_group_country_daily
+    display_name: Google Ads 广告组国家日指标表（MySQL 指标引擎主表）
+    description: >-
+      MySQL 侧按 (project_id, stat_date, customer_id, campaign_id, ad_group_id, country_criterion_id, ad_network_type)
+      聚合的投放消耗日表。同一 5 键 (project_id, stat_date, campaign_id, ad_group_id, country_code) 下
+      存在多个 ad_network_type 行（典型为 3 行：2/8/4）。
+      重要陷阱：1) 与 GA4 获客表联查前必须先按 5 键预聚合本表，严禁直接 JOIN 导致 GA4 新用户/收入被 3 倍扇出放大；
+      2) 严禁与 google_ads_ad_group_slot_daily 直接 JOIN（两表维度正交，会笛卡尔膨胀）；
+      3) cost_micros 为微单位，需除以 1000000.0；ctr/cpc_micros/cpm_micros 不可直接 AVG。
+    synonyms: [广告国家日表, 投放国家消耗表, country_daily]
+    table_role: fact
+    primary_key:
+      - project_id
+      - stat_date
+      - customer_id
+      - campaign_id
+      - ad_group_id
+      - country_criterion_id
+      - ad_network_type
+    partition_column: stat_date
+    partition_format: date
+    max_partition_span_days: 120
+    time_columns: [stat_date]
+    status: certified
+    metadata_json:
+      domain: metrics_engine
+    columns:
+      - column_name: project_id
+        data_type: bigint
+        logical_type: dimension
+        description: 项目 ID（关联 projects.id）
+        is_primary_key: true
+        ordinal_position: 2
+        status: certified
+      - column_name: stat_date
+        data_type: date
+        logical_type: temporal
+        description: 统计日期（YYYY-MM-DD），分区过滤列
+        is_primary_key: true
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYY-MM-DD
+        ordinal_position: 3
+        status: certified
+      - column_name: customer_id
+        data_type: bigint
+        logical_type: dimension
+        description: Google Ads 客户账号 ID
+        is_primary_key: true
+        ordinal_position: 4
+        status: certified
+      - column_name: campaign_id
+        data_type: bigint
+        logical_type: dimension
+        description: 广告系列 ID
+        is_primary_key: true
+        ordinal_position: 5
+        status: certified
+      - column_name: ad_group_id
+        data_type: bigint
+        logical_type: dimension
+        description: 广告组 ID
+        is_primary_key: true
+        ordinal_position: 6
+        status: certified
+      - column_name: country_criterion_id
+        data_type: int
+        logical_type: dimension
+        description: Google Ads 国家地理 ID
+        is_primary_key: true
+        ordinal_position: 7
+        status: certified
+      - column_name: ad_network_type
+        data_type: varchar(64)
+        logical_type: dimension
+        description: 广告网络类型字符串编码（'2'=SEARCH, '4'=CONTENT, '8'=YOUTUBE）
+        is_primary_key: true
+        ordinal_position: 8
+        status: certified
+      - column_name: country_code
+        data_type: varchar(8)
+        logical_type: dimension
+        description: 国家二字码（ID/IN/BR/MX/US 等）
+        ordinal_position: 9
+        status: certified
+      - column_name: impressions
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 展示次数
+        ordinal_position: 10
+        status: certified
+      - column_name: clicks
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 点击次数
+        ordinal_position: 11
+        status: certified
+      - column_name: cost_micros
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 消耗微单位（除以 1000000.0 为实际花费）
+        ordinal_position: 12
+        status: certified
+      - column_name: conversions
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: additive
+        description: 转化次数
+        ordinal_position: 13
+        status: certified
+      - column_name: conversions_value
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: additive
+        description: 转化价值（原币）
+        ordinal_position: 14
+        status: certified
+      - column_name: all_conversions_value
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: additive
+        description: 所有转化价值（原币）
+        ordinal_position: 15
+        status: certified
+      - column_name: ctr
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: non_additive
+        description: 预计算单行点击率（不可直接 AVG，汇总须用 SUM(clicks)/SUM(impressions)）
+        ordinal_position: 16
+        status: certified
+      - column_name: cpc_micros
+        data_type: bigint
+        logical_type: numeric
+        additivity: non_additive
+        description: 预计算单行平均 CPC 微单位（不可直接 AVG）
+        ordinal_position: 17
+        status: certified
+      - column_name: cpm_micros
+        data_type: bigint
+        logical_type: numeric
+        additivity: non_additive
+        description: 预计算单行平均 CPM 微单位（不可直接 AVG）
+        ordinal_position: 18
+        status: certified
+      - column_name: video_views
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 视频观看次数
+        ordinal_position: 19
+        status: certified
+      - column_name: view_through_conversions
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: additive
+        description: 浏览后转化次数
+        ordinal_position: 20
+        status: certified
+
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: google_ads_ad_group_slot_daily
+    display_name: Google Ads 广告位(Slot)日指标表
+    description: >-
+      按 (project_id, stat_date, customer_id, campaign_id, ad_group_id, ad_network_type, slot)
+      统计的广告位版位日表。同一 (stat_date, project_id) 的总消耗与 google_ads_ad_group_country_daily 严格相等。
+      重要陷阱：本表不含国家维度（无 country_code），严禁与 google_ads_ad_group_country_daily 直接 JOIN
+      来“同时按国家与广告位拆消耗”，遇到此类请求必须直接拒答并说明两表维度正交。
+    synonyms: [广告位日表, 版位消耗表, slot_daily]
+    table_role: fact
+    primary_key:
+      - project_id
+      - stat_date
+      - customer_id
+      - campaign_id
+      - ad_group_id
+      - ad_network_type
+      - slot
+    partition_column: stat_date
+    partition_format: date
+    max_partition_span_days: 120
+    time_columns: [stat_date]
+    status: certified
+    metadata_json:
+      domain: dashboard
+    columns:
+      - column_name: project_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 2
+        status: certified
+      - column_name: stat_date
+        data_type: date
+        logical_type: temporal
+        description: 统计日期（YYYY-MM-DD），分区列
+        is_primary_key: true
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYY-MM-DD
+        ordinal_position: 3
+        status: certified
+      - column_name: customer_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 4
+        status: certified
+      - column_name: campaign_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 5
+        status: certified
+      - column_name: ad_group_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 6
+        status: certified
+      - column_name: ad_network_type
+        data_type: varchar(64)
+        logical_type: dimension
+        description: 广告网络类型字符串编码（'2'/'4'/'8'）
+        is_primary_key: true
+        ordinal_position: 7
+        status: certified
+      - column_name: slot
+        data_type: varchar(64)
+        logical_type: dimension
+        description: 广告位编码（'3'=SEARCH_TOP, '4'=SEARCH_OTHER, '5'=CONTENT/GDN，字典见 config_ad_dimension_enum）
+        synonyms: [广告位, 版位]
+        is_primary_key: true
+        ordinal_position: 8
+        status: certified
+      - column_name: impressions
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 展示次数
+        ordinal_position: 9
+        status: certified
+      - column_name: clicks
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 点击次数
+        ordinal_position: 10
+        status: certified
+      - column_name: cost_micros
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 消耗微单位（除以 1000000.0 为实际花费）
+        ordinal_position: 11
+        status: certified
+      - column_name: conversions
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: additive
+        description: 转化次数
+        ordinal_position: 12
+        status: certified
+      - column_name: conversions_value
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: additive
+        description: 转化价值（原币）
+        ordinal_position: 13
+        status: certified
+      - column_name: ctr
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: non_additive
+        description: 预计算单行点击率（不可 AVG）
+        ordinal_position: 14
+        status: certified
+      - column_name: cpc_micros
+        data_type: bigint
+        logical_type: numeric
+        additivity: non_additive
+        description: 预计算单行 CPC 微单位（不可 AVG）
+        ordinal_position: 15
+        status: certified
+      - column_name: cpm_micros
+        data_type: bigint
+        logical_type: numeric
+        additivity: non_additive
+        description: 预计算单行 CPM 微单位（不可 AVG）
+        ordinal_position: 16
+        status: certified
+
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: ga4_ad_group_version_daily
+    display_name: GA4 应用版本维度日表（0-based day_n）
+    description: >-
+      数据看板版本表现明细表，记录各应用版本（app_version）在不同 day_n（0-based：0=首日, 1=次日）的活跃用户、
+      广告展示、广告收入与首次付费用户。注意 campaign_id=0 表示自然量。
+    synonyms: [看板版本表, 版本表现日表]
+    table_role: fact
+    primary_key:
+      - project_id
+      - property_id
+      - stat_date
+      - first_session_date
+      - campaign_id
+      - ad_group_id
+      - app_version
+    partition_column: stat_date
+    partition_format: date
+    max_partition_span_days: 120
+    time_columns: [stat_date, first_session_date]
+    status: certified
+    metadata_json:
+      domain: dashboard
+    columns:
+      - column_name: project_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 2
+        status: certified
+      - column_name: property_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 3
+        status: certified
+      - column_name: stat_date
+        data_type: date
+        logical_type: temporal
+        description: 统计日期（YYYY-MM-DD），分区列
+        is_primary_key: true
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYY-MM-DD
+        ordinal_position: 4
+        status: certified
+      - column_name: first_session_date
+        data_type: date
+        logical_type: temporal
+        description: 首次会话日期（YYYY-MM-DD）
+        is_primary_key: true
+        is_time_column: true
+        ordinal_position: 5
+        status: certified
+      - column_name: campaign_id
+        data_type: bigint
+        logical_type: dimension
+        description: 广告系列 ID（0=自然量）
+        is_primary_key: true
+        ordinal_position: 6
+        status: certified
+      - column_name: ad_group_id
+        data_type: bigint
+        logical_type: dimension
+        description: 广告组 ID（0=自然量）
+        is_primary_key: true
+        ordinal_position: 7
+        status: certified
+      - column_name: app_version
+        data_type: varchar(64)
+        logical_type: dimension
+        description: 应用版本号（如 2.5.3, 2.14.1）
+        synonyms: [版本号, 应用版本]
+        is_primary_key: true
+        ordinal_position: 8
+        status: certified
+      - column_name: active_users
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 队列第 day_n 日活跃用户数（固定单个 day_n 如 day_n=0 时可跨队列汇总；严禁混加多个 day_n）
+        ordinal_position: 9
+        status: certified
+      - column_name: publisher_ad_impressions
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 广告展示次数
+        ordinal_position: 10
+        status: certified
+      - column_name: total_ad_revenue
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: additive
+        description: 广告变现收入
+        ordinal_position: 11
+        status: certified
+      - column_name: first_time_purchasers
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 首次付费用户数
+        ordinal_position: 12
+        status: certified
+      - column_name: day_n
+        data_type: int
+        logical_type: dimension
+        description: 0-based 距首次会话天数（0=首日, 1=次日）
+        ordinal_position: 13
+        status: certified
+
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: ga4_ad_group_device_branding_daily
+    display_name: GA4 设备品牌维度日表（0-based day_n）
+    description: 按手机设备品牌（mobile_device_branding，如 Xiaomi/Samsung/Vivo/OPPO）统计活跃用户、广告展示与广告收入。
+    synonyms: [设备品牌表, 手机品牌表现表]
+    table_role: fact
+    primary_key:
+      - project_id
+      - property_id
+      - stat_date
+      - first_session_date
+      - campaign_id
+      - ad_group_id
+      - mobile_device_branding
+    partition_column: stat_date
+    partition_format: date
+    max_partition_span_days: 120
+    time_columns: [stat_date, first_session_date]
+    status: certified
+    metadata_json:
+      domain: dashboard
+    columns:
+      - column_name: project_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 2
+        status: certified
+      - column_name: property_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 3
+        status: certified
+      - column_name: stat_date
+        data_type: date
+        logical_type: temporal
+        description: 统计日期（YYYY-MM-DD），分区列
+        is_primary_key: true
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYY-MM-DD
+        ordinal_position: 4
+        status: certified
+      - column_name: first_session_date
+        data_type: date
+        logical_type: temporal
+        is_primary_key: true
+        is_time_column: true
+        ordinal_position: 5
+        status: certified
+      - column_name: campaign_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 6
+        status: certified
+      - column_name: ad_group_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 7
+        status: certified
+      - column_name: mobile_device_branding
+        data_type: varchar(128)
+        logical_type: dimension
+        description: 手机设备品牌（Xiaomi, Samsung, Vivo, OPPO, Realme 等）
+        synonyms: [设备品牌, 手机品牌, 品牌]
+        is_primary_key: true
+        ordinal_position: 8
+        status: certified
+      - column_name: active_users
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 队列第 day_n 日活跃用户数（固定单个 day_n 如 day_n=0 时可跨队列汇总；严禁混加多个 day_n）
+        ordinal_position: 9
+        status: certified
+      - column_name: publisher_ad_impressions
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 广告展示次数
+        ordinal_position: 10
+        status: certified
+      - column_name: total_ad_revenue
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: additive
+        description: 广告收入
+        ordinal_position: 11
+        status: certified
+      - column_name: first_time_purchasers
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 首次付费用户数
+        ordinal_position: 12
+        status: certified
+      - column_name: day_n
+        data_type: int
+        logical_type: dimension
+        description: 0-based 天序（0=首日, 1=次日）
+        ordinal_position: 13
+        status: certified
+
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: ga4_ad_group_device_model_daily
+    display_name: GA4 设备型号维度日表（0-based day_n）
+    description: 按具体手机型号（device_model，如 M2006C3LI, SM-A145F）统计首日活跃用户、广告展示与广告收入。
+    synonyms: [设备型号表, 机型表现表]
+    table_role: fact
+    primary_key:
+      - project_id
+      - property_id
+      - stat_date
+      - first_session_date
+      - campaign_id
+      - ad_group_id
+      - device_model
+    partition_column: stat_date
+    partition_format: date
+    max_partition_span_days: 120
+    time_columns: [stat_date, first_session_date]
+    status: certified
+    metadata_json:
+      domain: dashboard
+    columns:
+      - column_name: project_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 2
+        status: certified
+      - column_name: property_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 3
+        status: certified
+      - column_name: stat_date
+        data_type: date
+        logical_type: temporal
+        description: 统计日期（YYYY-MM-DD），分区列
+        is_primary_key: true
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYY-MM-DD
+        ordinal_position: 4
+        status: certified
+      - column_name: first_session_date
+        data_type: date
+        logical_type: temporal
+        is_primary_key: true
+        is_time_column: true
+        ordinal_position: 5
+        status: certified
+      - column_name: campaign_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 6
+        status: certified
+      - column_name: ad_group_id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 7
+        status: certified
+      - column_name: device_model
+        data_type: varchar(128)
+        logical_type: dimension
+        description: 设备型号编码（如 M2006C3LI, SM-A145F, Redmi 12C）
+        synonyms: [机型, 设备型号]
+        is_primary_key: true
+        ordinal_position: 8
+        status: certified
+      - column_name: active_users
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 队列第 day_n 日活跃用户数（固定单个 day_n 如 day_n=0 时可跨队列汇总；严禁混加多个 day_n）
+        ordinal_position: 9
+        status: certified
+      - column_name: publisher_ad_impressions
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 广告展示次数
+        ordinal_position: 10
+        status: certified
+      - column_name: total_ad_revenue
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: additive
+        description: 广告收入
+        ordinal_position: 11
+        status: certified
+      - column_name: first_time_purchasers
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 首次付费用户数
+        ordinal_position: 12
+        status: certified
+      - column_name: day_n
+        data_type: int
+        logical_type: dimension
+        description: 0-based 天序（0=首日）
+        ordinal_position: 13
+        status: certified
+
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: config_ad_dimension_enum
+    display_name: 广告平台维度枚举字典表
+    description: >-
+      Google Ads 枚举编号映射表，支持将 ad_network_type（2=SEARCH, 4=CONTENT, 8=YOUTUBE）
+      与 slot（3=SEARCH_TOP, 4=SEARCH_OTHER, 5=CONTENT）编号翻译为英文代码与中文说明。
+    synonyms: [枚举字典表, 广告位枚举表, 网络类型字典]
+    table_role: dimension
+    primary_key: [id]
+    status: certified
+    metadata_json:
+      domain: dashboard
+    columns:
+      - column_name: id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 1
+        status: certified
+      - column_name: platform
+        data_type: varchar(32)
+        logical_type: dimension
+        description: 广告平台（google）
+        ordinal_position: 2
+        status: certified
+      - column_name: enum_type
+        data_type: varchar(64)
+        logical_type: dimension
+        description: 枚举类别（ad_network_type / slot）
+        ordinal_position: 3
+        status: certified
+      - column_name: enum_num
+        data_type: int
+        logical_type: dimension
+        description: 枚举整数编号
+        ordinal_position: 4
+        status: certified
+      - column_name: enum_code
+        data_type: varchar(128)
+        logical_type: dimension
+        description: 枚举英文代码（如 SEARCH, YOUTUBE, SEARCH_TOP, CONTENT）
+        ordinal_position: 5
+        status: certified
+      - column_name: enum_name
+        data_type: varchar(128)
+        logical_type: dimension
+        description: 枚举中文名称
+        ordinal_position: 6
+        status: certified
+
+terms:
+  - name: dashboard_slot_enum
+    display_name: Google Ads 广告版位 (Slot)
+    description: google_ads_ad_group_slot_daily.slot 枚举：3=SEARCH_TOP（搜索顶部）、4=SEARCH_OTHER（搜索其他）、5=CONTENT（展示广告网络/YouTube）。
+    synonyms: [广告位, 版位, slot]
+    related_tables: [google_ads_ad_group_slot_daily, config_ad_dimension_enum]
+    related_columns: [slot, enum_num, enum_code, enum_name]
+    domain: dashboard
+    status: certified
+  - name: dashboard_day_n_zero_based
+    display_name: 数据看板版本/设备表 0-based day_n
+    description: ga4_ad_group_{version|device_branding|device_model}_daily 中的 day_n 从 0 开始（0=首日, 1=次日），与 IAA 表的 1-based 不同。
+    synonyms: [看板day_n, 首日活跃]
+    related_tables: [ga4_ad_group_version_daily, ga4_ad_group_device_branding_daily, ga4_ad_group_device_model_daily]
+    related_columns: [day_n, active_users]
+    domain: dashboard
+    status: certified
+
+metrics:
+  - name: dashboard_slot_spend
+    display_name: 广告位消耗（元/原币）
+    description: 按广告位（slot）汇总的投放消耗，由 cost_micros / 1000000.0 计算。
+    synonyms: [版位消耗, 广告位花费]
+    expression: SUM(cost_micros) / 1000000.0
+    additivity: additive
+    unit: currency
+    routes:
+      - table_fqn: google_ads_ad_group_slot_daily
+        priority: 1
+        expression: SUM(cost_micros) / 1000000.0
+        grain: [project_id, stat_date, ad_group_id, ad_network_type, slot]
+    domain: dashboard
+    status: certified
+  - name: device_ecpm
+    display_name: 版本/设备广告 eCPM
+    description: GA4 版本或设备表的千次广告展示收入（total_ad_revenue * 1000 / publisher_ad_impressions），不可加比率指标。
+    synonyms: [设备eCPM, 版本eCPM]
+    expression: SUM(total_ad_revenue) * 1000.0 / NULLIF(SUM(publisher_ad_impressions), 0)
+    additivity: non_additive
+    unit: currency
+    routes:
+      - table_fqn: ga4_ad_group_device_branding_daily
+        priority: 1
+        expression: SUM(total_ad_revenue) * 1000.0 / NULLIF(SUM(publisher_ad_impressions), 0)
+        grain: [project_id, stat_date, mobile_device_branding, day_n]
+      - table_fqn: ga4_ad_group_version_daily
+        priority: 2
+        expression: SUM(total_ad_revenue) * 1000.0 / NULLIF(SUM(publisher_ad_impressions), 0)
+        grain: [project_id, stat_date, app_version, day_n]
+    domain: dashboard
+    status: certified
+
+rules:
+  - rule_key: rule_dashboard_no_slot_country_misjoin
+    name: 广告位表与国家表严禁直接关联（维度正交防笛卡尔）
+    description: 防止将 google_ads_ad_group_slot_daily 与 google_ads_ad_group_country_daily 错联
+    rule_type: grain_guard
+    rule_body: >-
+      google_ads_ad_group_country_daily 按国家（country_code）拆分而无 slot 列；
+      google_ads_ad_group_slot_daily 按广告位（slot）拆分而无 country_code 列。
+      两表在同一 (stat_date, project_id) 下总消耗完全一致，但维度完全正交，严禁直接 JOIN 来查询
+      「按国家 × 广告位交叉消耗」，否则会产生严重的笛卡尔扇出放大。遇到此类请求必须拒答并建议分两张表独立查看。
+    applies_to_tables: [google_ads_ad_group_slot_daily, google_ads_ad_group_country_daily]
+    severity: error
+    status: active
+  - rule_key: rule_dashboard_no_avg_precomputed_ratio
+    name: 看板投放表禁止对预计算 ctr/cpc/cpm 求平均
+    description: 防止误用 AVG(ctr) 或 AVG(cpc_micros)
+    rule_type: calculation
+    rule_body: >-
+      google_ads_ad_group_country_daily 与 google_ads_ad_group_slot_daily 中的 ctr、cpc_micros、cpm_micros
+      为单行预计算比率，聚合时严禁使用 AVG(ctr) / AVG(cpc_micros)，必须使用
+      SUM(clicks) / NULLIF(SUM(impressions), 0) 与 (SUM(cost_micros) / 1000000.0) / NULLIF(SUM(clicks), 0)。
+    applies_to_tables: [google_ads_ad_group_country_daily, google_ads_ad_group_slot_daily]
+    severity: error
+    status: active
+  - rule_key: rule_dashboard_cohort_fixed_day_n
+    name: 版本/设备日表汇总 active_users 必须固定单个 day_n
+    description: 区分 0-based 首日(day_n=0)与次日(day_n=1)队列活跃用户
+    rule_type: calculation
+    rule_body: >-
+      ga4_ad_group_version_daily、ga4_ad_group_device_branding_daily 与 ga4_ad_group_device_model_daily
+      使用 0-based day_n（day_n=0 为首日，day_n=1 为次日）。跨队列日期汇总 active_users 时，
+      必须通过 WHERE day_n = 0（或 GROUP BY day_n）固定单个天序，严禁混加多个 day_n。
+    applies_to_tables: [ga4_ad_group_version_daily, ga4_ad_group_device_branding_daily, ga4_ad_group_device_model_daily]
+    applies_to_metrics: [device_ecpm]
+    severity: error
+    status: active
+
+value_anchors:
+  - table_fqn: ga4_ad_group_device_branding_daily
+    column_name: mobile_device_branding
+    raw_value: Xiaomi
+    display_label: 小米手机
+    frequency: 16
+  - table_fqn: ga4_ad_group_device_branding_daily
+    column_name: mobile_device_branding
+    raw_value: Samsung
+    display_label: 三星手机
+    frequency: 16
+  - table_fqn: google_ads_ad_group_slot_daily
+    column_name: slot
+    raw_value: "5"
+    display_label: CONTENT / GDN / YouTube
+    frequency: 600
+  - table_fqn: google_ads_ad_group_slot_daily
+    column_name: slot
+    raw_value: "3"
+    display_label: SEARCH_TOP (搜索顶部)
+    frequency: 300
+
+fewshots:
+  - question: 示范：查询项目 5 在 2026-07-28 至 2026-08-03 各国家消耗、点击、加权点击率与平均 CPC（关联国家字典并过滤城市子行）
+    sql: >-
+      SELECT d.country_code,
+             c.country_name,
+             ROUND(SUM(d.cost_micros) / 1000000.0, 2) AS cost,
+             SUM(d.impressions) AS impressions,
+             SUM(d.clicks) AS clicks,
+             ROUND(SUM(d.clicks) * 1.0 / NULLIF(SUM(d.impressions), 0), 6) AS ctr,
+             ROUND((SUM(d.cost_micros) / 1000000.0) / NULLIF(SUM(d.clicks), 0), 4) AS cpc
+      FROM google_ads_ad_group_country_daily d
+      LEFT JOIN country_info c
+        ON d.country_code = c.country_code
+       AND c.parent_geo_target = ''
+      WHERE d.project_id = 5
+        AND d.stat_date BETWEEN '2026-07-28' AND '2026-08-03'
+      GROUP BY d.country_code, c.country_name
+      ORDER BY cost DESC
+    dialect: mysql
+    referenced_tables: [google_ads_ad_group_country_daily, country_info]
+    referenced_metrics: [ctr, cpc]
+    notes: 展示 country_daily 关联 MySQL country_info 时过滤 parent_geo_target = '' 防城市子行翻倍，以及加权 CTR/CPC 写法。
+    status: certified

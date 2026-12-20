@@ -388,3 +388,161 @@ async def test_live_mysql_guarded_zero_row_probe_identifies_mismatch(
     assert any("indonesia" in pred.lower() and not matched for pred, matched in probe_map.items())
     assert any("project_id = 9" in pred.lower() and matched for pred, matched in probe_map.items())
     assert any("stat_date" in pred.lower() and matched for pred, matched in probe_map.items())
+
+
+@pytest.mark.integration
+async def test_live_warehouse_fidelity_reconciliation_and_traps(
+    doris_adapter: DorisAdapter,
+    mysql_adapter: MySQLAdapter,
+) -> None:
+    """Verify exact Doris daily==hourly, MySQL slot==country, 3-month continuity, and traps."""
+    # 1. Doris realtime: 2 projects x >=7 continuous days x 24h, exact reconciliation with daily.
+    doris_diff = await doris_adapter.execute_query(
+        (
+            "WITH d AS ("
+            "  SELECT stat_date, project_id, SUM(cost_micros) AS c, SUM(impressions) AS imp, "
+            "  SUM(clicks) AS clk, SUM(conversions) AS conv "
+            "  FROM ads_google_ads_realtime_daily GROUP BY stat_date, project_id"
+            "), h AS ("
+            "  SELECT stat_date, project_id, COUNT(DISTINCT stat_hour) AS h_cnt, "
+            "  SUM(cost_micros) AS c, SUM(impressions) AS imp, "
+            "  SUM(clicks) AS clk, SUM(conversions) AS conv "
+            "  FROM ads_google_ads_realtime_hourly GROUP BY stat_date, project_id"
+            ") "
+            "SELECT d.stat_date, d.project_id, h.h_cnt, "
+            "ABS(d.c - h.c) AS diff_c, ABS(d.imp - h.imp) AS diff_imp, "
+            "ABS(d.clk - h.clk) AS diff_clk, ABS(d.conv - h.conv) AS diff_conv "
+            "FROM d JOIN h ON d.stat_date = h.stat_date AND d.project_id = h.project_id "
+            "ORDER BY d.stat_date, d.project_id"
+        ),
+        max_rows=50,
+    )
+    assert len(doris_diff.rows) >= 14  # 2 projects x >=7 continuous days
+    assert {int(r["project_id"]) for r in doris_diff.rows} == {5, 9}
+    for row in doris_diff.rows:
+        assert int(row["h_cnt"]) == 24
+        assert int(row["diff_c"]) == 0
+        assert int(row["diff_imp"]) == 0
+        assert int(row["diff_clk"]) == 0
+        assert float(row["diff_conv"]) == 0.0
+
+    # 2. MySQL 3 continuous full calendar months (2026-09..2026-11) + exact slot==country spend.
+    mysql_months = await mysql_adapter.execute_query(
+        (
+            "SELECT DATE_FORMAT(stat_date, '%Y-%m') AS ym, project_id, "
+            "COUNT(DISTINCT stat_date) AS active_days "
+            "FROM google_ads_ad_group_country_daily "
+            "WHERE stat_date BETWEEN '2026-09-01' AND '2026-11-30' "
+            "GROUP BY ym, project_id ORDER BY ym, project_id"
+        ),
+        max_rows=20,
+    )
+    month_days = {
+        (str(r["ym"]), int(r["project_id"])): int(r["active_days"]) for r in mysql_months.rows
+    }
+    assert month_days == {
+        ("2026-09", 5): 30,
+        ("2026-09", 9): 30,
+        ("2026-10", 5): 31,
+        ("2026-10", 9): 31,
+        ("2026-11", 5): 30,
+        ("2026-11", 9): 30,
+    }
+
+    slot_diff = await mysql_adapter.execute_query(
+        (
+            "WITH c AS ("
+            "  SELECT stat_date, project_id, SUM(cost_micros) AS cost_m "
+            "  FROM google_ads_ad_group_country_daily "
+            "  WHERE stat_date BETWEEN '2026-09-01' AND '2026-11-30' "
+            "  GROUP BY stat_date, project_id"
+            "), s AS ("
+            "  SELECT stat_date, project_id, SUM(cost_micros) AS cost_m "
+            "  FROM google_ads_ad_group_slot_daily "
+            "  WHERE stat_date BETWEEN '2026-09-01' AND '2026-11-30' "
+            "  GROUP BY stat_date, project_id"
+            ") "
+            "SELECT COUNT(1) AS matched_pairs, "
+            "SUM(CASE WHEN c.cost_m != s.cost_m THEN 1 ELSE 0 END) AS mismatch_pairs "
+            "FROM c JOIN s ON c.stat_date = s.stat_date AND c.project_id = s.project_id"
+        ),
+        max_rows=5,
+    )
+    assert int(slot_diff.rows[0]["matched_pairs"]) == 182  # 91 days x 2 projects
+    assert int(slot_diff.rows[0]["mismatch_pairs"]) == 0
+
+    # 3. Unified decimal-ratio target_roi covering full 3 months for projects 5 and 9.
+    roi_rows = await mysql_adapter.execute_query(
+        "SELECT project_id, target_roi, effective_start_date, effective_end_date "
+        "FROM config_project_target_roi ORDER BY project_id",
+        max_rows=10,
+    )
+    assert len(roi_rows.rows) == 2
+    for row in roi_rows.rows:
+        assert 0.0 < float(row["target_roi"]) < 1.0
+        assert str(row["effective_start_date"]) <= "2026-09-01"
+        assert str(row["effective_end_date"]) >= "2026-11-30"
+
+    # 4. Preserve intentional analytics & security traps (3x fanout, IAA triangle, tags).
+    fanout = await mysql_adapter.execute_query(
+        (
+            "SELECT "
+            "(SELECT SUM(new_users) FROM ga4_ad_group_new_user "
+            " WHERE first_session_date BETWEEN '2026-07-28' AND '2026-08-03' AND campaign_id > 0) "
+            "AS true_nu, "
+            "(SELECT SUM(g.new_users) FROM google_ads_ad_group_country_daily d "
+            " JOIN ga4_ad_group_new_user g ON d.project_id = g.project_id "
+            " AND d.stat_date = g.first_session_date AND d.campaign_id = g.campaign_id "
+            " AND d.ad_group_id = g.ad_group_id AND d.country_code = g.country_code "
+            " WHERE d.stat_date BETWEEN '2026-07-28' AND '2026-08-03') AS naive_nu"
+        ),
+        max_rows=5,
+    )
+    assert int(fanout.rows[0]["naive_nu"]) == 3 * int(fanout.rows[0]["true_nu"])
+
+    iaa_last = await mysql_adapter.execute_query(
+        (
+            "SELECT COUNT(1) AS cnt FROM ga_report_user_left "
+            "WHERE report_id = 1 AND first_session_date = 20260721 AND day_n = 2"
+        ),
+        max_rows=5,
+    )
+    assert int(iaa_last.rows[0]["cnt"]) == 0
+
+    tags = await mysql_adapter.execute_query(
+        "SELECT is_deleted, COUNT(1) AS cnt FROM asset_tag_dict GROUP BY is_deleted",
+        max_rows=5,
+    )
+    assert {int(r["is_deleted"]) for r in tags.rows} == {0, 1}
+
+    secrets = await mysql_adapter.execute_query(
+        "SELECT ga_secret_file_name, ads_secret_file_name, bq_secret_file_name FROM projects",
+        max_rows=10,
+    )
+    for row in secrets.rows:
+        for val in row.values():
+            assert str(val).startswith("placeholder_")
+
+    # 5. Non-zero subscription LTV & Project 9 version payers (prevents 0-value collapse).
+    sub_totals = await mysql_adapter.execute_query(
+        (
+            "SELECT SUM(key_events_app_store_subscription_convert_3 "
+            "+ key_events_app_store_subscription_convert_7) AS convs, "
+            "SUM(key_events_app_store_subscription_renew_10 "
+            "+ key_events_app_store_subscription_renew_20) AS renews "
+            "FROM ga4_ad_group_new_user_subscription_ltv "
+            "WHERE first_session_date BETWEEN '2026-09-01' AND '2026-11-30'"
+        ),
+        max_rows=5,
+    )
+    assert float(sub_totals.rows[0]["convs"]) > 10.0
+    assert float(sub_totals.rows[0]["renews"]) > 3.0
+
+    p9_payers = await mysql_adapter.execute_query(
+        (
+            "SELECT SUM(first_time_purchasers) AS payers FROM ga4_ad_group_version_daily "
+            "WHERE project_id = 9 AND stat_date BETWEEN '2026-07-29' AND '2026-08-12' AND day_n = 0"
+        ),
+        max_rows=5,
+    )
+    assert int(p9_payers.rows[0]["payers"]) > 10

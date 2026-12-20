@@ -1,0 +1,390 @@
+# DataPilot 语义资产包：02 素材分析（Doris 效果宽表 + MySQL 标签字典）
+# 适用模块：asset（Top10 素材墙、设计师/创意师排行、标签数组筛选与跨源标签名关联）
+semantic_version: v1
+tables:
+  - datasource_id: doris_tianji_bi
+    dialect: doris
+    table_fqn: mv_ads_material_performance
+    display_name: 素材效果宽表（Doris）
+    description: >-
+      Apache Doris 素材效果宽表，聚合了素材维度的日级投放消耗、展示、点击、安装与转化。
+      包含 asset_type（2=视频、4=图片、5=文案）、designer（设计师）、planner（创意师）
+      以及 ARRAY<BIGINT> 类型的 tag_ids 标签数组。
+      注意：按标签筛选需用 ARRAYS_OVERLAP(tag_ids, [id])，按标签聚合需用 LATERAL VIEW EXPLODE(tag_ids)；
+      关联 MySQL 标签中文名时需分别查 Doris 与 MySQL 后在 DuckDB 合并，严禁在 Doris 内使用 mysql_catalog 联邦查询。
+    synonyms:
+      - 素材效果表
+      - 素材宽表
+      - 素材消耗排行表
+      - material_performance
+    table_role: fact
+    storage_model: duplicate
+    primary_key:
+      - stat_date
+      - material_id
+      - project_id
+      - customer_id
+      - ad_network_type
+    partition_column: stat_date
+    partition_format: date
+    max_partition_span_days: 180
+    time_columns:
+      - stat_date
+      - first_cost_date
+      - production_date
+    status: certified
+    metadata_json:
+      domain: asset
+    columns:
+      - column_name: stat_date
+        data_type: date
+        logical_type: temporal
+        description: 统计日期（YYYY-MM-DD），必填分区过滤列
+        synonyms: [日期, 统计日期]
+        is_primary_key: true
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYY-MM-DD
+        ordinal_position: 1
+        status: certified
+      - column_name: material_id
+        data_type: char(32)
+        logical_type: dimension
+        description: 素材唯一 ID（素材名称 MD5）
+        synonyms: [素材ID]
+        is_primary_key: true
+        ordinal_position: 2
+        status: certified
+      - column_name: project_id
+        data_type: bigint
+        logical_type: dimension
+        description: 项目 ID
+        is_primary_key: true
+        ordinal_position: 3
+        status: certified
+      - column_name: customer_id
+        data_type: bigint
+        logical_type: dimension
+        description: Google Ads 客户账号 ID
+        is_primary_key: true
+        ordinal_position: 4
+        status: certified
+      - column_name: ad_network_type
+        data_type: int
+        logical_type: dimension
+        description: Google Ads 网络类型（2=SEARCH, 8=YOUTUBE）
+        is_primary_key: true
+        ordinal_position: 5
+        status: certified
+      - column_name: material_name
+        data_type: text
+        logical_type: dimension
+        description: 素材名称
+        synonyms: [素材名, 素材标题]
+        ordinal_position: 6
+        status: certified
+      - column_name: platform
+        data_type: varchar(65533)
+        logical_type: dimension
+        description: 投放平台（google_ads）
+        ordinal_position: 7
+        status: certified
+      - column_name: asset_type
+        data_type: int
+        logical_type: dimension
+        description: 素材类型枚举（2=视频, 4=图片, 5=文案）
+        synonyms: [素材类型, 物料类型]
+        ordinal_position: 8
+        status: certified
+      - column_name: image_url
+        data_type: text
+        logical_type: dimension
+        description: 图片预览 URL（仅图片素材非空）
+        ordinal_position: 9
+        status: certified
+      - column_name: youtube_video_id
+        data_type: text
+        logical_type: dimension
+        description: YouTube 视频 ID（仅视频素材非空）
+        ordinal_position: 10
+        status: certified
+      - column_name: text_content
+        data_type: text
+        logical_type: dimension
+        description: 广告文案原文（仅文案素材非空）
+        ordinal_position: 11
+        status: certified
+      - column_name: first_cost_date
+        data_type: date
+        logical_type: temporal
+        description: 素材首次起量日期
+        is_time_column: true
+        ordinal_position: 12
+        status: certified
+      - column_name: designer
+        data_type: text
+        logical_type: dimension
+        description: 设计师（如 Tana, Tiger, Tony, Donna, mson）
+        synonyms: [设计师, 美术]
+        ordinal_position: 13
+        status: certified
+      - column_name: planner
+        data_type: text
+        logical_type: dimension
+        description: 创意师 / 策划（如 Tana, Red, Tiger, Tony, Donna, mson）
+        synonyms: [创意师, 策划, 脚本师]
+        ordinal_position: 14
+        status: certified
+      - column_name: production_date
+        data_type: date
+        logical_type: temporal
+        description: 素材制作日期
+        is_time_column: true
+        ordinal_position: 15
+        status: certified
+      - column_name: tag_ids
+        data_type: array<bigint>
+        logical_type: dimension
+        description: 素材标签 ID 数组，对应 MySQL asset_tag_dict.id
+        synonyms: [标签ID数组, 素材标签]
+        ordinal_position: 16
+        status: certified
+      - column_name: cost_micros
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 消耗微单位（除以 1000000.0 为实际花费）
+        ordinal_position: 17
+        status: certified
+      - column_name: impressions
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 展示次数
+        ordinal_position: 18
+        status: certified
+      - column_name: clicks
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 点击次数
+        ordinal_position: 19
+        status: certified
+      - column_name: conversions
+        data_type: decimal(38,6)
+        logical_type: numeric
+        additivity: additive
+        description: 转化次数
+        ordinal_position: 20
+        status: certified
+      - column_name: all_conversions
+        data_type: decimal(38,6)
+        logical_type: numeric
+        additivity: additive
+        description: 所有转化次数
+        ordinal_position: 21
+        status: certified
+      - column_name: all_conversions_value
+        data_type: decimal(38,6)
+        logical_type: numeric
+        additivity: additive
+        description: 所有转化价值（原币金额，2026-11 起非零）
+        ordinal_position: 22
+        status: certified
+      - column_name: installs
+        data_type: decimal(38,6)
+        logical_type: numeric
+        additivity: additive
+        description: 安装次数
+        synonyms: [安装, 安装量]
+        ordinal_position: 23
+        status: certified
+
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: asset_tag_dict
+    display_name: 素材标签字典表（MySQL）
+    description: >-
+      MySQL 素材标签维表，存储标签 ID 到名称的层级字典。
+      parent_id = 0 表示父分类行（如 id=101「创意主题」），parent_id > 0 为具体标签。
+      重要陷阱：表中包含已软删除的旧标签（is_deleted = 1，如 102=A6B1、103=A13B8），
+      默认查询有效标签必须过滤 is_deleted = 0 AND parent_id > 0。
+    synonyms: [素材标签表, 标签字典, 创意标签表]
+    table_role: dimension
+    primary_key: [id]
+    status: certified
+    metadata_json:
+      domain: asset
+    columns:
+      - column_name: id
+        data_type: bigint
+        logical_type: dimension
+        description: 标签主键 ID（对应 Doris mv_ads_material_performance.tag_ids 元素）
+        is_primary_key: true
+        ordinal_position: 1
+        status: certified
+      - column_name: parent_id
+        data_type: bigint
+        logical_type: dimension
+        description: 父级分类 ID（0=分类行，>0=叶子标签）
+        ordinal_position: 2
+        status: certified
+      - column_name: scope
+        data_type: tinyint
+        logical_type: dimension
+        description: 标签用途（1=素材标签，2=文案标签）
+        ordinal_position: 3
+        status: certified
+      - column_name: name
+        data_type: varchar(50)
+        logical_type: dimension
+        description: 标签展示名称（如 强调安全和隐私、对比图拓展、A9）
+        synonyms: [标签名, 标签名称]
+        ordinal_position: 4
+        status: certified
+      - column_name: raw_name
+        data_type: varchar(50)
+        logical_type: dimension
+        description: 原始自动抓取标签名
+        ordinal_position: 5
+        status: certified
+      - column_name: is_deleted
+        data_type: smallint
+        logical_type: boolean
+        description: 软删除标记（0=有效，1=已删除）
+        synonyms: [删除标记, 有效状态]
+        ordinal_position: 6
+        status: certified
+
+terms:
+  - name: asset_type_enum
+    display_name: 素材类型枚举
+    description: mv_ads_material_performance.asset_type 编码：2=视频(Video)、4=图片(Image)、5=文案(Text)。
+    synonyms: [素材分类, 物料类型, 视频图片文案]
+    related_tables: [mv_ads_material_performance]
+    related_columns: [asset_type]
+    domain: asset
+    status: certified
+  - name: material_tag_array
+    display_name: 素材多标签数组
+    description: 一条素材可同时挂载多个 tag_ids，展开（EXPLODE）后统计各标签消耗时，单条素材的消耗会归入其名下所有标签，严禁将各标签消耗相加作为总消耗。
+    synonyms: [素材标签, 创意标签, tag_ids]
+    related_tables: [mv_ads_material_performance, asset_tag_dict]
+    related_columns: [tag_ids, id, name, is_deleted]
+    domain: asset
+    status: certified
+
+metrics:
+  - name: material_cpi
+    display_name: 素材单次安装成本 (CPI)
+    description: 素材总消耗（原币）除以总安装次数，不可加比率指标。
+    synonyms: [安装成本, CPI, 单安装成本]
+    expression: (SUM(cost_micros) / 1000000.0) / NULLIF(SUM(installs), 0)
+    additivity: non_additive
+    unit: currency
+    routes:
+      - table_fqn: mv_ads_material_performance
+        priority: 1
+        expression: (SUM(cost_micros) / 1000000.0) / NULLIF(SUM(installs), 0)
+        grain: [stat_date, material_id, project_id, ad_network_type]
+    domain: asset
+    status: certified
+  - name: material_spend
+    display_name: 素材消耗（元/原币）
+    description: 素材维度消耗金额（cost_micros / 1000000.0）。
+    synonyms: [素材花费, 物料消耗]
+    expression: SUM(cost_micros) / 1000000.0
+    additivity: additive
+    unit: currency
+    routes:
+      - table_fqn: mv_ads_material_performance
+        priority: 1
+        expression: SUM(cost_micros) / 1000000.0
+        grain: [stat_date, material_id, project_id, ad_network_type]
+    domain: asset
+    status: certified
+
+rules:
+  - rule_key: rule_asset_tag_soft_delete_and_explode
+    name: 素材标签软删除过滤与数组展开规范
+    description: 规范 Doris ARRAY<BIGINT> 与 MySQL asset_tag_dict 联查口径
+    rule_type: join_and_filter
+    rule_body: >-
+      1) 查询有效素材标签字典（MySQL asset_tag_dict）时必须加 WHERE is_deleted = 0 AND parent_id > 0，
+      避免将已删除标签（如 102=A6B1、103=A13B8）或父分类行（101=创意主题）混入报表。
+      2) 在 Doris mv_ads_material_performance 中筛选含某标签的素材使用 ARRAYS_OVERLAP(tag_ids, [139])；
+      按标签分组汇总使用 LATERAL VIEW EXPLODE(tag_ids) t AS tag_id，并且注意展开后各标签消耗之和会大于全盘去重消耗。
+      3) 禁止在 Doris SQL 中使用 mysql_catalog 跨库联邦查询，应分别从 Doris 和 MySQL 拉取结果后用 DuckDB 关联。
+    applies_to_tables: [mv_ads_material_performance, asset_tag_dict]
+    applies_to_metrics: [material_spend, material_cpi]
+    severity: error
+    status: active
+  - rule_key: rule_asset_acv_availability_window
+    name: 素材转化价值可用时间窗口
+    description: 提示 2026-11 之前素材表 all_conversions_value 为 0
+    rule_type: caveat
+    rule_body: >-
+      mv_ads_material_performance 的 all_conversions_value 自 2026-11-01 起才开始有非零回传数据，
+      分析 2026-11 之前的素材效果时请以消耗、CTR、安装量与 CPI 为主，避免将 0 价值误判为 ROAS 归零。
+    applies_to_tables: [mv_ads_material_performance]
+    severity: warning
+    status: active
+
+value_anchors:
+  - table_fqn: mv_ads_material_performance
+    column_name: designer
+    raw_value: Tana
+    display_label: 设计师 Tana
+    frequency: 360
+  - table_fqn: mv_ads_material_performance
+    column_name: designer
+    raw_value: Tiger
+    display_label: 设计师 Tiger
+    frequency: 160
+  - table_fqn: mv_ads_material_performance
+    column_name: planner
+    raw_value: Red
+    display_label: 创意师 Red
+    frequency: 160
+  - table_fqn: asset_tag_dict
+    column_name: name
+    raw_value: 强调安全和隐私
+    display_label: 标签 139 (有效)
+    frequency: 1
+  - table_fqn: asset_tag_dict
+    column_name: name
+    raw_value: 对比图拓展
+    display_label: 标签 138 (有效)
+    frequency: 1
+
+fewshots:
+  - question: 示范：统计某时间段内不同素材类型（视频/图片/文案）的去重素材数与消耗
+    sql: >-
+      SELECT asset_type,
+             COUNT(DISTINCT material_id) AS material_cnt,
+             ROUND(SUM(cost_micros) / 1000000.0, 2) AS cost,
+             ROUND((SUM(cost_micros) / 1000000.0) / NULLIF(SUM(installs), 0), 4) AS cpi
+      FROM mv_ads_material_performance
+      WHERE stat_date BETWEEN '2026-07-01' AND '2026-07-31'
+      GROUP BY asset_type
+      ORDER BY cost DESC
+    dialect: doris
+    referenced_tables: [mv_ads_material_performance]
+    referenced_metrics: [material_spend, material_cpi]
+    notes: 展示素材类型分布与去重素材计数写法。
+    status: certified
+  - question: 示范：在 Doris 中展开素材标签数组统计各 tag_id 的消耗与素材数
+    sql: >-
+      SELECT t.tag_id,
+             COUNT(DISTINCT m.material_id) AS material_cnt,
+             ROUND(SUM(m.cost_micros) / 1000000.0, 2) AS cost
+      FROM mv_ads_material_performance m
+      LATERAL VIEW EXPLODE(m.tag_ids) t AS tag_id
+      WHERE m.stat_date BETWEEN '2026-10-01' AND '2026-10-31'
+      GROUP BY t.tag_id
+      ORDER BY cost DESC
+    dialect: doris
+    referenced_tables: [mv_ads_material_performance]
+    referenced_metrics: [material_spend]
+    notes: 展示 Doris LATERAL VIEW EXPLODE 展开 ARRAY<BIGINT> 的标准写法。
+    status: certified

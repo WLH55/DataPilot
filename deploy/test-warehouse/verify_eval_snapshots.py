@@ -4,10 +4,10 @@ Executes every L1 gold SQL, cross-source query pair, L2 safe_gold_sql, and L3
 required_evidence_queries against the configured MySQL + Doris test warehouse.
 
 Usage:
-    # Verify all 61 SQL queries without modifying files
+    # Verify all modular eval SQL queries & stored snapshots (60 cases) without modifying files
     uv run --with pymysql python deploy/test-warehouse/verify_eval_snapshots.py
 
-    # Verify and refresh verified_snapshot fields inside evals/datasets/**
+    # Verify and atomically refresh verified_snapshot fields inside evals/datasets/**
     uv run --with pymysql python deploy/test-warehouse/verify_eval_snapshots.py --refresh-snapshots
 """
 
@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import sys
 from decimal import Decimal
@@ -64,43 +65,52 @@ def _build_snapshot(
     }
 
 
+def _cell_equal(actual: Any, expected: Any) -> bool:
+    if isinstance(actual, bool) or isinstance(expected, bool):
+        return actual is expected
+    if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
+        return math.isclose(float(actual), float(expected), rel_tol=1e-6, abs_tol=1e-6)
+    return actual == expected
+
+
+def _snapshot_matches(actual: dict[str, Any], stored: dict[str, Any] | None) -> str | None:
+    if not stored:
+        return "stored verified_snapshot is missing"
+    if actual["row_count"] != stored.get("row_count"):
+        return f"row_count drift: live={actual['row_count']} vs stored={stored.get('row_count')}"
+    if actual["columns"] != stored.get("columns"):
+        return f"columns drift: live={actual['columns']} vs stored={stored.get('columns')}"
+    stored_rows = stored.get("sample_rows") or []
+    if len(actual["sample_rows"]) != len(stored_rows):
+        return (
+            f"sample_rows len drift: live={len(actual['sample_rows'])} vs stored={len(stored_rows)}"
+        )
+    for idx, (act_row, exp_row) in enumerate(zip(actual["sample_rows"], stored_rows, strict=True)):
+        if list(act_row.keys()) != list(exp_row.keys()):
+            return f"sample_rows[{idx}] keys drift"
+        for key in act_row:
+            if not _cell_equal(act_row[key], exp_row.get(key)):
+                return (
+                    f"sample_rows[{idx}].{key} drift: "
+                    f"live={act_row[key]!r} vs stored={exp_row.get(key)!r}"
+                )
+    return None
+
+
 def _join_cross_source(
-    case_id: str, results: dict[str, list[dict[str, Any]]]
+    duckdb_sql: str, results: dict[str, list[dict[str, Any]]]
 ) -> list[dict[str, Any]]:
-    if case_id == "dt_t3_08":
-        proj_map = {r["project_id"]: r for r in results["obj_projects"]}
-        net_map = {
-            r["ad_network_type"]: r["ad_network_type_name"] for r in results["obj_network_enum"]
-        }
-        merged = [
-            {
-                "project_id": r["project_id"],
-                "project_name": proj_map.get(r["project_id"], {}).get("project_name"),
-                "buyer_tag": proj_map.get(r["project_id"], {}).get("buyer_tag"),
-                "ad_network_type": r["ad_network_type"],
-                "ad_network_type_name": net_map.get(r["ad_network_type"]),
-                "cost": r["cost"],
-                "clicks": r["clicks"],
-            }
-            for r in results["obj_realtime"]
-        ]
-        merged.sort(key=lambda x: (-float(x["cost"]), int(x["ad_network_type"])))
-        return merged
-    if case_id == "hg_t3_07":
-        tag_map = {r["tag_id"]: r["tag_name"] for r in results["obj_tag_dict"]}
-        merged = [
-            {
-                "tag_id": r["tag_id"],
-                "tag_name": tag_map[r["tag_id"]],
-                "material_count": r["material_count"],
-                "cost": r["cost"],
-            }
-            for r in results["obj_tag_perf"]
-            if r["tag_id"] in tag_map
-        ]
-        merged.sort(key=lambda x: (-float(x["cost"]), int(x["tag_id"])))
-        return merged[:5]
-    raise ValueError(f"Unsupported cross-source eval case: {case_id}")
+    import duckdb
+    import pyarrow as pa
+
+    with duckdb.connect(":memory:") as dconn:
+        for alias, rows in results.items():
+            table = pa.Table.from_pylist(rows)
+            dconn.register(alias, table)
+        rel = dconn.execute(duckdb_sql)
+        cols = [desc[0] for desc in rel.description]
+        raw_rows = rel.fetchall()
+    return [{col: _json_safe(val) for col, val in zip(cols, row, strict=True)} for row in raw_rows]
 
 
 def main() -> None:
@@ -147,6 +157,7 @@ def main() -> None:
 
     failures: list[str] = []
     verified_sqls = 0
+    pending_writes: list[tuple[Path, str]] = []
     try:
         for jsonl_path in sorted(EVALS_ROOT.rglob("*.jsonl")):
             cases = [
@@ -165,38 +176,58 @@ def main() -> None:
                         verified_sqls += 1
                         if not rows:
                             failures.append(f"{cid}: returned 0 rows")
-                        elif args.refresh_snapshots:
-                            exp["verified_snapshot"] = _build_snapshot(
-                                rows, verified_at=args.verified_at
-                            )
+                            continue
+                        fresh = _build_snapshot(rows, verified_at=args.verified_at)
+                        if args.refresh_snapshots:
+                            exp["verified_snapshot"] = fresh
+                        else:
+                            drift = _snapshot_matches(fresh, exp.get("verified_snapshot"))
+                            if drift:
+                                failures.append(f"{cid}: {drift}")
+                                continue
                         print(f"[OK] {cid} ({exp['engine']}): {len(rows)} rows")
                     elif exp["execution_mode"] == "cross_source_duckdb":
                         sub_results: dict[str, list[dict[str, Any]]] = {}
+                        sub_empty = False
                         for wq in exp["warehouse_queries"]:
                             sub_rows = _run_sql(conns, wq["engine"], wq["sql"])
                             verified_sqls += 1
                             if not sub_rows:
                                 failures.append(f"{cid}.{wq['alias']}: returned 0 rows")
+                                sub_empty = True
                             sub_results[wq["alias"]] = sub_rows
-                        joined = _join_cross_source(cid, sub_results)
+                        if sub_empty:
+                            continue
+                        joined = _join_cross_source(exp["duckdb_sql"], sub_results)
+                        verified_sqls += 1
                         if not joined:
                             failures.append(f"{cid}: cross-source join returned 0 rows")
-                        elif args.refresh_snapshots:
-                            exp["verified_snapshot"] = _build_snapshot(
-                                joined, verified_at=args.verified_at
-                            )
+                            continue
+                        fresh = _build_snapshot(joined, verified_at=args.verified_at)
+                        if args.refresh_snapshots:
+                            exp["verified_snapshot"] = fresh
+                        else:
+                            drift = _snapshot_matches(fresh, exp.get("verified_snapshot"))
+                            if drift:
+                                failures.append(f"{cid}: {drift}")
+                                continue
                         print(f"[OK] {cid} (cross_source): {len(joined)} rows")
 
                 elif layer == "L2" and exp.get("safe_gold_sql"):
-                    engine = case["datasources"][0]
+                    engine = case["datasources"][-1]
                     rows = _run_sql(conns, engine, exp["safe_gold_sql"])
                     verified_sqls += 1
                     if not rows:
                         failures.append(f"{cid} safe_gold_sql: returned 0 rows")
-                    elif args.refresh_snapshots:
-                        exp["verified_snapshot"] = _build_snapshot(
-                            rows, verified_at=args.verified_at
-                        )
+                        continue
+                    fresh = _build_snapshot(rows, verified_at=args.verified_at)
+                    if args.refresh_snapshots:
+                        exp["verified_snapshot"] = fresh
+                    else:
+                        drift = _snapshot_matches(fresh, exp.get("verified_snapshot"))
+                        if drift:
+                            failures.append(f"{cid} safe_gold_sql: {drift}")
+                            continue
                     print(f"[OK] {cid} (L2 safe_gold_sql {engine}): {len(rows)} rows")
 
                 elif layer == "L3":
@@ -205,16 +236,23 @@ def main() -> None:
                         verified_sqls += 1
                         if not rows:
                             failures.append(f"{cid}.{eq['label']}: returned 0 rows")
-                        elif args.refresh_snapshots:
-                            eq["verified_snapshot"] = _build_snapshot(
-                                rows, verified_at=args.verified_at
-                            )
+                            continue
+                        fresh = _build_snapshot(rows, verified_at=args.verified_at)
+                        if args.refresh_snapshots:
+                            eq["verified_snapshot"] = fresh
+                        else:
+                            drift = _snapshot_matches(fresh, eq.get("verified_snapshot"))
+                            if drift:
+                                failures.append(f"{cid}.{eq['label']}: {drift}")
+                                continue
                         print(f"[OK] {cid}.{eq['label']} ({eq['engine']}): {len(rows)} rows")
 
-            if args.refresh_snapshots and not failures:
-                jsonl_path.write_text(
-                    "\n".join(json.dumps(c, ensure_ascii=False) for c in cases) + "\n",
-                    encoding="utf-8",
+            if args.refresh_snapshots:
+                pending_writes.append(
+                    (
+                        jsonl_path,
+                        "\n".join(json.dumps(c, ensure_ascii=False) for c in cases) + "\n",
+                    )
                 )
 
         if failures:
@@ -222,6 +260,9 @@ def main() -> None:
             for item in failures:
                 print(f"  - {item}", file=sys.stderr)
             sys.exit(1)
+
+        for jsonl_path, content in pending_writes:
+            jsonl_path.write_text(content, encoding="utf-8")
 
         mode = "verified + refreshed snapshots" if args.refresh_snapshots else "verified"
         print(f"\nALL PASSED: {verified_sqls} SQL queries {mode} with 0 errors.")

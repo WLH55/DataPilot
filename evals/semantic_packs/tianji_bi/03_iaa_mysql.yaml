@@ -1,0 +1,924 @@
+# DataPilot 语义资产包：03 IAA 变现分析（MySQL）
+# 适用模块：iaa（新旧版本变现对比、留存/时长对比、Firebase 广告位与 AdMob 收益报表）
+semantic_version: v1
+tables:
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: ga_report
+    display_name: IAA 专项版本分析报告主表
+    description: >-
+      IAA 版本对比分析任务头表，记录 report_id、关联项目 project_id/property_id 及起止观察窗口。
+      所有 ga_report_* 明细表均通过 report_id 关联本表；不同 report_id 的观察窗口互不相同，
+      查询 ga_report_* 明细表必须指定 report_id（或先从本表定位目标报告）。
+    synonyms: [IAA报告表, 版本对比报告主表]
+    table_role: dimension
+    primary_key: [id]
+    status: certified
+    metadata_json:
+      domain: iaa
+    columns:
+      - column_name: id
+        data_type: bigint
+        logical_type: dimension
+        description: 报告主键 report_id（如 1=WhatsRecovery, 5=WhatsWeb, 11=VideoDownloader）
+        synonyms: [report_id, 报告ID]
+        is_primary_key: true
+        ordinal_position: 1
+        status: certified
+      - column_name: project_id
+        data_type: bigint
+        logical_type: dimension
+        description: 所属项目 ID
+        ordinal_position: 2
+        status: certified
+      - column_name: property_id
+        data_type: varchar(64)
+        logical_type: dimension
+        description: GA4 媒体资源 ID（字符串）
+        ordinal_position: 3
+        status: certified
+      - column_name: property_name
+        data_type: varchar(128)
+        logical_type: dimension
+        description: 项目名称
+        ordinal_position: 4
+        status: certified
+      - column_name: start_date
+        data_type: varchar(10)
+        logical_type: temporal
+        description: 报告开始日期（YYYY-MM-DD）
+        ordinal_position: 5
+        status: certified
+      - column_name: end_date
+        data_type: varchar(10)
+        logical_type: temporal
+        description: 报告结束日期（YYYY-MM-DD）
+        ordinal_position: 6
+        status: certified
+      - column_name: status
+        data_type: smallint
+        logical_type: dimension
+        description: 报告状态（1=成功）
+        ordinal_position: 10
+        status: certified
+
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: ga_report_summary_overview
+    display_name: IAA 版本变现总览表
+    description: >-
+      按 report_id + app_version + first_session_date + date + country 聚合的 IAA 变现总览表。
+      关键陷阱：1) date 与 first_session_date 为 8 位整数 YYYYMMDD（如 20260715），严禁套 DATE_FORMAT；
+      2) day_n 为 1-based（day_n=1 是首日，day_n=2 是次日），且仅 day_n=1 时 new_users 非零；
+      3) 严禁将本表与投放获客表 ga4_ad_group_new_user 混联。
+    synonyms: [IAA总览表, 版本变现对比表]
+    table_role: fact
+    primary_key: [id]
+    partition_column: date
+    partition_format: int_yyyymmdd
+    max_partition_span_days: 90
+    time_columns: [date, first_session_date]
+    status: certified
+    metadata_json:
+      domain: iaa
+    columns:
+      - column_name: id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 1
+        status: certified
+      - column_name: property_id
+        data_type: varchar(64)
+        logical_type: dimension
+        description: GA4 媒体资源 ID
+        ordinal_position: 2
+        status: certified
+      - column_name: report_id
+        data_type: bigint
+        logical_type: dimension
+        description: 关联 ga_report.id
+        ordinal_position: 3
+        status: certified
+      - column_name: app_version
+        data_type: varchar(64)
+        logical_type: dimension
+        description: 应用版本号（如 2.14 vs 2.12, 3.5.1 vs 3.5, 2.5.4 vs 2.5.3）
+        synonyms: [版本, App版本]
+        ordinal_position: 4
+        status: certified
+      - column_name: first_session_date
+        data_type: int
+        logical_type: temporal
+        description: 首次会话日期（整数 YYYYMMDD，如 20260715）
+        is_time_column: true
+        date_format: YYYYMMDD
+        ordinal_position: 5
+        status: certified
+      - column_name: date
+        data_type: int
+        logical_type: temporal
+        description: 统计日期（整数 YYYYMMDD，分区过滤列）
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYYMMDD
+        ordinal_position: 6
+        status: certified
+      - column_name: country
+        data_type: varchar(64)
+        logical_type: dimension
+        description: 国家二字码（ID / US）
+        ordinal_position: 7
+        status: certified
+      - column_name: new_users
+        data_type: int
+        logical_type: numeric
+        additivity: additive
+        description: 首日新用户数（仅 day_n = 1 行非零，按不同 first_session_date 队列互斥可加）
+        ordinal_position: 8
+        status: certified
+      - column_name: active_users
+        data_type: int
+        logical_type: numeric
+        additivity: additive
+        description: 队列第 day_n 日活跃用户数（固定单个 day_n 时可跨队列日期汇总；严禁混加多个 day_n）
+        ordinal_position: 9
+        status: certified
+      - column_name: total_ad_revenue
+        data_type: double
+        logical_type: numeric
+        additivity: additive
+        description: 总广告变现收入
+        synonyms: [广告收入, IAA收入]
+        ordinal_position: 10
+        status: certified
+      - column_name: total_revenue
+        data_type: double
+        logical_type: numeric
+        additivity: additive
+        description: 总收入（广告+内购）
+        ordinal_position: 11
+        status: certified
+      - column_name: publisher_ad_impressions
+        data_type: int
+        logical_type: numeric
+        additivity: additive
+        description: 广告展示次数
+        ordinal_position: 12
+        status: certified
+      - column_name: user_engagement_duration
+        data_type: double
+        logical_type: numeric
+        additivity: additive
+        description: 用户总参与时长（秒）
+        ordinal_position: 13
+        status: certified
+      - column_name: day_n
+        data_type: int
+        logical_type: dimension
+        description: 1-based 留存/观察天序（1=首日, 2=次日, 3=第3日）
+        ordinal_position: 14
+        status: certified
+
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: ga_report_ad_unit
+    display_name: IAA 广告单元变现对比表
+    description: >-
+      按 report_id + app_version + ad_unit_name 拆分的广告单元变现表现（首日 day_n=1）。
+      用于版本间各广告位（插屏/激励/横幅/开屏）的收入、展示与 eCPM 对比。
+    synonyms: [IAA广告位表, 广告单元变现表]
+    table_role: fact
+    primary_key: [id]
+    partition_column: date
+    partition_format: int_yyyymmdd
+    max_partition_span_days: 90
+    time_columns: [date, first_session_date]
+    status: certified
+    metadata_json:
+      domain: iaa
+    columns:
+      - column_name: id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 1
+        status: certified
+      - column_name: report_id
+        data_type: bigint
+        logical_type: dimension
+        description: 报告 ID
+        ordinal_position: 3
+        status: certified
+      - column_name: app_version
+        data_type: varchar(64)
+        logical_type: dimension
+        description: 应用版本
+        ordinal_position: 4
+        status: certified
+      - column_name: ad_unit_name
+        data_type: varchar(255)
+        logical_type: dimension
+        description: 广告单元名称（如 WhatsRecovery_Inter_UV_Enter）
+        synonyms: [广告位, 广告单元]
+        ordinal_position: 5
+        status: certified
+      - column_name: first_session_date
+        data_type: int
+        logical_type: temporal
+        description: 首次会话日期（整数 YYYYMMDD）
+        is_time_column: true
+        date_format: YYYYMMDD
+        ordinal_position: 6
+        status: certified
+      - column_name: date
+        data_type: int
+        logical_type: temporal
+        description: 统计日期（整数 YYYYMMDD，分区列）
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYYMMDD
+        ordinal_position: 7
+        status: certified
+      - column_name: country
+        data_type: varchar(64)
+        logical_type: dimension
+        description: 国家二字码
+        ordinal_position: 8
+        status: certified
+      - column_name: new_users
+        data_type: int
+        logical_type: numeric
+        additivity: semi_additive
+        description: 首日新用户数（同一群体下各广告位重复记录，切勿跨广告位 SUM）
+        ordinal_position: 9
+        status: certified
+      - column_name: active_users
+        data_type: int
+        logical_type: numeric
+        additivity: semi_additive
+        description: 触发该广告位的活跃用户数
+        ordinal_position: 10
+        status: certified
+      - column_name: publisher_ad_impressions
+        data_type: int
+        logical_type: numeric
+        additivity: additive
+        description: 广告展示次数
+        ordinal_position: 11
+        status: certified
+      - column_name: publisher_ad_clicks
+        data_type: int
+        logical_type: numeric
+        additivity: additive
+        description: 广告点击次数
+        ordinal_position: 12
+        status: certified
+      - column_name: total_ad_revenue
+        data_type: double
+        logical_type: numeric
+        additivity: additive
+        description: 广告单元收入
+        ordinal_position: 13
+        status: certified
+      - column_name: day_n
+        data_type: int
+        logical_type: dimension
+        description: 观察天序（1-based）
+        ordinal_position: 14
+        status: certified
+
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: ga_report_user_left
+    display_name: IAA 版本留存对比表（倒三角观察窗口）
+    description: >-
+      IAA 版本留存明细表（1-based day_n：day_n=1 为首日新用户，day_n=2 为次日留存活跃）。
+      关键陷阱：受观察截止日期限制，报告最后一天的首次会话队列（first_session_date = end_date）
+      没有 day_n=2 记录！计算次日/多日留存率时，分母必须是「真正具备该 day_n 观察记录的队列」
+      的首日 new_users 之和（自连接或 EXISTS 匹配），严禁直接除以全量首日 new_users 导致留存率被拉低！
+    synonyms: [IAA留存表, 版本留存对比表]
+    table_role: fact
+    primary_key: [id]
+    partition_column: date
+    partition_format: int_yyyymmdd
+    max_partition_span_days: 90
+    time_columns: [date, first_session_date]
+    status: certified
+    metadata_json:
+      domain: iaa
+    columns:
+      - column_name: id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 1
+        status: certified
+      - column_name: report_id
+        data_type: bigint
+        logical_type: dimension
+        description: 报告 ID
+        ordinal_position: 3
+        status: certified
+      - column_name: app_version
+        data_type: varchar(64)
+        logical_type: dimension
+        description: 应用版本
+        ordinal_position: 4
+        status: certified
+      - column_name: first_session_date
+        data_type: int
+        logical_type: temporal
+        description: 队列首次会话日期（整数 YYYYMMDD）
+        is_time_column: true
+        date_format: YYYYMMDD
+        ordinal_position: 5
+        status: certified
+      - column_name: date
+        data_type: int
+        logical_type: temporal
+        description: 观察日期（整数 YYYYMMDD，分区列）
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYYMMDD
+        ordinal_position: 6
+        status: certified
+      - column_name: country
+        data_type: varchar(64)
+        logical_type: dimension
+        description: 国家二字码
+        ordinal_position: 7
+        status: certified
+      - column_name: new_users
+        data_type: int
+        logical_type: numeric
+        additivity: additive
+        description: 首日新用户数（仅 day_n = 1 行非零，按队列互斥可加）
+        ordinal_position: 8
+        status: certified
+      - column_name: active_users
+        data_type: int
+        logical_type: numeric
+        additivity: additive
+        description: 第 day_n 日留存活跃用户数（固定单个 day_n 时可跨队列汇总；严禁混加多个 day_n）
+        ordinal_position: 9
+        status: certified
+      - column_name: day_n
+        data_type: int
+        logical_type: dimension
+        description: 1-based 留存天序（1=首日, 2=次日留存, 3=第3日留存）
+        ordinal_position: 10
+        status: certified
+
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: ga_report_active_duration
+    display_name: IAA 版本活跃时长对比表
+    description: >-
+      按 report_id + app_version + day_n 记录的用户参与总时长（秒）与活跃用户数。
+      人均参与时长 = SUM(user_engagement_duration) / NULLIF(SUM(active_users), 0)（单位：秒）。
+    synonyms: [IAA时长表, 版本活跃时长表]
+    table_role: fact
+    primary_key: [id]
+    partition_column: date
+    partition_format: int_yyyymmdd
+    max_partition_span_days: 90
+    time_columns: [date, first_session_date]
+    status: certified
+    metadata_json:
+      domain: iaa
+    columns:
+      - column_name: id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 1
+        status: certified
+      - column_name: report_id
+        data_type: bigint
+        logical_type: dimension
+        description: 报告 ID
+        ordinal_position: 3
+        status: certified
+      - column_name: app_version
+        data_type: varchar(64)
+        logical_type: dimension
+        description: 应用版本
+        ordinal_position: 4
+        status: certified
+      - column_name: first_session_date
+        data_type: int
+        logical_type: temporal
+        description: 队列首次会话日期（整数 YYYYMMDD）
+        is_time_column: true
+        date_format: YYYYMMDD
+        ordinal_position: 5
+        status: certified
+      - column_name: date
+        data_type: int
+        logical_type: temporal
+        description: 统计日期（整数 YYYYMMDD，分区列）
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYYMMDD
+        ordinal_position: 6
+        status: certified
+      - column_name: country
+        data_type: varchar(64)
+        logical_type: dimension
+        description: 国家二字码
+        ordinal_position: 7
+        status: certified
+      - column_name: new_users
+        data_type: int
+        logical_type: numeric
+        additivity: additive
+        description: 首日新用户数（仅 day_n = 1 非零，按队列互斥可加）
+        ordinal_position: 8
+        status: certified
+      - column_name: active_users
+        data_type: int
+        logical_type: numeric
+        additivity: additive
+        description: 第 day_n 日活跃用户数（固定单个 day_n 时可跨队列汇总；严禁混加多个 day_n）
+        ordinal_position: 9
+        status: certified
+      - column_name: user_engagement_duration
+        data_type: double
+        logical_type: numeric
+        additivity: additive
+        description: 用户总参与时长（秒）
+        ordinal_position: 10
+        status: certified
+      - column_name: day_n
+        data_type: int
+        logical_type: dimension
+        description: 1-based 观察天序
+        ordinal_position: 11
+        status: certified
+
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: ga4_ad_event_daily
+    display_name: Firebase/GA4 广告埋点事件日表
+    description: >-
+      Firebase 广告点位（ad_name）每日请求、展示成功（立即/加载后）、展示失败分因与点击统计。
+      字符集为 utf8mb4_0900_ai_ci；与 admob_report_unit（utf8mb4_general_ci）联查时：
+      1) 多个 ad_name 共享同一个 ad_unit_last5，必须先按 (date, app_version, ad_unit_last5) 预聚合再 JOIN，防多对多放大；
+      2) 若在 JOIN 条件用到字符串列 app_version，必须显式 COLLATE utf8mb4_general_ci 防止 MySQL 报 Illegal mix of collations。
+    synonyms: [Firebase广告位表, GA4广告埋点表]
+    table_role: fact
+    primary_key: [id]
+    partition_column: date
+    partition_format: int_yyyymmdd
+    max_partition_span_days: 90
+    time_columns: [date]
+    status: certified
+    metadata_json:
+      domain: iaa
+    columns:
+      - column_name: id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 1
+        status: certified
+      - column_name: project_id
+        data_type: bigint
+        logical_type: dimension
+        description: 项目 ID（如 5）
+        ordinal_position: 2
+        status: certified
+      - column_name: date
+        data_type: int
+        logical_type: temporal
+        description: 统计日期（整数 YYYYMMDD，分区列）
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYYMMDD
+        ordinal_position: 3
+        status: certified
+      - column_name: ad_name
+        data_type: varchar(125)
+        logical_type: dimension
+        description: 客户端埋点广告位名称（如 Inter_Enter、Adaptive_MainBottom）
+        synonyms: [埋点广告位, 点位名]
+        ordinal_position: 4
+        status: certified
+      - column_name: ad_unit
+        data_type: varchar(256)
+        logical_type: dimension
+        description: 广告单元标识
+        ordinal_position: 5
+        status: certified
+      - column_name: ad_unit_last5
+        data_type: int
+        logical_type: dimension
+        description: 广告单元 ID 后五位数字（与 admob_report_unit.ad_unit_last5 关联键）
+        ordinal_position: 6
+        status: certified
+      - column_name: app_version
+        data_type: varchar(20)
+        logical_type: dimension
+        description: 应用版本（如 2.14, 2.14.1；utf8mb4_0900_ai_ci）
+        ordinal_position: 7
+        status: certified
+      - column_name: req_show
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 请求展示次数
+        ordinal_position: 8
+        status: certified
+      - column_name: click
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 埋点点击次数
+        ordinal_position: 9
+        status: certified
+      - column_name: showed_immediately
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 立即展示成功次数
+        ordinal_position: 10
+        status: certified
+      - column_name: showed_loading
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 等待加载后展示成功次数
+        ordinal_position: 11
+        status: certified
+      - column_name: show_fail_page_switch
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 页面切换导致展示失败次数
+        ordinal_position: 12
+        status: certified
+      - column_name: show_fail_no_network
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 无网络导致展示失败次数
+        ordinal_position: 14
+        status: certified
+      - column_name: show_fail_loading
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 加载中导致展示失败次数
+        ordinal_position: 16
+        status: certified
+      - column_name: reward_watch_done
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 激励视频观看完成次数
+        ordinal_position: 17
+        status: certified
+
+  - datasource_id: mysql_tianji_bi
+    dialect: mysql
+    table_fqn: admob_report_unit
+    display_name: AdMob 广告单元收益日报表
+    description: >-
+      AdMob 平台侧按广告单元（ad_unit_last5 / ad_unit_name）汇总的每日请求、展示、点击与估算收入。
+      重要陷阱：1) estimated_earnings 为微单位（百万分之一元），计算收入必须除以 1000000.0；
+      2) date 为整数 YYYYMMDD；3) 字符集为 utf8mb4_general_ci。
+    synonyms: [AdMob收益表, AdMob广告位报表]
+    table_role: fact
+    primary_key: [id]
+    partition_column: date
+    partition_format: int_yyyymmdd
+    max_partition_span_days: 90
+    time_columns: [date]
+    status: certified
+    metadata_json:
+      domain: iaa
+    columns:
+      - column_name: id
+        data_type: bigint
+        logical_type: dimension
+        is_primary_key: true
+        ordinal_position: 1
+        status: certified
+      - column_name: report_id
+        data_type: bigint
+        logical_type: dimension
+        description: AdMob 报告 ID（如 14）
+        ordinal_position: 2
+        status: certified
+      - column_name: date
+        data_type: int
+        logical_type: temporal
+        description: 统计日期（整数 YYYYMMDD，分区列）
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYYMMDD
+        ordinal_position: 5
+        status: certified
+      - column_name: app_name
+        data_type: varchar(150)
+        logical_type: dimension
+        description: AdMob 应用名称
+        ordinal_position: 6
+        status: certified
+      - column_name: app_version
+        data_type: varchar(50)
+        logical_type: dimension
+        description: 应用版本（utf8mb4_general_ci）
+        ordinal_position: 7
+        status: certified
+      - column_name: ad_unit
+        data_type: varchar(256)
+        logical_type: dimension
+        description: AdMob 完整广告单元 ID
+        ordinal_position: 8
+        status: certified
+      - column_name: ad_unit_last5
+        data_type: int
+        logical_type: dimension
+        description: 广告单元 ID 后五位数字（与 ga4_ad_event_daily.ad_unit_last5 关联键）
+        ordinal_position: 9
+        status: certified
+      - column_name: ad_unit_name
+        data_type: varchar(256)
+        logical_type: dimension
+        description: AdMob 广告单元名称
+        ordinal_position: 10
+        status: certified
+      - column_name: ad_request
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: AdMob 广告请求数
+        ordinal_position: 11
+        status: certified
+      - column_name: clicks
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: AdMob 点击数
+        ordinal_position: 12
+        status: certified
+      - column_name: estimated_earnings
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 估算收入（微单位，除以 1000000.0 为实际收益金额）
+        synonyms: [AdMob收入, 估算收入]
+        ordinal_position: 13
+        status: certified
+      - column_name: impressions
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: AdMob 展示次数
+        ordinal_position: 14
+        status: certified
+      - column_name: matched_requests
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 填充/匹配请求数
+        ordinal_position: 15
+        status: certified
+
+terms:
+  - name: iaa_day_n_one_based
+    display_name: IAA 1-based 天序与倒三角留存
+    description: ga_report_* 表中 day_n 从 1 开始计数（1=首日，2=次日），且靠后的队列受观察截止日影响没有后续天序记录。
+    synonyms: [IAA留存天序, 首日次日口径]
+    related_tables: [ga_report_summary_overview, ga_report_user_left, ga_report_active_duration]
+    related_columns: [day_n, first_session_date, new_users, active_users]
+    domain: iaa
+    status: certified
+  - name: admob_ecpm
+    display_name: AdMob eCPM（千次展示收益）
+    description: AdMob 广告单元实际收入（estimated_earnings / 1000000.0）除以展示数再乘以 1000。
+    synonyms: [千次展示收益, eCPM]
+    related_tables: [admob_report_unit, ga_report_ad_unit]
+    related_columns: [estimated_earnings, impressions, total_ad_revenue, publisher_ad_impressions]
+    domain: iaa
+    status: certified
+
+metrics:
+  - name: iaa_d1_retention_rate
+    display_name: IAA 次日留存率（加权完整队列口径）
+    description: >-
+      次日（day_n=2）留存活跃用户之和，除以「确实存在 day_n=2 观察行的同队列」首日（day_n=1）新用户之和。
+      不可加比率指标，严禁除以包含最后一天未观察队列的全部新用户。
+    synonyms: [IAA次留, 版本次日留存率, 次留]
+    expression: SUM(d2.active_users) * 1.0 / NULLIF(SUM(d1.new_users), 0)
+    additivity: non_additive
+    unit: ratio
+    routes:
+      - table_fqn: ga_report_user_left
+        priority: 1
+        expression: SUM(d2.active_users) * 1.0 / NULLIF(SUM(d1.new_users), 0)
+        grain: [report_id, app_version, first_session_date, country]
+        notes: 必须通过自连接将 day_n=2 与对应 (report_id, app_version, first_session_date, country) 的 day_n=1 对齐
+    domain: iaa
+    status: certified
+  - name: iaa_arpu_d1
+    display_name: IAA 首日人均广告收入 (D1 Ad ARPU)
+    description: 首日（day_n=1）总广告收入除以首日新用户数，不可加比率指标。
+    synonyms: [首日ARPU, 人均广告变现]
+    expression: SUM(CASE WHEN day_n = 1 THEN total_ad_revenue ELSE 0 END) / NULLIF(SUM(CASE WHEN day_n = 1 THEN new_users ELSE 0 END), 0)
+    additivity: non_additive
+    unit: currency
+    routes:
+      - table_fqn: ga_report_summary_overview
+        priority: 1
+        expression: SUM(CASE WHEN day_n = 1 THEN total_ad_revenue ELSE 0 END) / NULLIF(SUM(CASE WHEN day_n = 1 THEN new_users ELSE 0 END), 0)
+        grain: [report_id, app_version, first_session_date, country]
+    domain: iaa
+    status: certified
+  - name: iaa_avg_engagement_sec
+    display_name: IAA 人均活跃时长（秒）
+    description: 总用户参与时长除以活跃用户数，不可加比率指标。
+    synonyms: [人均时长, 人均参与时长]
+    expression: SUM(user_engagement_duration) / NULLIF(SUM(active_users), 0)
+    additivity: non_additive
+    unit: seconds
+    routes:
+      - table_fqn: ga_report_active_duration
+        priority: 1
+        expression: SUM(user_engagement_duration) / NULLIF(SUM(active_users), 0)
+        grain: [report_id, app_version, day_n]
+    domain: iaa
+    status: certified
+  - name: admob_revenue
+    display_name: AdMob 估算收益（原币）
+    description: AdMob 估算收入微单位除以 1000000.0。
+    synonyms: [AdMob收益, AdMob广告收入]
+    expression: SUM(estimated_earnings) / 1000000.0
+    additivity: additive
+    unit: currency
+    routes:
+      - table_fqn: admob_report_unit
+        priority: 1
+        expression: SUM(estimated_earnings) / 1000000.0
+        grain: [report_id, date, app_version, ad_unit_last5]
+    domain: iaa
+    status: certified
+  - name: firebase_show_rate
+    display_name: Firebase 广告位展示成功率
+    description: (立即展示 + 加载后展示) / 请求展示次数，不可加比率指标。
+    synonyms: [广告展示率, 埋点展示成功率]
+    expression: SUM(showed_immediately + showed_loading) * 1.0 / NULLIF(SUM(req_show), 0)
+    additivity: non_additive
+    unit: ratio
+    routes:
+      - table_fqn: ga4_ad_event_daily
+        priority: 1
+        expression: SUM(showed_immediately + showed_loading) * 1.0 / NULLIF(SUM(req_show), 0)
+        grain: [project_id, date, app_version, ad_name]
+    domain: iaa
+    status: certified
+
+rules:
+  - rule_key: rule_iaa_int_date_and_retention_triangle
+    name: IAA 整数日期分区与倒三角留存防失真规则
+    description: 规范 YYYYMMDD 整数日期与完整观察队列留存率分母
+    rule_type: calculation
+    rule_body: >-
+      1) ga_report_*、ga4_ad_event_daily、admob_report_unit 的 date 和 first_session_date 均为 INT YYYYMMDD
+      （如 20260715），过滤必须直接用裸整数比较（如 date BETWEEN 20260715 AND 20260721），严禁对 date 套函数。
+      2) 计算 ga_report_user_left 的第 N 日（如 day_n=2 次日）留存率时，必须分别用 CTE 按
+      (report_id, app_version, first_session_date, country) 预聚合 day_n=1 与 day_n=N 队列后再 JOIN
+      （严禁对事实表直接裸自连接触发防扇出拦截），确保只对存在第 N 日观察行的队列汇总首日 new_users 作为分母。
+    applies_to_tables: [ga_report_summary_overview, ga_report_ad_unit, ga_report_user_left, ga_report_active_duration, ga4_ad_event_daily, admob_report_unit]
+    applies_to_metrics: [iaa_d1_retention_rate, iaa_arpu_d1, iaa_avg_engagement_sec]
+    severity: error
+    status: active
+  - rule_key: rule_iaa_cross_collation_and_preagg
+    name: Firebase 与 AdMob 跨字符集预聚合联表规则
+    description: 防止多对多收益翻倍及字符集冲突报错
+    rule_type: join_and_filter
+    rule_body: >-
+      将 ga4_ad_event_daily（多条 ad_name 对应同一 ad_unit_last5，utf8mb4_0900_ai_ci）与
+      admob_report_unit（每条 ad_unit_last5 一行，utf8mb4_general_ci）联查时：
+      1) 必须先在 CTE 中将 ga4_ad_event_daily 按 (date, app_version, ad_unit_last5) 预聚合，再与 admob_report_unit 预聚合结果关联，避免 AdMob 收入被多点位翻倍；
+      2) JOIN 条件涉及 app_version 字符串比对时必须显式写 COLLATE utf8mb4_general_ci；
+      3) admob_report_unit.estimated_earnings 是微单位，必须除以 1000000.0。
+    applies_to_tables: [ga4_ad_event_daily, admob_report_unit]
+    applies_to_metrics: [admob_revenue, firebase_show_rate]
+    severity: error
+    status: active
+  - rule_key: rule_iaa_no_mix_with_acquisition_tables
+    name: IAA 报告表严禁与投放获客表混联
+    description: 隔离 IAA 专项报告粒度（无 campaign/ad_group）与投放报表粒度
+    rule_type: grain_guard
+    rule_body: >-
+      ga_report_* 系列表是按 report_id + app_version 切片的全量版本变现报告，不包含 campaign_id / ad_group_id，
+      且 day_n 为 1-based、日期为 INT YYYYMMDD；而 ga4_ad_group_new_user* / google_ads_ad_group_country_daily
+      是按广告系列/广告组切片的投放获客表（DATE 类型）。严禁将两类表直接 JOIN 来“按广告系列拆分 IAA 广告单元收入”或“算版本广告 ROI”，
+      遇到此类跨粒度请求必须明确拒答并说明缺失关联维度。
+    applies_to_tables: [ga_report_summary_overview, ga_report_ad_unit, ga_report_user_left, ga4_ad_group_new_user, google_ads_ad_group_country_daily]
+    severity: error
+    status: active
+  - rule_key: rule_iaa_cohort_fixed_day_n
+    name: IAA 队列表汇总 active_users 必须固定单个 day_n
+    description: 防止将同一队列第 1/2/3 日活跃人数直接相加导致重复计数
+    rule_type: calculation
+    rule_body: >-
+      ga_report_summary_overview、ga_report_user_left 与 ga_report_active_duration 按 (first_session_date, day_n) 存储队列快照。
+      跨不同首次会话队列（first_session_date）汇总 new_users 或 active_users 时，
+      必须通过 WHERE day_n = k 或 GROUP BY day_n 固定单个观察天序（例如 day_n = 1 统计首日，day_n = 2 统计次日），
+      严禁将多个 day_n 的 active_users 混加充当去重活跃用户数；ga_report_ad_unit 的 new_users/active_users 跨广告位重叠，仍严禁直接 SUM。
+    applies_to_tables: [ga_report_summary_overview, ga_report_user_left, ga_report_active_duration, ga_report_ad_unit]
+    applies_to_metrics: [iaa_d1_retention_rate, iaa_arpu_d1, iaa_avg_engagement_sec]
+    severity: error
+    status: active
+
+value_anchors:
+  - table_fqn: ga_report_summary_overview
+    column_name: app_version
+    raw_value: "2.14"
+    display_label: Report 1 新版本 2.14
+    frequency: 56
+  - table_fqn: ga_report_summary_overview
+    column_name: app_version
+    raw_value: "2.12"
+    display_label: Report 1 旧版本 2.12
+    frequency: 56
+  - table_fqn: ga_report_summary_overview
+    column_name: app_version
+    raw_value: "3.5.1"
+    display_label: Report 5 新版本 3.5.1
+    frequency: 56
+  - table_fqn: ga4_ad_event_daily
+    column_name: ad_name
+    raw_value: Inter_Enter
+    display_label: 入口插屏埋点位
+    frequency: 8
+
+fewshots:
+  - question: 示范：计算指定 IAA 报告中各版本的完整队列次日留存率（排除未满次日队列）
+    sql: >-
+      WITH d1 AS (
+        SELECT report_id, app_version, first_session_date, country,
+               SUM(new_users) AS new_users
+        FROM ga_report_user_left
+        WHERE report_id = 1
+          AND date BETWEEN 20260715 AND 20260721
+          AND day_n = 1
+        GROUP BY report_id, app_version, first_session_date, country
+      ), d2 AS (
+        SELECT report_id, app_version, first_session_date, country,
+               SUM(active_users) AS active_users
+        FROM ga_report_user_left
+        WHERE report_id = 1
+          AND date BETWEEN 20260715 AND 20260721
+          AND day_n = 2
+        GROUP BY report_id, app_version, first_session_date, country
+      )
+      SELECT d2.app_version,
+             SUM(d1.new_users) AS observed_new_users,
+             SUM(d2.active_users) AS d2_active_users,
+             ROUND(SUM(d2.active_users) * 1.0 / NULLIF(SUM(d1.new_users), 0), 6) AS d1_retention
+      FROM d2
+      JOIN d1
+        ON d2.report_id = d1.report_id
+       AND d2.app_version = d1.app_version
+       AND d2.first_session_date = d1.first_session_date
+       AND d2.country = d1.country
+      GROUP BY d2.app_version
+      ORDER BY d1_retention DESC
+    dialect: mysql
+    referenced_tables: [ga_report_user_left]
+    referenced_metrics: [iaa_d1_retention_rate]
+    notes: 展示通过双 CTE 预聚合关联确保只对可观察到 day_n=2 的队列汇总分母，且满足防扇出与裸整数分区护栏。
+    status: certified
+  - question: 示范：跨字符集预聚合关联 Firebase 埋点与 AdMob 收益（按单日与 ad_unit_last5）
+    sql: >-
+      WITH fb AS (
+        SELECT date, ad_unit_last5,
+               SUM(req_show) AS req_show,
+               SUM(showed_immediately + showed_loading) AS showed_total
+        FROM ga4_ad_event_daily
+        WHERE project_id = 5 AND date BETWEEN 20260820 AND 20260821
+        GROUP BY date, ad_unit_last5
+      ), am AS (
+        SELECT date, ad_unit_last5,
+               MAX(ad_unit_name) AS ad_unit_name,
+               SUM(impressions) AS admob_impressions,
+               ROUND(SUM(estimated_earnings) / 1000000.0, 4) AS admob_revenue
+        FROM admob_report_unit
+        WHERE report_id = 14 AND date BETWEEN 20260820 AND 20260821
+        GROUP BY date, ad_unit_last5
+      )
+      SELECT am.date, am.ad_unit_last5, am.ad_unit_name, fb.req_show, fb.showed_total,
+             am.admob_impressions, am.admob_revenue
+      FROM fb
+      JOIN am ON fb.date = am.date AND fb.ad_unit_last5 = am.ad_unit_last5
+      ORDER BY am.date ASC, am.admob_revenue DESC
+    dialect: mysql
+    referenced_tables: [ga4_ad_event_daily, admob_report_unit]
+    referenced_metrics: [admob_revenue, firebase_show_rate]
+    notes: 展示按 ad_unit_last5 先双边预聚合再关联，彻底避免多对多翻倍。
+    status: certified

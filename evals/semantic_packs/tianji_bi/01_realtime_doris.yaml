@@ -1,0 +1,656 @@
+# DataPilot 语义资产包：01 实时看板（Apache Doris）
+# 适用模块：realtime（近 7~10 日实时投放消耗、日/小时趋势、多维下钻与环比预警分析）
+# 可直接通过管理后台「语义资产管理 -> 导入 YAML/JSON」干跑校验并一键导入。
+semantic_version: v1
+tables:
+  - datasource_id: doris_tianji_bi
+    dialect: doris
+    table_fqn: ads_google_ads_realtime_daily
+    display_name: Google Ads 实时投放日表（国家明细）
+    description: >-
+      Apache Doris 实时投放广告组国家日指标宽表，覆盖近 7~10 日实时投放表现。
+      含国家维度（country_criterion_id/country_code/country_name）与广告网络类型（ad_network_type），
+      适合实时概览、日级趋势、按国家/广告网络/广告组下钻以及日环比预警分析。
+      注意：cost_micros 单位为百万分之一原币，计算花费必须除以 1000000.0；
+      all_conversions_value 已为原币金额，严禁再除以 1000000。
+    synonyms:
+      - 实时日表
+      - 实时看板日表
+      - 实时投放日表
+      - realtime_daily
+      - 实时国家消耗表
+    table_role: fact
+    storage_model: unique
+    primary_key:
+      - stat_date
+      - project_id
+      - customer_id
+      - campaign_id
+      - ad_group_id
+      - country_criterion_id
+      - ad_network_type
+    partition_column: stat_date
+    partition_format: date
+    max_partition_span_days: 90
+    time_columns:
+      - stat_date
+    status: certified
+    metadata_json:
+      domain: realtime
+    columns:
+      - column_name: stat_date
+        data_type: date
+        logical_type: temporal
+        description: 源账号统计日期（YYYY-MM-DD），必填分区过滤列
+        synonyms: [日期, 统计日期, 投放日期]
+        is_primary_key: true
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYY-MM-DD
+        ordinal_position: 1
+        status: certified
+      - column_name: project_id
+        data_type: bigint
+        logical_type: dimension
+        description: BI 项目 ID（如 5=WhatsRecovery, 9=VideoDownloader）
+        synonyms: [项目ID, 应用ID]
+        is_primary_key: true
+        ordinal_position: 2
+        status: certified
+      - column_name: customer_id
+        data_type: bigint
+        logical_type: dimension
+        description: Google Ads 投放客户账号 ID
+        synonyms: [账户ID, 广告账户ID]
+        is_primary_key: true
+        ordinal_position: 3
+        status: certified
+      - column_name: campaign_id
+        data_type: bigint
+        logical_type: dimension
+        description: Google Ads 广告系列 ID
+        synonyms: [系列ID, 计划ID]
+        is_primary_key: true
+        ordinal_position: 4
+        status: certified
+      - column_name: ad_group_id
+        data_type: bigint
+        logical_type: dimension
+        description: Google Ads 广告组 ID
+        synonyms: [广告组ID]
+        is_primary_key: true
+        ordinal_position: 5
+        status: certified
+      - column_name: country_criterion_id
+        data_type: bigint
+        logical_type: dimension
+        description: Google Ads 国家地理 ID（0 表示未知国家，不代表汇总行）
+        synonyms: [国家ID]
+        is_primary_key: true
+        ordinal_position: 6
+        status: certified
+      - column_name: ad_network_type
+        data_type: int
+        logical_type: dimension
+        description: Google Ads 网络类型枚举（2=SEARCH, 3=SEARCH_PARTNERS, 4=CONTENT, 8=YOUTUBE）
+        synonyms: [广告网络, 网络类型, 渠道版位]
+        is_primary_key: true
+        ordinal_position: 7
+        status: certified
+      - column_name: customer_name
+        data_type: varchar(1024)
+        logical_type: dimension
+        description: 投放账户名称
+        synonyms: [账户名]
+        ordinal_position: 8
+        status: certified
+      - column_name: campaign_name
+        data_type: varchar(1024)
+        logical_type: dimension
+        description: 广告系列名称
+        synonyms: [系列名, 计划名称]
+        ordinal_position: 9
+        status: certified
+      - column_name: ad_group_name
+        data_type: varchar(1024)
+        logical_type: dimension
+        description: 广告组名称（如 AG_Broad_01、AG_Retarget_02）
+        synonyms: [广告组名]
+        ordinal_position: 10
+        status: certified
+      - column_name: currency_code
+        data_type: char(3)
+        logical_type: dimension
+        description: 账户来源币种（如 HKD），原币记录不自动换汇
+        synonyms: [币种]
+        ordinal_position: 11
+        status: certified
+      - column_name: account_time_zone
+        data_type: text
+        logical_type: dimension
+        description: 来源账户时区（如 Asia/Hong_Kong）
+        synonyms: [时区]
+        ordinal_position: 12
+        status: certified
+      - column_name: cost_micros
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 消耗微单位（账户原币种的百万分之一，除以 1000000.0 得到实际花费）
+        synonyms: [消耗微单位, 原始消耗]
+        ordinal_position: 13
+        status: certified
+      - column_name: impressions
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 广告展示次数
+        synonyms: [展示, 曝光, 展示量]
+        ordinal_position: 14
+        status: certified
+      - column_name: clicks
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 广告点击次数
+        synonyms: [点击, 点击量]
+        ordinal_position: 15
+        status: certified
+      - column_name: conversions
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: additive
+        description: 转化次数（允许小数）
+        synonyms: [转化, 转化数]
+        ordinal_position: 16
+        status: certified
+      - column_name: all_conversions_value
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: additive
+        description: 所有转化价值（原币金额，不是微单位，不要除以 1000000）
+        synonyms: [转化价值, 转化金额]
+        ordinal_position: 17
+        status: certified
+      - column_name: interactions
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 广告互动次数
+        synonyms: [互动, 互动数]
+        ordinal_position: 18
+        status: certified
+      - column_name: country_code
+        data_type: varchar(50)
+        logical_type: dimension
+        description: 国家二字码（ISO 3166-1 alpha-2，如 ID/US/MX/MY）
+        synonyms: [国家码, 国家代码]
+        ordinal_position: 22
+        status: certified
+      - column_name: country_name
+        data_type: varchar(255)
+        logical_type: dimension
+        description: 国家英文全称（如 Indonesia/United States）
+        synonyms: [国家名, 国家]
+        ordinal_position: 23
+        status: certified
+
+  - datasource_id: doris_tianji_bi
+    dialect: doris
+    table_fqn: ads_google_ads_realtime_hourly
+    display_name: Google Ads 实时投放小时表（无国家维度）
+    description: >-
+      Apache Doris 实时投放广告组小时指标宽表，stat_hour 覆盖 0~23 时，
+      每个 (stat_date, project_id) 24 小时汇总与 ads_google_ads_realtime_daily 严格对齐。
+      严正警告：本表不包含任何国家列（无 country_code/country_name/country_criterion_id），
+      若用户要求「按国家拆分实时小时消耗」必须直接拒答并说明数据源无国家小时粒度。
+    synonyms:
+      - 实时小时表
+      - 实时分时表
+      - realtime_hourly
+      - 小时消耗表
+    table_role: fact
+    storage_model: unique
+    primary_key:
+      - stat_date
+      - project_id
+      - customer_id
+      - campaign_id
+      - ad_group_id
+      - stat_hour
+      - ad_network_type
+    partition_column: stat_date
+    partition_format: date
+    max_partition_span_days: 31
+    time_columns:
+      - stat_date
+    status: certified
+    metadata_json:
+      domain: realtime
+    columns:
+      - column_name: stat_date
+        data_type: date
+        logical_type: temporal
+        description: 源账号统计日期（YYYY-MM-DD），必填分区过滤列
+        synonyms: [日期, 统计日期]
+        is_primary_key: true
+        is_partition_key: true
+        is_time_column: true
+        date_format: YYYY-MM-DD
+        ordinal_position: 1
+        status: certified
+      - column_name: project_id
+        data_type: bigint
+        logical_type: dimension
+        description: BI 项目 ID（如 5、9）
+        synonyms: [项目ID]
+        is_primary_key: true
+        ordinal_position: 2
+        status: certified
+      - column_name: customer_id
+        data_type: bigint
+        logical_type: dimension
+        description: Google Ads 客户账号 ID
+        is_primary_key: true
+        ordinal_position: 3
+        status: certified
+      - column_name: campaign_id
+        data_type: bigint
+        logical_type: dimension
+        description: 广告系列 ID
+        is_primary_key: true
+        ordinal_position: 4
+        status: certified
+      - column_name: ad_group_id
+        data_type: bigint
+        logical_type: dimension
+        description: 广告组 ID
+        is_primary_key: true
+        ordinal_position: 5
+        status: certified
+      - column_name: stat_hour
+        data_type: tinyint
+        logical_type: dimension
+        description: 源账号小时（0~23 整数）
+        synonyms: [小时, 时段, 分时]
+        is_primary_key: true
+        ordinal_position: 6
+        status: certified
+      - column_name: ad_network_type
+        data_type: int
+        logical_type: dimension
+        description: Google Ads 网络类型枚举（2=SEARCH, 3=SEARCH_PARTNERS, 4=CONTENT, 8=YOUTUBE）
+        synonyms: [广告网络, 网络类型]
+        is_primary_key: true
+        ordinal_position: 7
+        status: certified
+      - column_name: customer_name
+        data_type: varchar(1024)
+        logical_type: dimension
+        description: 投放账户名称
+        ordinal_position: 8
+        status: certified
+      - column_name: campaign_name
+        data_type: varchar(1024)
+        logical_type: dimension
+        description: 广告系列名称
+        ordinal_position: 9
+        status: certified
+      - column_name: ad_group_name
+        data_type: varchar(1024)
+        logical_type: dimension
+        description: 广告组名称
+        ordinal_position: 10
+        status: certified
+      - column_name: currency_code
+        data_type: char(3)
+        logical_type: dimension
+        description: 来源币种
+        ordinal_position: 11
+        status: certified
+      - column_name: account_time_zone
+        data_type: text
+        logical_type: dimension
+        description: 来源账户时区
+        ordinal_position: 12
+        status: certified
+      - column_name: cost_micros
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 消耗微单位（除以 1000000.0 为实际花费）
+        synonyms: [消耗微单位]
+        ordinal_position: 13
+        status: certified
+      - column_name: impressions
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 展示次数
+        synonyms: [展示, 曝光]
+        ordinal_position: 14
+        status: certified
+      - column_name: clicks
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 点击次数
+        synonyms: [点击]
+        ordinal_position: 15
+        status: certified
+      - column_name: conversions
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: additive
+        description: 转化次数
+        synonyms: [转化]
+        ordinal_position: 16
+        status: certified
+      - column_name: all_conversions_value
+        data_type: decimal(22,6)
+        logical_type: numeric
+        additivity: additive
+        description: 所有转化价值（原币金额，非微单位）
+        synonyms: [转化价值]
+        ordinal_position: 17
+        status: certified
+      - column_name: interactions
+        data_type: bigint
+        logical_type: numeric
+        additivity: additive
+        description: 互动次数
+        synonyms: [互动]
+        ordinal_position: 18
+        status: certified
+
+  - datasource_id: doris_tianji_bi
+    dialect: doris
+    table_fqn: country_info
+    display_name: Google Ads 国家地理字典表（Doris 镜像）
+    description: >-
+      Doris 侧国家地理维表，记录 country_id 到二字码（country_code）和英文全称（country_name）的映射。
+      查询国家级别行时建议加 target_type = 'Country' 过滤。
+    synonyms: [国家字典, 国家维表, 国家码映射]
+    table_role: dimension
+    storage_model: unique
+    primary_key:
+      - country_id
+    status: certified
+    metadata_json:
+      domain: realtime
+    columns:
+      - column_name: country_id
+        data_type: int
+        logical_type: dimension
+        description: Google Ads 国家地理主键（对应 country_criterion_id）
+        is_primary_key: true
+        ordinal_position: 1
+        status: certified
+      - column_name: id
+        data_type: int
+        logical_type: dimension
+        description: 自增记录 ID（镜像自 MySQL country_info.id）
+        ordinal_position: 2
+        status: certified
+      - column_name: country_code
+        data_type: varchar(200)
+        logical_type: dimension
+        description: 国家二字码（如 ID, US, MX, MY）
+        synonyms: [国家码]
+        ordinal_position: 3
+        status: certified
+      - column_name: country_name
+        data_type: varchar(1020)
+        logical_type: dimension
+        description: 国家英文全称
+        synonyms: [国家名称]
+        ordinal_position: 4
+        status: certified
+      - column_name: target_type
+        data_type: varchar(200)
+        logical_type: dimension
+        description: 地理级别（Country / City）
+        ordinal_position: 5
+        status: certified
+      - column_name: parent_geo_target
+        data_type: varchar(1020)
+        logical_type: dimension
+        description: 上级地理 ID（国家级别为空字符串 ''）
+        ordinal_position: 7
+        status: certified
+      - column_name: status
+        data_type: varchar(200)
+        logical_type: dimension
+        description: 地理状态（Active）
+        ordinal_position: 8
+        status: certified
+
+terms:
+  - name: realtime_spend
+    display_name: 实时消耗 / 实时花费
+    description: 实时看板中的广告消耗金额，由 cost_micros 除以 1000000.0 换算为原币金额。
+    synonyms: [实时花费, 实时投放消耗, 当日消耗, 分时消耗]
+    related_tables: [ads_google_ads_realtime_daily, ads_google_ads_realtime_hourly]
+    related_columns: [cost_micros]
+    domain: realtime
+    status: certified
+  - name: ad_network_type_enum
+    display_name: Google Ads 广告网络类型
+    description: Google Ads 广告网络类型整数枚举：2=SEARCH(搜索)、3=SEARCH_PARTNERS(搜索合作伙伴)、4=CONTENT(展示广告网络)、8=YOUTUBE。
+    synonyms: [网络类型, 渠道网络, 投放网络]
+    related_tables: [ads_google_ads_realtime_daily, ads_google_ads_realtime_hourly]
+    related_columns: [ad_network_type]
+    domain: realtime
+    status: certified
+  - name: realtime_alert_dod
+    display_name: 实时环比涨跌幅 / 异动监控
+    description: 对比今日/指定日与前一日（或同小时昨日）的实时消耗与转化变化率，用于预算激增或掉量预警。
+    synonyms: [日环比, 环比涨跌幅, 消耗异动, 预算消耗比]
+    related_tables: [ads_google_ads_realtime_daily, ads_google_ads_realtime_hourly]
+    related_columns: [cost_micros, conversions, stat_date, stat_hour]
+    domain: realtime
+    status: certified
+
+metrics:
+  - name: ad_spend
+    display_name: 广告消耗（元/原币）
+    description: 广告实际消耗金额，由微单位 cost_micros 汇总后除以 1000000.0 计算。
+    synonyms: [花费, 消耗, 投放消耗, 广告花费, cost]
+    expression: SUM(cost_micros) / 1000000.0
+    additivity: additive
+    unit: currency
+    routes:
+      - table_fqn: ads_google_ads_realtime_daily
+        priority: 1
+        expression: SUM(cost_micros) / 1000000.0
+        grain: [stat_date, project_id, ad_group_id, country_code, ad_network_type]
+        notes: 近 7~10 日实时日级与国家维度优先走 Doris 实时日表
+      - table_fqn: ads_google_ads_realtime_hourly
+        priority: 2
+        expression: SUM(cost_micros) / 1000000.0
+        grain: [stat_date, project_id, ad_group_id, stat_hour, ad_network_type]
+        notes: 分时（小时级）趋势走 Doris 实时小时表，无国家维度
+    domain: realtime
+    status: certified
+  - name: ctr
+    display_name: 点击率 (CTR)
+    description: 广告点击次数除以展示次数，属于不可加比率指标，严禁对预计算比率直接求 AVG。
+    synonyms: [点击率, 点击转化率]
+    expression: SUM(clicks) * 1.0 / NULLIF(SUM(impressions), 0)
+    additivity: non_additive
+    unit: ratio
+    routes:
+      - table_fqn: ads_google_ads_realtime_daily
+        priority: 1
+        expression: SUM(clicks) * 1.0 / NULLIF(SUM(impressions), 0)
+        grain: [stat_date, project_id, ad_group_id, country_code, ad_network_type]
+      - table_fqn: ads_google_ads_realtime_hourly
+        priority: 2
+        expression: SUM(clicks) * 1.0 / NULLIF(SUM(impressions), 0)
+        grain: [stat_date, project_id, ad_group_id, stat_hour, ad_network_type]
+    domain: realtime
+    status: certified
+  - name: cpc
+    display_name: 单次点击成本 (CPC)
+    description: 总消耗除以总点击数，不可加比率指标，须先分子分母分别求和再相除。
+    synonyms: [单次点击费用, 点击成本]
+    expression: (SUM(cost_micros) / 1000000.0) / NULLIF(SUM(clicks), 0)
+    additivity: non_additive
+    unit: currency
+    routes:
+      - table_fqn: ads_google_ads_realtime_daily
+        priority: 1
+        expression: (SUM(cost_micros) / 1000000.0) / NULLIF(SUM(clicks), 0)
+        grain: [stat_date, project_id, ad_group_id, country_code, ad_network_type]
+      - table_fqn: ads_google_ads_realtime_hourly
+        priority: 2
+        expression: (SUM(cost_micros) / 1000000.0) / NULLIF(SUM(clicks), 0)
+        grain: [stat_date, project_id, ad_group_id, stat_hour, ad_network_type]
+    domain: realtime
+    status: certified
+  - name: cpa
+    display_name: 单次转化成本 (CPA)
+    description: 总消耗除以总转化次数，不可加比率指标。
+    synonyms: [转化成本, 单次转化费用]
+    expression: (SUM(cost_micros) / 1000000.0) / NULLIF(SUM(conversions), 0)
+    additivity: non_additive
+    unit: currency
+    routes:
+      - table_fqn: ads_google_ads_realtime_daily
+        priority: 1
+        expression: (SUM(cost_micros) / 1000000.0) / NULLIF(SUM(conversions), 0)
+        grain: [stat_date, project_id, ad_group_id, country_code, ad_network_type]
+      - table_fqn: ads_google_ads_realtime_hourly
+        priority: 2
+        expression: (SUM(cost_micros) / 1000000.0) / NULLIF(SUM(conversions), 0)
+        grain: [stat_date, project_id, ad_group_id, stat_hour, ad_network_type]
+    domain: realtime
+    status: certified
+  - name: roas
+    display_name: 广告回报率 (ROAS)
+    description: 所有转化价值（原币）除以实际消耗（cost_micros / 1000000.0），不可加比率指标。
+    synonyms: [实时ROAS, 广告回报率, 转化价值比]
+    expression: SUM(all_conversions_value) / NULLIF(SUM(cost_micros) / 1000000.0, 0)
+    additivity: non_additive
+    unit: ratio
+    routes:
+      - table_fqn: ads_google_ads_realtime_daily
+        priority: 1
+        expression: SUM(all_conversions_value) / NULLIF(SUM(cost_micros) / 1000000.0, 0)
+        grain: [stat_date, project_id, ad_group_id, country_code, ad_network_type]
+      - table_fqn: ads_google_ads_realtime_hourly
+        priority: 2
+        expression: SUM(all_conversions_value) / NULLIF(SUM(cost_micros) / 1000000.0, 0)
+        grain: [stat_date, project_id, ad_group_id, stat_hour, ad_network_type]
+    domain: realtime
+    status: certified
+
+rules:
+  - rule_key: rule_realtime_cost_micros_conversion
+    name: 实时表微单位与转化价值口径
+    description: 区分 cost_micros 与 all_conversions_value 的量纲
+    rule_type: calculation
+    rule_body: >-
+      在 ads_google_ads_realtime_daily 与 ads_google_ads_realtime_hourly 中，
+      cost_micros 是百万分之一原币，计算花费必须用 SUM(cost_micros) / 1000000.0；
+      all_conversions_value 已经是原币金额，严禁再除以 1000000。
+    applies_to_tables: [ads_google_ads_realtime_daily, ads_google_ads_realtime_hourly]
+    applies_to_metrics: [ad_spend, cpc, cpa, roas]
+    severity: error
+    status: active
+  - rule_key: rule_realtime_hourly_no_country
+    name: 实时小时表严禁按国家维度拆解
+    description: 防止编造不存在的国家小时维度或错联日表
+    rule_type: grain_guard
+    rule_body: >-
+      ads_google_ads_realtime_hourly 没有国家维度列（不存在 country_code/country_name/country_criterion_id），
+      也不能通过 JOIN ads_google_ads_realtime_daily 拼出「国家 × 小时」明细（会导致多对多笛卡尔放大）。
+      若用户要求按国家查看小时级消耗，必须明确拒绝并建议改为：1) 按日+国家查 ads_google_ads_realtime_daily，
+      或 2) 按小时+项目/广告网络查 ads_google_ads_realtime_hourly。
+    applies_to_tables: [ads_google_ads_realtime_hourly, ads_google_ads_realtime_daily]
+    severity: error
+    status: active
+  - rule_key: rule_realtime_dod_alert_comparison
+    name: 实时环比涨跌幅与分时对比口径
+    description: 规范预警式日环比与分时同比口径
+    rule_type: calculation
+    rule_body: >-
+      计算实时消耗环比涨跌幅（如今日对比昨日或指定两日对比）时，必须使用
+      (current_cost - prev_cost) / NULLIF(prev_cost, 0) 计算相对变化率，
+      并同时输出基期消耗、当期消耗、绝对差额与环比百分比；禁止仅凭单日消耗绝对值断定异常。
+    applies_to_tables: [ads_google_ads_realtime_daily, ads_google_ads_realtime_hourly]
+    applies_to_metrics: [ad_spend]
+    severity: warning
+    status: active
+
+value_anchors:
+  - table_fqn: ads_google_ads_realtime_daily
+    column_name: country_code
+    raw_value: ID
+    display_label: Indonesia (印尼)
+    frequency: 160
+  - table_fqn: ads_google_ads_realtime_daily
+    column_name: country_code
+    raw_value: MX
+    display_label: Mexico (墨西哥)
+    frequency: 160
+  - table_fqn: ads_google_ads_realtime_daily
+    column_name: country_code
+    raw_value: MY
+    display_label: Malaysia (马来西亚)
+    frequency: 160
+  - table_fqn: ads_google_ads_realtime_daily
+    column_name: country_code
+    raw_value: ZA
+    display_label: South Africa (南非)
+    frequency: 160
+  - table_fqn: ads_google_ads_realtime_daily
+    column_name: country_code
+    raw_value: TR
+    display_label: Turkiye (土耳其)
+    frequency: 160
+  - table_fqn: ads_google_ads_realtime_daily
+    column_name: ad_group_name
+    raw_value: AG_Broad_01
+    display_label: 项目5主宽泛广告组
+    frequency: 400
+  - table_fqn: ads_google_ads_realtime_daily
+    column_name: ad_group_name
+    raw_value: AG_VD_Broad_01
+    display_label: 项目9主宽泛广告组
+    frequency: 400
+
+fewshots:
+  - question: 示范：查询 Doris 实时日表中单个项目各广告网络的汇总消耗与点击率
+    sql: >-
+      SELECT ad_network_type,
+             ROUND(SUM(cost_micros) / 1000000.0, 2) AS cost,
+             SUM(impressions) AS impressions,
+             SUM(clicks) AS clicks,
+             ROUND(SUM(clicks) * 1.0 / NULLIF(SUM(impressions), 0), 6) AS ctr
+      FROM ads_google_ads_realtime_daily
+      WHERE stat_date BETWEEN '2026-12-08' AND '2026-12-10'
+        AND project_id = 5
+      GROUP BY ad_network_type
+      ORDER BY cost DESC
+    dialect: doris
+    referenced_tables: [ads_google_ads_realtime_daily]
+    referenced_metrics: [ad_spend, ctr]
+    notes: 展示实时日表微单位换算与不可加比率先求和再相除的标准写法。
+    status: certified
+  - question: 示范：查询 Doris 实时小时表中某一天 0 到 23 时的分时消耗与转化趋势
+    sql: >-
+      SELECT stat_hour,
+             ROUND(SUM(cost_micros) / 1000000.0, 2) AS cost,
+             SUM(clicks) AS clicks,
+             ROUND(SUM(conversions), 2) AS conversions
+      FROM ads_google_ads_realtime_hourly
+      WHERE stat_date = '2026-12-11'
+        AND project_id = 5
+      GROUP BY stat_hour
+      ORDER BY stat_hour ASC
+    dialect: doris
+    referenced_tables: [ads_google_ads_realtime_hourly]
+    referenced_metrics: [ad_spend]
+    notes: 展示实时小时表按 stat_hour 排序的标准分时查询写法。
+    status: certified
