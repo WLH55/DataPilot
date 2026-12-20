@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
+import httpx
 import openai
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ConfigDict, Field
@@ -146,6 +149,22 @@ def _translate_upstream_error(exc: Exception, endpoint: RoleEndpointConfig) -> D
     )
 
 
+@dataclass(slots=True)
+class _ClientSlot:
+    endpoint: RoleEndpointConfig
+    client: Any
+    in_flight: int = 0
+    retired: bool = False
+
+
+async def _close_client_safe(client: Any) -> None:
+    close_fn = getattr(client, "close", None) or getattr(client, "aclose", None)
+    if callable(close_fn):
+        maybe_awaitable = close_fn()
+        if inspect.isawaitable(maybe_awaitable):
+            await maybe_awaitable
+
+
 class LlmRouter:
     """Four-role OpenAI-compatible async model router with controlled retries."""
 
@@ -165,32 +184,130 @@ class LlmRouter:
         )
         self.__token_counter = token_counter if token_counter is not None else TokenCounter()
         self.__retry_base_delay_sec = retry_base_delay_sec
-        self.__clients: dict[ModelRole, Any] = {}
+        self.__reload_lock = asyncio.Lock()
+        self.__clients: dict[ModelRole, _ClientSlot] = {}
+
+    @property
+    def settings(self) -> LlmSettings:
+        """Return the currently active immutable LlmSettings snapshot."""
+        return self.__settings
 
     @property
     def is_embed_configured(self) -> bool:
         """Whether the opt-in embedding role is configured and ready for calls."""
         return self.__settings.is_embed_configured
 
-    def __get_client(self, endpoint: RoleEndpointConfig) -> Any:
-        client = self.__clients.get(endpoint.role)
-        if client is None:
-            client = self.__client_factory(endpoint)
-            self.__clients[endpoint.role] = client
-        return client
+    async def reload_settings(self, new_settings: LlmSettings) -> None:
+        """Atomically swap active LlmSettings and retire superseded HTTP clients safely."""
+        to_close: list[Any] = []
+        async with self.__reload_lock:
+            old_slots = list(self.__clients.values())
+            self.__settings = new_settings
+            self.__clients = {}
+            for slot in old_slots:
+                slot.retired = True
+                if slot.in_flight == 0:
+                    to_close.append(slot.client)
+        for client in to_close:
+            await _close_client_safe(client)
+
+    async def probe_role(
+        self,
+        role: ModelRole,
+        *,
+        override_settings: LlmSettings | None = None,
+    ) -> dict[str, Any]:
+        """Run a minimal connectivity probe for one role without mutating active router state."""
+        target_settings = override_settings if override_settings is not None else self.__settings
+        probe_router = (
+            self
+            if override_settings is None
+            else LlmRouter(
+                target_settings,
+                client_factory=self.__client_factory,
+                token_counter=self.__token_counter,
+                retry_base_delay_sec=0.0,
+            )
+        )
+        start = time.perf_counter()
+        try:
+            target_settings.resolve_role(role)
+            if role is ModelRole.EMBED:
+                emb = await probe_router.embed(["DataPilot connectivity check"])
+                latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
+                return {
+                    "ok": True,
+                    "role": role.value,
+                    "model": emb.model,
+                    "latency_ms": latency_ms,
+                    "dimensions": emb.dimensions,
+                    "message": f"Embedding 连通成功（维度 {emb.dimensions}）。",
+                }
+            res = await probe_router.chat(
+                role,
+                [LlmMessage(role="user", content="Reply with OK.")],
+                temperature=0.0,
+                max_tokens=128,
+            )
+            latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            return {
+                "ok": True,
+                "role": role.value,
+                "model": res.model,
+                "latency_ms": latency_ms,
+                "dimensions": None,
+                "message": f"模型连通成功（消耗 {res.total_tokens} tokens）。",
+            }
+        except DataPilotError as exc:
+            latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            return {
+                "ok": False,
+                "role": role.value,
+                "model": getattr(target_settings, f"{role.value}_model") or target_settings.model,
+                "latency_ms": latency_ms,
+                "dimensions": None,
+                "message": f"{exc.code}: {exc.message}",
+            }
+        finally:
+            if probe_router is not self:
+                await probe_router.aclose()
+
+    def __acquire_slot(self, role: ModelRole) -> tuple[RoleEndpointConfig, _ClientSlot]:
+        endpoint = self.__settings.resolve_role(role)
+        slot = self.__clients.get(role)
+        if slot is None or slot.retired or slot.endpoint != endpoint:
+            slot = _ClientSlot(endpoint=endpoint, client=self.__client_factory(endpoint))
+            self.__clients[role] = slot
+        slot.in_flight += 1
+        return endpoint, slot
+
+    async def __release_slot(self, slot: _ClientSlot) -> None:
+        slot.in_flight = max(0, slot.in_flight - 1)
+        if slot.retired and slot.in_flight == 0:
+            await _close_client_safe(slot.client)
 
     async def __call_chat(
         self,
-        endpoint: RoleEndpointConfig,
+        role: ModelRole,
         normalized_messages: list[dict[str, Any]],
-        request_kwargs: dict[str, Any],
+        base_request_kwargs: dict[str, Any],
     ) -> ChatCompletionResult:
-        client = self.__get_client(endpoint)
+        endpoint, slot = self.__acquire_slot(role)
+        request_kwargs = {**base_request_kwargs, "model": endpoint.model}
         start = time.perf_counter()
         try:
-            response = await client.chat.completions.create(**request_kwargs)
-        except (openai.OpenAIError, TimeoutError, ConnectionError, RetryableTransientError) as exc:
+            response = await slot.client.chat.completions.create(**request_kwargs)
+        except (
+            openai.OpenAIError,
+            httpx.HTTPError,
+            ValueError,
+            TimeoutError,
+            ConnectionError,
+            RetryableTransientError,
+        ) as exc:
             raise _translate_upstream_error(exc, endpoint) from None
+        finally:
+            await self.__release_slot(slot)
         latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
         choices = getattr(response, "choices", None)
         if not choices:
@@ -241,15 +358,23 @@ class LlmRouter:
 
     async def __call_embed(
         self,
-        endpoint: RoleEndpointConfig,
         inputs: list[str],
     ) -> EmbeddingResult:
-        client = self.__get_client(endpoint)
+        endpoint, slot = self.__acquire_slot(ModelRole.EMBED)
         start = time.perf_counter()
         try:
-            response = await client.embeddings.create(model=endpoint.model, input=inputs)
-        except (openai.OpenAIError, TimeoutError, ConnectionError, RetryableTransientError) as exc:
+            response = await slot.client.embeddings.create(model=endpoint.model, input=inputs)
+        except (
+            openai.OpenAIError,
+            httpx.HTTPError,
+            ValueError,
+            TimeoutError,
+            ConnectionError,
+            RetryableTransientError,
+        ) as exc:
             raise _translate_upstream_error(exc, endpoint) from None
+        finally:
+            await self.__release_slot(slot)
         latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
         data = getattr(response, "data", None)
         if not data or len(data) != len(inputs):
@@ -342,7 +467,7 @@ class LlmRouter:
             request_kwargs["max_tokens"] = max_tokens
         async for attempt in self.__retrying(endpoint):
             with attempt:
-                return await self.__call_chat(endpoint, normalized, request_kwargs)
+                return await self.__call_chat(role, normalized, request_kwargs)
         raise RuntimeError("tenacity retrying loop exited unexpectedly.")  # pragma: no cover
 
     async def embed(self, texts: Sequence[str]) -> EmbeddingResult:
@@ -364,7 +489,7 @@ class LlmRouter:
             )
         async for attempt in self.__retrying(endpoint):
             with attempt:
-                return await self.__call_embed(endpoint, inputs)
+                return await self.__call_embed(inputs)
         raise RuntimeError("tenacity retrying loop exited unexpectedly.")  # pragma: no cover
 
     async def embed_if_configured(self, texts: Sequence[str]) -> list[list[float]] | None:
@@ -376,14 +501,12 @@ class LlmRouter:
 
     async def aclose(self) -> None:
         """Close all cached underlying SDK clients."""
-        clients = list(self.__clients.values())
+        slots = list(self.__clients.values())
         self.__clients.clear()
-        for client in clients:
-            close_fn = getattr(client, "close", None) or getattr(client, "aclose", None)
-            if callable(close_fn):
-                maybe_awaitable = close_fn()
-                if inspect.isawaitable(maybe_awaitable):
-                    await maybe_awaitable
+        for slot in slots:
+            slot.retired = True
+            if slot.in_flight == 0:
+                await _close_client_safe(slot.client)
 
     def __repr__(self) -> str:
         roles: list[str] = []

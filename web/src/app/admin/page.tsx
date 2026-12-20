@@ -30,7 +30,8 @@ export default function AdminPage() {
           router.replace("/login");
           return;
         }
-        if (!me.is_admin) {
+        const canManage = me.is_admin || (me.managed_departments?.length ?? 0) > 0;
+        if (!canManage) {
           setDenied(true);
           setTimeout(() => {
             if (active) router.replace("/");

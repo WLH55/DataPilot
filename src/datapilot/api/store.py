@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import re
+import secrets
 import uuid
 from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -23,6 +25,8 @@ from datapilot.api.auth import (
     normalize_email,
 )
 from datapilot.api.rbac import (
+    DepartmentMemberRole,
+    DepartmentTableGrantRecord,
     RlsScopeInput,
     RoleRecord,
     RoleTableGrantRecord,
@@ -42,6 +46,10 @@ from datapilot.db.tables import (
     chat_turns,
     data_objects,
     datasources,
+    department_invitations,
+    department_members,
+    department_table_grants,
+    departments,
     role_table_grants,
     roles,
     semantic_columns,
@@ -58,6 +66,8 @@ from datapilot.observability.audit import AuditTraceRecord, SqlAuditRecord
 
 _UNSET: Any = object()
 _LOGGER = structlog.get_logger(__name__)
+_SETUP_ADVISORY_LOCK_KEY = 782_349_102_341
+_DEPT_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _OBJ_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$")
 _SOURCE_COL_SPLIT_RE = re.compile(r"[\[\.\*/%]")
 _MARKDOWN_HEADING_RE = re.compile(r"^\s*#{1,6}\s+(.+?)\s*$", re.MULTILINE)
@@ -362,6 +372,91 @@ class DemoAccountHint(BaseModel):
     password_hint: str
 
 
+class DepartmentRecord(BaseModel):
+    """Persisted first-class department record."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    dept_key: str
+    display_name: str
+    description: str = ""
+    created_by: str = ""
+    created_at: datetime
+    updated_at: datetime
+
+    @field_validator("created_at", "updated_at")
+    @classmethod
+    def _norm_ts(cls, value: datetime) -> datetime:
+        return ensure_aware_datetime(value)
+
+
+class DepartmentMembershipSummary(BaseModel):
+    """Authenticated user's membership in a department."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    dept_id: str
+    dept_key: str
+    display_name: str
+    description: str = ""
+    member_role: DepartmentMemberRole
+    joined_at: datetime
+
+    @field_validator("joined_at")
+    @classmethod
+    def _norm_ts(cls, value: datetime) -> datetime:
+        return ensure_aware_datetime(value)
+
+
+class DepartmentMemberDetail(BaseModel):
+    """Department member row returned to department/platform administrators."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    dept_id: str
+    user_id: str
+    email: str
+    display_name: str
+    is_admin: bool
+    status: UserStatus
+    member_role: DepartmentMemberRole
+    joined_at: datetime
+    role_ids: list[str] = Field(default_factory=list)
+    roles: list[str] = Field(default_factory=list)
+
+    @field_validator("joined_at")
+    @classmethod
+    def _norm_ts(cls, value: datetime) -> datetime:
+        return ensure_aware_datetime(value)
+
+
+class DepartmentInvitationRecord(BaseModel):
+    """Opaque invitation link/code allowing colleagues to join a department."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    dept_id: str
+    code: str
+    created_by: str = ""
+    max_uses: int | None = None
+    used_count: int = 0
+    expires_at: datetime | None = None
+    revoked_at: datetime | None = None
+    created_at: datetime
+
+    @field_validator("created_at")
+    @classmethod
+    def _norm_ts(cls, value: datetime) -> datetime:
+        return ensure_aware_datetime(value)
+
+    @field_validator("expires_at", "revoked_at")
+    @classmethod
+    def _norm_opt_ts(cls, value: datetime | None) -> datetime | None:
+        return ensure_aware_datetime(value) if value is not None else None
+
+
 def extract_number_provenance(
     answer_text: str,
     objects: Sequence[DataObjectMeta],
@@ -443,12 +538,54 @@ def _row_to_session(row: Mapping[Any, Any]) -> UserSessionRecord:
 
 
 def _row_to_role(row: Mapping[Any, Any]) -> RoleRecord:
+    raw_dept = row.get("dept_id")
+    dept_id = str(raw_dept).strip() if raw_dept is not None and str(raw_dept).strip() else None
     return RoleRecord(
         id=str(row["id"]),
         role_key=str(row["role_key"]),
         display_name=str(row["display_name"]),
         description=str(row["description"] or ""),
+        dept_id=dept_id,
         is_system=bool(row["is_system"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _row_to_department(row: Mapping[Any, Any]) -> DepartmentRecord:
+    return DepartmentRecord(
+        id=str(row["id"]),
+        dept_key=str(row["dept_key"]),
+        display_name=str(row["display_name"]),
+        description=str(row["description"] or ""),
+        created_by=str(row["created_by"] or ""),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _row_to_invitation(row: Mapping[Any, Any]) -> DepartmentInvitationRecord:
+    return DepartmentInvitationRecord(
+        id=str(row["id"]),
+        dept_id=str(row["dept_id"]),
+        code=str(row["code"]),
+        created_by=str(row["created_by"] or ""),
+        max_uses=int(row["max_uses"]) if row["max_uses"] is not None else None,
+        used_count=int(row["used_count"] or 0),
+        expires_at=row["expires_at"],
+        revoked_at=row["revoked_at"],
+        created_at=row["created_at"],
+    )
+
+
+def _row_to_dept_table_grant(row: Mapping[Any, Any]) -> DepartmentTableGrantRecord:
+    return DepartmentTableGrantRecord(
+        id=str(row["id"]),
+        dept_id=str(row["dept_id"]),
+        table_fqn=str(row["table_fqn"]),
+        allowed_columns=tuple(str(c) for c in (row["allowed_columns"] or ())),
+        pii_columns=tuple(str(c) for c in (row["pii_columns"] or ())),
+        allow_all_columns=bool(row["allow_all_columns"]),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -689,10 +826,225 @@ class WorkbenchStore:
         self._audit_traces: list[AuditTraceRecord] = []
         self._datasources: list[DatasourceAssetSummary] = []
         self._semantic_tables: list[SemanticTableAssetSummary] = []
+        self._departments: dict[str, DepartmentRecord] = {}
+        self._department_id_by_key: dict[str, str] = {}
+        self._department_members: dict[tuple[str, str], tuple[DepartmentMemberRole, datetime]] = {}
+        self._department_invitations: dict[str, DepartmentInvitationRecord] = {}
+        self._department_table_grants: dict[str, list[DepartmentTableGrantRecord]] = {}
+        self._mem_setup_lock = asyncio.Lock()
+
+    @property
+    def engine(self) -> AsyncEngine | None:
+        """Expose the optional async SQLAlchemy engine for sibling read-only queries."""
+        return self._engine
 
     # ------------------------------------------------------------------
     # Users & Admin Approval
     # ------------------------------------------------------------------
+
+    async def has_any_users(self) -> bool:
+        """Return True once at least one user exists in the store."""
+        if self._engine is None:
+            return bool(self._users)
+        async with self._engine.connect() as conn:
+            found = (await conn.execute(select(users.c.id).limit(1))).scalar_one_or_none()
+        return found is not None
+
+    async def setup_first_admin(
+        self,
+        *,
+        email: str,
+        display_name: str,
+        password_hash: str,
+        initial_department_name: str = "",
+        admin_role_id: str | None = None,
+        now: datetime | None = None,
+    ) -> tuple[UserRecord, DepartmentRecord | None]:
+        """Atomically create the initial super-admin only when zero users exist."""
+        clean_email = normalize_email(email)
+        clean_name = _strip_required(display_name, "display_name")
+        clean_hash = _strip_required(password_hash, "password_hash")
+        clean_dept_name = initial_department_name.strip()
+        ref_now = _now_utc(now)
+        uid = str(uuid.uuid4())
+
+        if self._engine is None:
+            async with self._mem_setup_lock:
+                if self._users:
+                    raise FailClosedError(
+                        "SETUP_ALREADY_COMPLETED",
+                        "Initial administrator setup has already been completed.",
+                    )
+                dept_rec: DepartmentRecord | None = None
+                dept_id_val = ""
+                if clean_dept_name:
+                    dept_id_val = self._derive_dept_key(clean_dept_name)
+                    dept_rec = DepartmentRecord(
+                        id=dept_id_val,
+                        dept_key=dept_id_val,
+                        display_name=clean_dept_name,
+                        description="Initial platform department",
+                        created_by=uid,
+                        created_at=ref_now,
+                        updated_at=ref_now,
+                    )
+                    self._departments[dept_rec.id] = dept_rec
+                    self._department_id_by_key[dept_rec.dept_key] = dept_rec.id
+                    self._department_members[(dept_rec.id, uid)] = ("owner", ref_now)
+                record = UserRecord(
+                    id=uid,
+                    email=clean_email,
+                    display_name=clean_name,
+                    dept_id=dept_id_val,
+                    requested_dept=dept_id_val,
+                    apply_reason="Initial /setup super administrator",
+                    is_admin=True,
+                    status="active",
+                    approved_by="system_setup",
+                    approved_at=ref_now,
+                    created_at=ref_now,
+                    updated_at=ref_now,
+                )
+                self._users[uid] = record
+                self._user_passwords[uid] = clean_hash
+                self._user_id_by_email[clean_email] = uid
+                if admin_role_id and admin_role_id in self._roles:
+                    self._user_roles[uid] = [admin_role_id]
+                self._replace_user_scopes_mem(
+                    uid,
+                    [RlsScopeInput(table_fqn="*", column_name="*", allow_all_rows=True)],
+                    ref_now,
+                )
+                return record, dept_rec
+
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"),
+                {"key": _SETUP_ADVISORY_LOCK_KEY},
+            )
+            existing = (await conn.execute(select(users.c.id).limit(1))).scalar_one_or_none()
+            if existing is not None:
+                raise FailClosedError(
+                    "SETUP_ALREADY_COMPLETED",
+                    "Initial administrator setup has already been completed.",
+                )
+            dept_rec_pg: DepartmentRecord | None = None
+            dept_id_pg = ""
+            if clean_dept_name:
+                dept_key = self._derive_dept_key(clean_dept_name)
+                dept_row = (
+                    (
+                        await conn.execute(
+                            insert(departments)
+                            .values(
+                                id=dept_key,
+                                dept_key=dept_key,
+                                display_name=clean_dept_name,
+                                description="Initial platform department",
+                                created_by=uid,
+                                created_at=ref_now,
+                                updated_at=ref_now,
+                            )
+                            .returning(departments)
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+                dept_rec_pg = _row_to_department(dept_row)
+                dept_id_pg = dept_rec_pg.id
+
+            user_row = (
+                (
+                    await conn.execute(
+                        insert(users)
+                        .values(
+                            id=uid,
+                            email=clean_email,
+                            display_name=clean_name,
+                            password_hash=clean_hash,
+                            dept_id=dept_id_pg,
+                            requested_dept=dept_id_pg,
+                            apply_reason="Initial /setup super administrator",
+                            is_admin=True,
+                            status="active",
+                            approved_by="system_setup",
+                            approved_at=ref_now,
+                            created_at=ref_now,
+                            updated_at=ref_now,
+                        )
+                        .returning(users)
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            created_user = _row_to_user(user_row)
+            if dept_rec_pg is not None:
+                await conn.execute(
+                    insert(department_members).values(
+                        dept_id=dept_rec_pg.id,
+                        user_id=created_user.id,
+                        member_role="owner",
+                        joined_at=ref_now,
+                    )
+                )
+            if admin_role_id:
+                await self._replace_user_roles_pg(conn, created_user.id, [admin_role_id], ref_now)
+            await self._replace_user_scopes_pg(
+                conn,
+                created_user.id,
+                [RlsScopeInput(table_fqn="*", column_name="*", allow_all_rows=True)],
+                ref_now,
+            )
+        return created_user, dept_rec_pg
+
+    async def reset_user_password(
+        self,
+        user_id: str,
+        password_hash: str,
+        *,
+        now: datetime | None = None,
+    ) -> UserRecord:
+        """Reset a user's password hash and immediately revoke all active sessions."""
+        clean_uid = _strip_required(user_id, "user_id")
+        clean_hash = _strip_required(password_hash, "password_hash")
+        ref_now = _now_utc(now)
+        if self._engine is None:
+            existing = self._users.get(clean_uid)
+            if existing is None:
+                raise RecoverableToolError("USER_NOT_FOUND", f"User '{clean_uid}' does not exist.")
+            self._user_passwords[clean_uid] = clean_hash
+            updated = existing.model_copy(update={"updated_at": ref_now})
+            self._users[clean_uid] = updated
+            await self.revoke_user_sessions(clean_uid, now=ref_now)
+            return updated
+        async with self._engine.begin() as conn:
+            row = (
+                (
+                    await conn.execute(
+                        update(users)
+                        .where(users.c.id == clean_uid)
+                        .values(password_hash=clean_hash, updated_at=ref_now)
+                        .returning(users)
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                raise RecoverableToolError("USER_NOT_FOUND", f"User '{clean_uid}' does not exist.")
+            await conn.execute(
+                update(user_sessions)
+                .where(
+                    and_(
+                        user_sessions.c.user_id == clean_uid,
+                        user_sessions.c.revoked_at.is_(None),
+                    )
+                )
+                .values(revoked_at=ref_now)
+            )
+        return _row_to_user(row)
 
     async def create_user(
         self,
@@ -1378,6 +1730,7 @@ class WorkbenchStore:
         role_key: str,
         display_name: str,
         description: str = "",
+        dept_id: str | None = None,
         is_system: bool = False,
         table_grants: Sequence[RoleTableGrantRecord] | None = None,
         role_id: str | None = None,
@@ -1385,6 +1738,7 @@ class WorkbenchStore:
     ) -> RoleWithGrants:
         clean_key = _strip_required(role_key, "role_key").lower()
         clean_name = _strip_required(display_name, "display_name")
+        clean_dept = dept_id.strip() if dept_id and dept_id.strip() else None
         ref_now = _now_utc(now)
 
         if self._engine is None:
@@ -1400,6 +1754,7 @@ class WorkbenchStore:
                 role_key=clean_key,
                 display_name=clean_name,
                 description=description.strip(),
+                dept_id=clean_dept,
                 is_system=is_system,
                 created_at=existing_role.created_at if existing_role is not None else ref_now,
                 updated_at=ref_now,
@@ -1432,6 +1787,7 @@ class WorkbenchStore:
                     role_key=clean_key,
                     display_name=clean_name,
                     description=description.strip(),
+                    dept_id=clean_dept,
                     is_system=is_system,
                     created_at=ref_now,
                     updated_at=ref_now,
@@ -1441,6 +1797,7 @@ class WorkbenchStore:
                     set_={
                         "display_name": clean_name,
                         "description": description.strip(),
+                        "dept_id": clean_dept,
                         "is_system": is_system,
                         "updated_at": ref_now,
                     },
@@ -1489,6 +1846,228 @@ class WorkbenchStore:
             role=resolved_role,
             table_grants=tuple(_row_to_role_grant(r) for r in grant_rows),
         )
+
+    async def create_role(
+        self,
+        *,
+        role_key: str,
+        display_name: str,
+        description: str = "",
+        dept_id: str | None = None,
+        is_system: bool = False,
+        table_grants: Sequence[RoleTableGrantRecord] | None = None,
+        now: datetime | None = None,
+    ) -> RoleWithGrants:
+        """Atomically insert a new role (failing closed with ROLE_KEY_EXISTS on conflict)."""
+        clean_key = _strip_required(role_key, "role_key").lower()
+        clean_name = _strip_required(display_name, "display_name")
+        clean_dept = dept_id.strip() if dept_id and dept_id.strip() else None
+        ref_now = _now_utc(now)
+        if self._engine is None:
+            if clean_key in self._role_id_by_key:
+                raise FailClosedError("ROLE_KEY_EXISTS", f"Role key '{clean_key}' already exists.")
+            return await self.upsert_role(
+                role_key=clean_key,
+                display_name=clean_name,
+                description=description,
+                dept_id=clean_dept,
+                is_system=is_system,
+                table_grants=table_grants,
+                now=ref_now,
+            )
+
+        rid = str(uuid.uuid4())
+        try:
+            async with self._engine.begin() as conn:
+                role_row = (
+                    (
+                        await conn.execute(
+                            insert(roles)
+                            .values(
+                                id=rid,
+                                role_key=clean_key,
+                                display_name=clean_name,
+                                description=description.strip(),
+                                dept_id=clean_dept,
+                                is_system=is_system,
+                                created_at=ref_now,
+                                updated_at=ref_now,
+                            )
+                            .returning(roles)
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+                resolved_role = _row_to_role(role_row)
+                if table_grants is not None:
+                    deduped_pg: dict[str, RoleTableGrantRecord] = {
+                        g.table_fqn: g for g in table_grants
+                    }
+                    for tbl_fqn in sorted(deduped_pg):
+                        grant = deduped_pg[tbl_fqn]
+                        await conn.execute(
+                            insert(role_table_grants).values(
+                                id=grant.id or str(uuid.uuid4()),
+                                role_id=resolved_role.id,
+                                table_fqn=grant.table_fqn,
+                                allowed_columns=list(grant.allowed_columns),
+                                pii_columns=list(grant.pii_columns),
+                                required_rls_columns=list(grant.required_rls_columns),
+                                fixed_row_filters=[
+                                    rf.model_dump(mode="json") for rf in grant.fixed_row_filters
+                                ],
+                                allow_all_rows=grant.allow_all_rows,
+                                created_at=ref_now,
+                                updated_at=ref_now,
+                            )
+                        )
+                grant_rows = (
+                    (
+                        await conn.execute(
+                            select(role_table_grants)
+                            .where(role_table_grants.c.role_id == resolved_role.id)
+                            .order_by(role_table_grants.c.table_fqn.asc())
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+        except IntegrityError as exc:
+            raise FailClosedError(
+                "ROLE_KEY_EXISTS", f"Role key '{clean_key}' already exists."
+            ) from exc
+        return RoleWithGrants(
+            role=resolved_role,
+            table_grants=tuple(_row_to_role_grant(r) for r in grant_rows),
+        )
+
+    async def create_user_with_access(
+        self,
+        *,
+        email: str,
+        display_name: str,
+        password_hash: str,
+        dept_id: str = "",
+        is_admin: bool = False,
+        approved_by: str = "",
+        role_ids: Sequence[str] = (),
+        rls_scopes: Sequence[RlsScopeInput] = (),
+        now: datetime | None = None,
+    ) -> UserRecord:
+        """Atomically create an active user with initial roles and RLS scopes in one transaction."""
+        clean_email = normalize_email(email)
+        clean_name = _strip_required(display_name, "display_name")
+        clean_hash = _strip_required(password_hash, "password_hash")
+        clean_dept = dept_id.strip().lower()
+        ref_now = _now_utc(now)
+        uid = str(uuid.uuid4())
+        if self._engine is None:
+            if clean_email in self._user_id_by_email:
+                raise FailClosedError(
+                    "EMAIL_ALREADY_EXISTS", f"Email '{clean_email}' is already registered."
+                )
+            for rid in role_ids:
+                if rid not in self._roles:
+                    raise RecoverableToolError("ROLE_NOT_FOUND", f"Role '{rid}' does not exist.")
+            created = await self.create_user(
+                email=clean_email,
+                display_name=clean_name,
+                password_hash=clean_hash,
+                dept_id=clean_dept,
+                requested_dept=clean_dept,
+                is_admin=is_admin,
+                status="active",
+                approved_by=approved_by,
+                approved_at=ref_now,
+                now=ref_now,
+            )
+            if role_ids:
+                await self.set_user_roles(created.id, role_ids, now=ref_now)
+            if rls_scopes:
+                await self.set_user_rls_scopes(created.id, rls_scopes, now=ref_now)
+            return created
+
+        try:
+            async with self._engine.begin() as conn:
+                user_row = (
+                    (
+                        await conn.execute(
+                            insert(users)
+                            .values(
+                                id=uid,
+                                email=clean_email,
+                                display_name=clean_name,
+                                password_hash=clean_hash,
+                                dept_id=clean_dept,
+                                requested_dept=clean_dept,
+                                apply_reason="",
+                                is_admin=is_admin,
+                                status="active",
+                                approved_by=approved_by.strip() or None,
+                                approved_at=ref_now,
+                                created_at=ref_now,
+                                updated_at=ref_now,
+                            )
+                            .returning(users)
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+                if role_ids:
+                    await self._replace_user_roles_pg(conn, uid, role_ids, ref_now)
+                if rls_scopes:
+                    await self._replace_user_scopes_pg(conn, uid, rls_scopes, ref_now)
+        except IntegrityError as exc:
+            raise FailClosedError(
+                "EMAIL_ALREADY_EXISTS", f"Email '{clean_email}' is already registered."
+            ) from exc
+        return _row_to_user(user_row)
+
+    async def update_role_by_id(
+        self,
+        role_id: str,
+        *,
+        display_name: str,
+        description: str = "",
+        table_grants: Sequence[RoleTableGrantRecord] | None = None,
+        now: datetime | None = None,
+    ) -> RoleWithGrants:
+        """Update an existing role's display metadata and table grants by role ID."""
+        existing = await self.get_role_by_id(role_id)
+        if existing is None:
+            raise RecoverableToolError("ROLE_NOT_FOUND", f"Role '{role_id}' does not exist.")
+        return await self.upsert_role(
+            role_key=existing.role.role_key,
+            display_name=display_name,
+            description=description,
+            dept_id=existing.role.dept_id,
+            is_system=existing.role.is_system,
+            table_grants=table_grants,
+            role_id=existing.role.id,
+            now=now,
+        )
+
+    async def delete_role(self, role_id: str) -> None:
+        """Delete a non-system role and cascade-clean its grants and user bindings."""
+        existing = await self.get_role_by_id(role_id)
+        if existing is None:
+            raise RecoverableToolError("ROLE_NOT_FOUND", f"Role '{role_id}' does not exist.")
+        if existing.role.is_system:
+            raise FailClosedError(
+                "SYSTEM_ROLE_PROTECTED",
+                f"System role '{existing.role.role_key}' cannot be deleted.",
+            )
+        if self._engine is None:
+            self._roles.pop(existing.role.id, None)
+            self._role_id_by_key.pop(existing.role.role_key, None)
+            self._role_grants.pop(existing.role.id, None)
+            for uid, rids in list(self._user_roles.items()):
+                self._user_roles[uid] = [rid for rid in rids if rid != existing.role.id]
+            return
+        async with self._engine.begin() as conn:
+            await conn.execute(delete(roles).where(roles.c.id == existing.role.id))
 
     async def get_role_by_key(self, role_key: str) -> RoleWithGrants | None:
         clean_key = _strip_required(role_key, "role_key").lower()
@@ -1560,28 +2139,50 @@ class WorkbenchStore:
             table_grants=tuple(_row_to_role_grant(r) for r in grant_rows),
         )
 
-    async def list_roles(self) -> list[RoleWithGrants]:
+    async def list_roles(
+        self,
+        *,
+        dept_id: str | None = None,
+        include_global: bool = True,
+    ) -> list[RoleWithGrants]:
+        clean_dept = dept_id.strip() if dept_id and dept_id.strip() else None
         if self._engine is None:
             ordered = sorted(self._roles.values(), key=lambda r: r.role_key)
+            filtered: list[RoleRecord] = []
+            for role in ordered:
+                if clean_dept is None:
+                    filtered.append(role)
+                elif role.dept_id == clean_dept or (include_global and role.dept_id is None):
+                    filtered.append(role)
             return [
                 RoleWithGrants(role=role, table_grants=tuple(self._role_grants.get(role.id, ())))
-                for role in ordered
+                for role in filtered
             ]
-        async with self._engine.connect() as conn:
-            role_rows = (
-                (await conn.execute(select(roles).order_by(roles.c.role_key.asc())))
-                .mappings()
-                .all()
-            )
-            grant_rows = (
-                (
-                    await conn.execute(
-                        select(role_table_grants).order_by(role_table_grants.c.table_fqn.asc())
-                    )
+        role_stmt = select(roles).order_by(roles.c.role_key.asc())
+        if clean_dept is not None:
+            if include_global:
+                role_stmt = role_stmt.where(
+                    or_(roles.c.dept_id == clean_dept, roles.c.dept_id.is_(None))
                 )
-                .mappings()
-                .all()
-            )
+            else:
+                role_stmt = role_stmt.where(roles.c.dept_id == clean_dept)
+        async with self._engine.connect() as conn:
+            role_rows = (await conn.execute(role_stmt)).mappings().all()
+            role_ids = [str(r["id"]) for r in role_rows]
+            if role_ids:
+                grant_rows = (
+                    (
+                        await conn.execute(
+                            select(role_table_grants)
+                            .where(role_table_grants.c.role_id.in_(role_ids))
+                            .order_by(role_table_grants.c.table_fqn.asc())
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+            else:
+                grant_rows = []
         grants_by_role: dict[str, list[RoleTableGrantRecord]] = {}
         for row in grant_rows:
             grant = _row_to_role_grant(row)
@@ -1670,6 +2271,129 @@ class WorkbenchStore:
             await self._replace_user_scopes_pg(conn, clean_uid, scopes, ref_now)
         return await self.get_user_rls_scopes(clean_uid)
 
+    async def replace_user_rls_scopes_for_tables(
+        self,
+        user_id: str,
+        allowed_tables: Collection[str],
+        scopes: Sequence[RlsScopeInput],
+        *,
+        now: datetime | None = None,
+    ) -> list[UserRlsScopeRecord]:
+        """Replace user RLS scopes strictly for a bounded set of department-granted tables."""
+        clean_uid = _strip_required(user_id, "user_id")
+        table_set = {
+            t.strip().lower() for t in allowed_tables if t and t.strip() and t.strip() != "*"
+        }
+        ref_now = _now_utc(now)
+        for scope in scopes:
+            if scope.allow_all_rows or scope.table_fqn == "*" or scope.column_name == "*":
+                raise FailClosedError(
+                    "DEPARTMENT_SCOPE_FORBIDDEN",
+                    "Department admins cannot grant allow_all_rows or wildcard RLS scopes.",
+                )
+            if scope.table_fqn not in table_set:
+                raise FailClosedError(
+                    "DEPARTMENT_SCOPE_FORBIDDEN",
+                    f"Table '{scope.table_fqn}' is outside this department's granted tables.",
+                )
+
+        if self._engine is None:
+            if clean_uid not in self._users:
+                raise RecoverableToolError("USER_NOT_FOUND", f"User '{clean_uid}' does not exist.")
+            kept = [s for s in self._user_scopes.get(clean_uid, ()) if s.table_fqn not in table_set]
+            added = [
+                UserRlsScopeRecord(
+                    id=str(uuid.uuid4()),
+                    user_id=clean_uid,
+                    table_fqn=s.table_fqn,
+                    column_name=s.column_name,
+                    op=s.op,
+                    values=s.values,
+                    allow_all_rows=False,
+                    created_at=ref_now,
+                    updated_at=ref_now,
+                )
+                for s in scopes
+            ]
+            self._user_scopes[clean_uid] = [*kept, *added]
+            return await self.get_user_rls_scopes(clean_uid)
+
+        async with self._engine.begin() as conn:
+            exists = (
+                await conn.execute(select(users.c.id).where(users.c.id == clean_uid))
+            ).scalar_one_or_none()
+            if exists is None:
+                raise RecoverableToolError("USER_NOT_FOUND", f"User '{clean_uid}' does not exist.")
+            if table_set:
+                await conn.execute(
+                    delete(user_rls_scopes).where(
+                        and_(
+                            user_rls_scopes.c.user_id == clean_uid,
+                            user_rls_scopes.c.table_fqn.in_(sorted(table_set)),
+                        )
+                    )
+                )
+            for scope in scopes:
+                await conn.execute(
+                    insert(user_rls_scopes).values(
+                        id=str(uuid.uuid4()),
+                        user_id=clean_uid,
+                        table_fqn=scope.table_fqn,
+                        column_name=scope.column_name,
+                        op=scope.op,
+                        values=list(scope.values),
+                        allow_all_rows=False,
+                        created_at=ref_now,
+                        updated_at=ref_now,
+                    )
+                )
+        return await self.get_user_rls_scopes(clean_uid)
+
+    async def get_semantic_column_policies(
+        self, table_fqns: Collection[str]
+    ) -> dict[str, tuple[frozenset[str], frozenset[str]]]:
+        """Fetch (forbidden_columns, pii_columns) per table_fqn from semantic_columns."""
+        normalized = sorted({t.strip().lower() for t in table_fqns if t and t.strip()})
+        if not normalized or self._engine is None:
+            return {}
+        stmt = (
+            select(
+                func.lower(semantic_tables.c.table_fqn).label("table_fqn"),
+                func.lower(semantic_columns.c.column_name).label("column_name"),
+                semantic_columns.c.is_forbidden,
+                semantic_columns.c.is_pii,
+            )
+            .join(semantic_tables, semantic_columns.c.table_id == semantic_tables.c.id)
+            .where(
+                and_(
+                    func.lower(semantic_tables.c.table_fqn).in_(normalized),
+                    or_(
+                        semantic_columns.c.is_forbidden.is_(True),
+                        semantic_columns.c.is_pii.is_(True),
+                    ),
+                )
+            )
+        )
+        forbidden_by_tbl: dict[str, set[str]] = {}
+        pii_by_tbl: dict[str, set[str]] = {}
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(stmt)).mappings().all()
+        for row in rows:
+            tbl = str(row["table_fqn"])
+            col = str(row["column_name"])
+            if bool(row["is_forbidden"]):
+                forbidden_by_tbl.setdefault(tbl, set()).add(col)
+            if bool(row["is_pii"]):
+                pii_by_tbl.setdefault(tbl, set()).add(col)
+        all_tbls = set(forbidden_by_tbl) | set(pii_by_tbl)
+        return {
+            tbl: (
+                frozenset(forbidden_by_tbl.get(tbl, ())),
+                frozenset(pii_by_tbl.get(tbl, ())),
+            )
+            for tbl in all_tbls
+        }
+
     async def get_user_access_bundle(
         self, user_or_id: UserRecord | str
     ) -> tuple[UserRecord, list[RoleRecord], list[UserRlsScopeRecord], UserContext]:
@@ -1687,7 +2411,18 @@ class WorkbenchStore:
                 grant for role in user_roles_list for grant in self._role_grants.get(role.id, ())
             ]
             scopes_list = await self.get_user_rls_scopes(user.id)
-            ctx = resolve_user_context(user, user_roles_list, role_grants_list, scopes_list)
+            ceilings = (
+                list(self._department_table_grants.get(user.dept_id.strip(), ()))
+                if user.dept_id.strip()
+                else []
+            )
+            ctx = resolve_user_context(
+                user,
+                user_roles_list,
+                role_grants_list,
+                scopes_list,
+                dept_ceilings=ceilings,
+            )
             return user, user_roles_list, scopes_list, ctx
 
         async with self._engine.connect() as conn:
@@ -1735,7 +2470,72 @@ class WorkbenchStore:
                 .all()
             )
             scopes_list = [_row_to_rls_scope(r) for r in scope_rows]
-        ctx = resolve_user_context(user, user_roles_list, role_grants_list, scopes_list)
+            ceilings_pg: list[DepartmentTableGrantRecord] = []
+            if user.dept_id.strip():
+                ceiling_rows = (
+                    (
+                        await conn.execute(
+                            select(department_table_grants)
+                            .where(department_table_grants.c.dept_id == user.dept_id.strip())
+                            .order_by(department_table_grants.c.table_fqn.asc())
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+                ceilings_pg = [_row_to_dept_table_grant(r) for r in ceiling_rows]
+            granted_tables = sorted({g.table_fqn for g in role_grants_list})
+            sem_policies_pg: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+            if granted_tables:
+                sem_rows = (
+                    (
+                        await conn.execute(
+                            select(
+                                func.lower(semantic_tables.c.table_fqn).label("table_fqn"),
+                                func.lower(semantic_columns.c.column_name).label("column_name"),
+                                semantic_columns.c.is_forbidden,
+                                semantic_columns.c.is_pii,
+                            )
+                            .join(
+                                semantic_tables,
+                                semantic_columns.c.table_id == semantic_tables.c.id,
+                            )
+                            .where(
+                                and_(
+                                    func.lower(semantic_tables.c.table_fqn).in_(granted_tables),
+                                    or_(
+                                        semantic_columns.c.is_forbidden.is_(True),
+                                        semantic_columns.c.is_pii.is_(True),
+                                    ),
+                                )
+                            )
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+                forb_map: dict[str, set[str]] = {}
+                pii_map: dict[str, set[str]] = {}
+                for srow in sem_rows:
+                    stbl = str(srow["table_fqn"])
+                    scol = str(srow["column_name"])
+                    if bool(srow["is_forbidden"]):
+                        forb_map.setdefault(stbl, set()).add(scol)
+                    if bool(srow["is_pii"]):
+                        pii_map.setdefault(stbl, set()).add(scol)
+                for stbl in set(forb_map) | set(pii_map):
+                    sem_policies_pg[stbl] = (
+                        frozenset(forb_map.get(stbl, ())),
+                        frozenset(pii_map.get(stbl, ())),
+                    )
+        ctx = resolve_user_context(
+            user,
+            user_roles_list,
+            role_grants_list,
+            scopes_list,
+            dept_ceilings=ceilings_pg,
+            semantic_column_policies=sem_policies_pg,
+        )
         return user, user_roles_list, scopes_list, ctx
 
     async def resolve_user_context_for_user(self, user_or_id: UserRecord | str) -> UserContext:
@@ -2703,12 +3503,965 @@ class WorkbenchStore:
             for row in rows
         ], total
 
+    # ------------------------------------------------------------------
+    # Two-Tier Departments, Invitations & Department Table Ceilings
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _derive_dept_key(display_name: str, explicit_key: str | None = None) -> str:
+        if explicit_key is not None and explicit_key.strip():
+            norm = explicit_key.strip().lower()
+            if not _DEPT_KEY_RE.fullmatch(norm):
+                raise ValueError(
+                    "dept_key must start with a-z/0-9 and contain only a-z, 0-9, '-' or '_'."
+                )
+            return norm
+        slug = re.sub(r"[^a-z0-9_-]+", "-", display_name.strip().lower()).strip("-_")
+        if slug and _DEPT_KEY_RE.fullmatch(slug[:48]):
+            return slug[:48]
+        return f"dept_{secrets.token_hex(4)}"
+
+    async def create_department(
+        self,
+        *,
+        display_name: str,
+        created_by: str,
+        dept_key: str | None = None,
+        description: str = "",
+        add_creator_as_owner: bool = True,
+        activate_for_creator: bool = True,
+        now: datetime | None = None,
+    ) -> DepartmentRecord:
+        clean_name = _strip_required(display_name, "display_name")
+        clean_creator = _strip_required(created_by, "created_by")
+        clean_desc = description.strip()
+        ref_now = _now_utc(now)
+        key = self._derive_dept_key(clean_name, dept_key)
+
+        if self._engine is None:
+            if key in self._department_id_by_key:
+                if dept_key is not None and dept_key.strip():
+                    raise FailClosedError(
+                        "DEPARTMENT_KEY_EXISTS",
+                        f"Department key '{key}' already exists.",
+                    )
+                key = f"{key[:48]}-{secrets.token_hex(3)}"
+            rec = DepartmentRecord(
+                id=key,
+                dept_key=key,
+                display_name=clean_name,
+                description=clean_desc,
+                created_by=clean_creator,
+                created_at=ref_now,
+                updated_at=ref_now,
+            )
+            self._departments[rec.id] = rec
+            self._department_id_by_key[rec.dept_key] = rec.id
+            if add_creator_as_owner and clean_creator in self._users:
+                self._department_members[(rec.id, clean_creator)] = ("owner", ref_now)
+                if activate_for_creator:
+                    self._users[clean_creator] = self._users[clean_creator].model_copy(
+                        update={"dept_id": rec.id, "updated_at": ref_now}
+                    )
+            return rec
+
+        try:
+            async with self._engine.begin() as conn:
+                existing = (
+                    await conn.execute(
+                        select(departments.c.id).where(departments.c.dept_key == key)
+                    )
+                ).scalar_one_or_none()
+                if existing is not None:
+                    if dept_key is not None and dept_key.strip():
+                        raise FailClosedError(
+                            "DEPARTMENT_KEY_EXISTS",
+                            f"Department key '{key}' already exists.",
+                        )
+                    key = f"{key[:48]}-{secrets.token_hex(3)}"
+                row = (
+                    (
+                        await conn.execute(
+                            insert(departments)
+                            .values(
+                                id=key,
+                                dept_key=key,
+                                display_name=clean_name,
+                                description=clean_desc,
+                                created_by=clean_creator,
+                                created_at=ref_now,
+                                updated_at=ref_now,
+                            )
+                            .returning(departments)
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+                rec_pg = _row_to_department(row)
+                if add_creator_as_owner:
+                    user_exists = (
+                        await conn.execute(select(users.c.id).where(users.c.id == clean_creator))
+                    ).scalar_one_or_none()
+                    if user_exists is not None:
+                        await conn.execute(
+                            pg_insert(department_members)
+                            .values(
+                                dept_id=rec_pg.id,
+                                user_id=clean_creator,
+                                member_role="owner",
+                                joined_at=ref_now,
+                            )
+                            .on_conflict_do_nothing(
+                                index_elements=[
+                                    department_members.c.dept_id,
+                                    department_members.c.user_id,
+                                ]
+                            )
+                        )
+                        if activate_for_creator:
+                            await conn.execute(
+                                update(users)
+                                .where(users.c.id == clean_creator)
+                                .values(dept_id=rec_pg.id, updated_at=ref_now)
+                            )
+        except IntegrityError as exc:
+            raise FailClosedError(
+                "DEPARTMENT_KEY_EXISTS",
+                f"Department key '{key}' already exists.",
+            ) from exc
+        return rec_pg
+
+    async def get_department(self, dept_id: str) -> DepartmentRecord | None:
+        clean_id = _strip_required(dept_id, "dept_id")
+        if self._engine is None:
+            return self._departments.get(clean_id)
+        async with self._engine.connect() as conn:
+            row = (
+                (await conn.execute(select(departments).where(departments.c.id == clean_id)))
+                .mappings()
+                .one_or_none()
+            )
+        return _row_to_department(row) if row is not None else None
+
+    async def list_all_departments(self) -> list[DepartmentRecord]:
+        if self._engine is None:
+            return sorted(self._departments.values(), key=lambda d: d.dept_key)
+        async with self._engine.connect() as conn:
+            rows = (
+                (await conn.execute(select(departments).order_by(departments.c.dept_key.asc())))
+                .mappings()
+                .all()
+            )
+        return [_row_to_department(r) for r in rows]
+
+    async def list_user_departments(self, user_id: str) -> list[DepartmentMembershipSummary]:
+        clean_uid = _strip_required(user_id, "user_id")
+        if self._engine is None:
+            out: list[DepartmentMembershipSummary] = []
+            for (did, uid), (mrole, joined_at) in self._department_members.items():
+                if uid != clean_uid or did not in self._departments:
+                    continue
+                dept = self._departments[did]
+                out.append(
+                    DepartmentMembershipSummary(
+                        dept_id=dept.id,
+                        dept_key=dept.dept_key,
+                        display_name=dept.display_name,
+                        description=dept.description,
+                        member_role=mrole,
+                        joined_at=joined_at,
+                    )
+                )
+            out.sort(key=lambda item: item.dept_key)
+            return out
+        stmt = (
+            select(
+                departments.c.id,
+                departments.c.dept_key,
+                departments.c.display_name,
+                departments.c.description,
+                department_members.c.member_role,
+                department_members.c.joined_at,
+            )
+            .join(department_members, departments.c.id == department_members.c.dept_id)
+            .where(department_members.c.user_id == clean_uid)
+            .order_by(departments.c.dept_key.asc())
+        )
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(stmt)).mappings().all()
+        return [
+            DepartmentMembershipSummary(
+                dept_id=str(r["id"]),
+                dept_key=str(r["dept_key"]),
+                display_name=str(r["display_name"]),
+                description=str(r["description"] or ""),
+                member_role=r["member_role"],
+                joined_at=r["joined_at"],
+            )
+            for r in rows
+        ]
+
+    async def get_department_membership(
+        self, dept_id: str, user_id: str
+    ) -> DepartmentMemberRole | None:
+        clean_did = _strip_required(dept_id, "dept_id")
+        clean_uid = _strip_required(user_id, "user_id")
+        if self._engine is None:
+            entry = self._department_members.get((clean_did, clean_uid))
+            return entry[0] if entry is not None else None
+        async with self._engine.connect() as conn:
+            val = (
+                await conn.execute(
+                    select(department_members.c.member_role).where(
+                        and_(
+                            department_members.c.dept_id == clean_did,
+                            department_members.c.user_id == clean_uid,
+                        )
+                    )
+                )
+            ).scalar_one_or_none()
+        return val  # type: ignore[return-value]
+
+    async def switch_active_department(
+        self, user_id: str, dept_id: str, *, now: datetime | None = None
+    ) -> UserRecord:
+        clean_uid = _strip_required(user_id, "user_id")
+        clean_did = _strip_required(dept_id, "dept_id")
+        ref_now = _now_utc(now)
+        role = await self.get_department_membership(clean_did, clean_uid)
+        if role is None:
+            raise FailClosedError(
+                "DEPARTMENT_ACCESS_DENIED",
+                f"User does not belong to department '{clean_did}'.",
+            )
+        if self._engine is None:
+            existing = self._users.get(clean_uid)
+            if existing is None:
+                raise RecoverableToolError("USER_NOT_FOUND", f"User '{clean_uid}' does not exist.")
+            updated = existing.model_copy(update={"dept_id": clean_did, "updated_at": ref_now})
+            self._users[clean_uid] = updated
+            return updated
+        async with self._engine.begin() as conn:
+            row = (
+                (
+                    await conn.execute(
+                        update(users)
+                        .where(users.c.id == clean_uid)
+                        .values(dept_id=clean_did, updated_at=ref_now)
+                        .returning(users)
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                raise RecoverableToolError("USER_NOT_FOUND", f"User '{clean_uid}' does not exist.")
+        return _row_to_user(row)
+
+    async def create_invitation(
+        self,
+        dept_id: str,
+        *,
+        created_by: str,
+        max_uses: int | None = None,
+        expires_in_hours: int | None = 168,
+        now: datetime | None = None,
+    ) -> DepartmentInvitationRecord:
+        clean_did = _strip_required(dept_id, "dept_id")
+        if max_uses is not None and max_uses < 1:
+            raise ValueError("max_uses must be >= 1.")
+        if expires_in_hours is not None and expires_in_hours < 1:
+            raise ValueError("expires_in_hours must be >= 1.")
+        dept = await self.get_department(clean_did)
+        if dept is None:
+            raise RecoverableToolError(
+                "DEPARTMENT_NOT_FOUND", f"Department '{clean_did}' does not exist."
+            )
+        ref_now = _now_utc(now)
+        expires_at = (
+            ref_now + timedelta(hours=expires_in_hours) if expires_in_hours is not None else None
+        )
+        inv_id = str(uuid.uuid4())
+        code = f"dp-{secrets.token_urlsafe(12)}"
+        rec = DepartmentInvitationRecord(
+            id=inv_id,
+            dept_id=clean_did,
+            code=code,
+            created_by=created_by.strip(),
+            max_uses=max_uses,
+            used_count=0,
+            expires_at=expires_at,
+            revoked_at=None,
+            created_at=ref_now,
+        )
+        if self._engine is None:
+            self._department_invitations[inv_id] = rec
+            return rec
+        async with self._engine.begin() as conn:
+            row = (
+                (
+                    await conn.execute(
+                        insert(department_invitations)
+                        .values(
+                            id=rec.id,
+                            dept_id=rec.dept_id,
+                            code=rec.code,
+                            created_by=rec.created_by,
+                            max_uses=rec.max_uses,
+                            used_count=0,
+                            expires_at=rec.expires_at,
+                            revoked_at=None,
+                            created_at=rec.created_at,
+                        )
+                        .returning(department_invitations)
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        return _row_to_invitation(row)
+
+    async def list_invitations(self, dept_id: str) -> list[DepartmentInvitationRecord]:
+        clean_did = _strip_required(dept_id, "dept_id")
+        if self._engine is None:
+            items = [i for i in self._department_invitations.values() if i.dept_id == clean_did]
+            items.sort(key=lambda i: i.created_at, reverse=True)
+            return items
+        async with self._engine.connect() as conn:
+            rows = (
+                (
+                    await conn.execute(
+                        select(department_invitations)
+                        .where(department_invitations.c.dept_id == clean_did)
+                        .order_by(department_invitations.c.created_at.desc())
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return [_row_to_invitation(r) for r in rows]
+
+    async def revoke_invitation(
+        self, dept_id: str, invitation_id: str, *, now: datetime | None = None
+    ) -> DepartmentInvitationRecord:
+        clean_did = _strip_required(dept_id, "dept_id")
+        clean_iid = _strip_required(invitation_id, "invitation_id")
+        ref_now = _now_utc(now)
+        if self._engine is None:
+            inv = self._department_invitations.get(clean_iid)
+            if inv is None or inv.dept_id != clean_did:
+                raise RecoverableToolError(
+                    "INVITATION_NOT_FOUND", f"Invitation '{clean_iid}' does not exist."
+                )
+            updated = inv.model_copy(update={"revoked_at": inv.revoked_at or ref_now})
+            self._department_invitations[clean_iid] = updated
+            return updated
+        async with self._engine.begin() as conn:
+            row = (
+                (
+                    await conn.execute(
+                        update(department_invitations)
+                        .where(
+                            and_(
+                                department_invitations.c.id == clean_iid,
+                                department_invitations.c.dept_id == clean_did,
+                            )
+                        )
+                        .values(
+                            revoked_at=func.coalesce(department_invitations.c.revoked_at, ref_now)
+                        )
+                        .returning(department_invitations)
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                raise RecoverableToolError(
+                    "INVITATION_NOT_FOUND", f"Invitation '{clean_iid}' does not exist."
+                )
+        return _row_to_invitation(row)
+
+    def _consume_invitation_mem(self, code: str, ref_now: datetime) -> DepartmentInvitationRecord:
+        clean_code = code.strip()
+        inv = next(
+            (item for item in self._department_invitations.values() if item.code == clean_code),
+            None,
+        )
+        if inv is None or inv.revoked_at is not None:
+            raise FailClosedError(
+                "INVALID_OR_EXPIRED_INVITATION", "邀请码无效、已过期或已达使用上限。"
+            )
+        if inv.expires_at is not None and inv.expires_at <= ref_now:
+            raise FailClosedError(
+                "INVALID_OR_EXPIRED_INVITATION", "邀请码无效、已过期或已达使用上限。"
+            )
+        if inv.max_uses is not None and inv.used_count >= inv.max_uses:
+            raise FailClosedError(
+                "INVALID_OR_EXPIRED_INVITATION", "邀请码无效、已过期或已达使用上限。"
+            )
+        updated = inv.model_copy(update={"used_count": inv.used_count + 1})
+        self._department_invitations[inv.id] = updated
+        return updated
+
+    async def _consume_invitation_pg(
+        self, conn: AsyncConnection, code: str, ref_now: datetime
+    ) -> DepartmentInvitationRecord:
+        clean_code = code.strip()
+        row = (
+            (
+                await conn.execute(
+                    update(department_invitations)
+                    .where(
+                        and_(
+                            department_invitations.c.code == clean_code,
+                            department_invitations.c.revoked_at.is_(None),
+                            or_(
+                                department_invitations.c.expires_at.is_(None),
+                                department_invitations.c.expires_at > ref_now,
+                            ),
+                            or_(
+                                department_invitations.c.max_uses.is_(None),
+                                department_invitations.c.used_count
+                                < department_invitations.c.max_uses,
+                            ),
+                        )
+                    )
+                    .values(used_count=department_invitations.c.used_count + 1)
+                    .returning(department_invitations)
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise FailClosedError(
+                "INVALID_OR_EXPIRED_INVITATION", "邀请码无效、已过期或已达使用上限。"
+            )
+        return _row_to_invitation(row)
+
+    async def join_department_by_code(
+        self, user_id: str, code: str, *, now: datetime | None = None
+    ) -> DepartmentRecord:
+        clean_uid = _strip_required(user_id, "user_id")
+        clean_code = code.strip()
+        if not clean_code:
+            raise FailClosedError(
+                "INVALID_OR_EXPIRED_INVITATION", "邀请码无效、已过期或已达使用上限。"
+            )
+        ref_now = _now_utc(now)
+        if self._engine is None:
+            existing_user = self._users.get(clean_uid)
+            if existing_user is None:
+                raise RecoverableToolError("USER_NOT_FOUND", f"User '{clean_uid}' does not exist.")
+            inv = self._consume_invitation_mem(clean_code, ref_now)
+            if (inv.dept_id, clean_uid) not in self._department_members:
+                self._department_members[(inv.dept_id, clean_uid)] = ("member", ref_now)
+            self._users[clean_uid] = existing_user.model_copy(
+                update={"dept_id": inv.dept_id, "updated_at": ref_now}
+            )
+            dept = self._departments.get(inv.dept_id)
+            if dept is None:
+                raise RecoverableToolError(
+                    "DEPARTMENT_NOT_FOUND", f"Department '{inv.dept_id}' does not exist."
+                )
+            return dept
+
+        async with self._engine.begin() as conn:
+            user_exists = (
+                await conn.execute(select(users.c.id).where(users.c.id == clean_uid))
+            ).scalar_one_or_none()
+            if user_exists is None:
+                raise RecoverableToolError("USER_NOT_FOUND", f"User '{clean_uid}' does not exist.")
+            inv_pg = await self._consume_invitation_pg(conn, clean_code, ref_now)
+            await conn.execute(
+                pg_insert(department_members)
+                .values(
+                    dept_id=inv_pg.dept_id,
+                    user_id=clean_uid,
+                    member_role="member",
+                    joined_at=ref_now,
+                )
+                .on_conflict_do_nothing(
+                    index_elements=[
+                        department_members.c.dept_id,
+                        department_members.c.user_id,
+                    ]
+                )
+            )
+            await conn.execute(
+                update(users)
+                .where(users.c.id == clean_uid)
+                .values(dept_id=inv_pg.dept_id, updated_at=ref_now)
+            )
+            dept_row = (
+                (await conn.execute(select(departments).where(departments.c.id == inv_pg.dept_id)))
+                .mappings()
+                .one()
+            )
+        return _row_to_department(dept_row)
+
+    async def register_user_with_optional_invite(
+        self,
+        *,
+        email: str,
+        display_name: str,
+        password_hash: str,
+        invite_code: str = "",
+        requested_dept: str = "",
+        apply_reason: str = "",
+        now: datetime | None = None,
+    ) -> UserRecord:
+        """Atomically register an active zero-grant user and optionally join via invite code."""
+        clean_email = normalize_email(email)
+        clean_name = _strip_required(display_name, "display_name")
+        clean_hash = _strip_required(password_hash, "password_hash")
+        clean_code = invite_code.strip()
+        ref_now = _now_utc(now)
+        uid = str(uuid.uuid4())
+
+        if self._engine is None:
+            async with self._mem_setup_lock:
+                if not self._users:
+                    raise FailClosedError(
+                        "SETUP_REQUIRED",
+                        "Initial administrator setup must complete before user registration.",
+                    )
+                if clean_email in self._user_id_by_email:
+                    raise FailClosedError(
+                        "EMAIL_ALREADY_EXISTS", f"Email '{clean_email}' is already registered."
+                    )
+                joined_dept_id = ""
+                if clean_code:
+                    inv = self._consume_invitation_mem(clean_code, ref_now)
+                    joined_dept_id = inv.dept_id
+                record = UserRecord(
+                    id=uid,
+                    email=clean_email,
+                    display_name=clean_name,
+                    dept_id=joined_dept_id,
+                    requested_dept=requested_dept.strip() or joined_dept_id,
+                    apply_reason=apply_reason.strip(),
+                    is_admin=False,
+                    status="active",
+                    approved_by="self_registered",
+                    approved_at=ref_now,
+                    created_at=ref_now,
+                    updated_at=ref_now,
+                )
+                self._users[uid] = record
+                self._user_passwords[uid] = clean_hash
+                self._user_id_by_email[clean_email] = uid
+                if joined_dept_id:
+                    self._department_members[(joined_dept_id, uid)] = ("member", ref_now)
+                return record
+
+        try:
+            async with self._engine.begin() as conn:
+                await conn.execute(
+                    text("SELECT pg_advisory_xact_lock(:key)"),
+                    {"key": _SETUP_ADVISORY_LOCK_KEY},
+                )
+                user_count = int(
+                    (await conn.execute(select(func.count()).select_from(users))).scalar_one()
+                )
+                if user_count == 0:
+                    raise FailClosedError(
+                        "SETUP_REQUIRED",
+                        "Initial administrator setup must complete before user registration.",
+                    )
+                joined_dept_pg = ""
+                if clean_code:
+                    inv_pg = await self._consume_invitation_pg(conn, clean_code, ref_now)
+                    joined_dept_pg = inv_pg.dept_id
+                user_row = (
+                    (
+                        await conn.execute(
+                            insert(users)
+                            .values(
+                                id=uid,
+                                email=clean_email,
+                                display_name=clean_name,
+                                password_hash=clean_hash,
+                                dept_id=joined_dept_pg,
+                                requested_dept=requested_dept.strip() or joined_dept_pg,
+                                apply_reason=apply_reason.strip(),
+                                is_admin=False,
+                                status="active",
+                                approved_by="self_registered",
+                                approved_at=ref_now,
+                                created_at=ref_now,
+                                updated_at=ref_now,
+                            )
+                            .returning(users)
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+                if joined_dept_pg:
+                    await conn.execute(
+                        insert(department_members).values(
+                            dept_id=joined_dept_pg,
+                            user_id=uid,
+                            member_role="member",
+                            joined_at=ref_now,
+                        )
+                    )
+        except IntegrityError as exc:
+            raise FailClosedError(
+                "EMAIL_ALREADY_EXISTS", f"Email '{clean_email}' is already registered."
+            ) from exc
+        return _row_to_user(user_row)
+
+    async def list_department_members(
+        self, dept_id: str, *, only_dept_roles: bool = False
+    ) -> list[DepartmentMemberDetail]:
+        clean_did = _strip_required(dept_id, "dept_id")
+        if self._engine is None:
+            details: list[DepartmentMemberDetail] = []
+            for (did, uid), (mrole, joined_at) in self._department_members.items():
+                if did != clean_did or uid not in self._users:
+                    continue
+                user = self._users[uid]
+                user_roles_list = await self.get_user_roles(uid)
+                if only_dept_roles:
+                    user_roles_list = [r for r in user_roles_list if r.dept_id == clean_did]
+                details.append(
+                    DepartmentMemberDetail(
+                        dept_id=clean_did,
+                        user_id=user.id,
+                        email=user.email,
+                        display_name=user.display_name,
+                        is_admin=user.is_admin,
+                        status=user.status,
+                        member_role=mrole,
+                        joined_at=joined_at,
+                        role_ids=[r.id for r in user_roles_list],
+                        roles=[r.role_key for r in user_roles_list],
+                    )
+                )
+            details.sort(key=lambda item: (item.member_role != "owner", item.email))
+            return details
+
+        stmt = (
+            select(
+                department_members.c.dept_id,
+                department_members.c.member_role,
+                department_members.c.joined_at,
+                users.c.id.label("user_id"),
+                users.c.email,
+                users.c.display_name,
+                users.c.is_admin,
+                users.c.status,
+            )
+            .join(users, department_members.c.user_id == users.c.id)
+            .where(department_members.c.dept_id == clean_did)
+            .order_by(users.c.email.asc())
+        )
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(stmt)).mappings().all()
+            uids = [str(r["user_id"]) for r in rows]
+            roles_by_user: dict[str, list[RoleRecord]] = {u: [] for u in uids}
+            if uids:
+                ur_stmt = (
+                    select(user_roles.c.user_id, roles)
+                    .join(roles, user_roles.c.role_id == roles.c.id)
+                    .where(user_roles.c.user_id.in_(uids))
+                    .order_by(roles.c.role_key.asc())
+                )
+                if only_dept_roles:
+                    ur_stmt = ur_stmt.where(roles.c.dept_id == clean_did)
+                ur_rows = (await conn.execute(ur_stmt)).mappings().all()
+                for rrow in ur_rows:
+                    roles_by_user[str(rrow["user_id"])].append(_row_to_role(rrow))
+        return [
+            DepartmentMemberDetail(
+                dept_id=str(r["dept_id"]),
+                user_id=str(r["user_id"]),
+                email=str(r["email"]),
+                display_name=str(r["display_name"]),
+                is_admin=bool(r["is_admin"]),
+                status=r["status"],
+                member_role=r["member_role"],
+                joined_at=r["joined_at"],
+                role_ids=[rl.id for rl in roles_by_user.get(str(r["user_id"]), ())],
+                roles=[rl.role_key for rl in roles_by_user.get(str(r["user_id"]), ())],
+            )
+            for r in rows
+        ]
+
+    async def update_department_member_role(
+        self, dept_id: str, user_id: str, member_role: DepartmentMemberRole
+    ) -> None:
+        clean_did = _strip_required(dept_id, "dept_id")
+        clean_uid = _strip_required(user_id, "user_id")
+        if self._engine is None:
+            entry = self._department_members.get((clean_did, clean_uid))
+            if entry is None:
+                raise RecoverableToolError(
+                    "DEPARTMENT_MEMBER_NOT_FOUND", "Target user is not a member of this department."
+                )
+            if entry[0] == "owner" and member_role != "owner":
+                owners = [
+                    uid
+                    for (did, uid), (mrole, _) in self._department_members.items()
+                    if did == clean_did and mrole == "owner"
+                ]
+                if len(owners) <= 1:
+                    raise FailClosedError(
+                        "LAST_DEPARTMENT_OWNER",
+                        "Cannot demote the last owner of a department.",
+                    )
+            self._department_members[(clean_did, clean_uid)] = (member_role, entry[1])
+            return
+
+        async with self._engine.begin() as conn:
+            # Serialize owner count mutations per department to prevent concurrent last-owner loss.
+            await conn.execute(
+                select(departments.c.id).where(departments.c.id == clean_did).with_for_update()
+            )
+            cur_role = (
+                await conn.execute(
+                    select(department_members.c.member_role).where(
+                        and_(
+                            department_members.c.dept_id == clean_did,
+                            department_members.c.user_id == clean_uid,
+                        )
+                    )
+                )
+            ).scalar_one_or_none()
+            if cur_role is None:
+                raise RecoverableToolError(
+                    "DEPARTMENT_MEMBER_NOT_FOUND", "Target user is not a member of this department."
+                )
+            if cur_role == "owner" and member_role != "owner":
+                owner_count = int(
+                    (
+                        await conn.execute(
+                            select(func.count())
+                            .select_from(department_members)
+                            .where(
+                                and_(
+                                    department_members.c.dept_id == clean_did,
+                                    department_members.c.member_role == "owner",
+                                )
+                            )
+                        )
+                    ).scalar_one()
+                )
+                if owner_count <= 1:
+                    raise FailClosedError(
+                        "LAST_DEPARTMENT_OWNER",
+                        "Cannot demote the last owner of a department.",
+                    )
+            await conn.execute(
+                update(department_members)
+                .where(
+                    and_(
+                        department_members.c.dept_id == clean_did,
+                        department_members.c.user_id == clean_uid,
+                    )
+                )
+                .values(member_role=member_role)
+            )
+
+    async def remove_department_member(
+        self, dept_id: str, user_id: str, *, now: datetime | None = None
+    ) -> None:
+        clean_did = _strip_required(dept_id, "dept_id")
+        clean_uid = _strip_required(user_id, "user_id")
+        ref_now = _now_utc(now)
+        if self._engine is None:
+            entry = self._department_members.get((clean_did, clean_uid))
+            if entry is None:
+                raise RecoverableToolError(
+                    "DEPARTMENT_MEMBER_NOT_FOUND", "Target user is not a member of this department."
+                )
+            if entry[0] == "owner":
+                owners = [
+                    uid
+                    for (did, uid), (mrole, _) in self._department_members.items()
+                    if did == clean_did and mrole == "owner"
+                ]
+                if len(owners) <= 1:
+                    raise FailClosedError(
+                        "LAST_DEPARTMENT_OWNER",
+                        "Cannot remove the last owner of a department.",
+                    )
+            del self._department_members[(clean_did, clean_uid)]
+            # Strip department-scoped roles belonging to this department.
+            remaining_rids = [
+                rid
+                for rid in self._user_roles.get(clean_uid, ())
+                if rid in self._roles and self._roles[rid].dept_id != clean_did
+            ]
+            self._user_roles[clean_uid] = remaining_rids
+            user = self._users.get(clean_uid)
+            if user is not None and user.dept_id == clean_did:
+                next_dept = next(
+                    (did for (did, uid) in self._department_members if uid == clean_uid), ""
+                )
+                self._users[clean_uid] = user.model_copy(
+                    update={"dept_id": next_dept, "updated_at": ref_now}
+                )
+            return
+
+        async with self._engine.begin() as conn:
+            # Serialize owner count mutations per department to prevent concurrent last-owner loss.
+            await conn.execute(
+                select(departments.c.id).where(departments.c.id == clean_did).with_for_update()
+            )
+            cur_role = (
+                await conn.execute(
+                    select(department_members.c.member_role).where(
+                        and_(
+                            department_members.c.dept_id == clean_did,
+                            department_members.c.user_id == clean_uid,
+                        )
+                    )
+                )
+            ).scalar_one_or_none()
+            if cur_role is None:
+                raise RecoverableToolError(
+                    "DEPARTMENT_MEMBER_NOT_FOUND", "Target user is not a member of this department."
+                )
+            if cur_role == "owner":
+                owner_count = int(
+                    (
+                        await conn.execute(
+                            select(func.count())
+                            .select_from(department_members)
+                            .where(
+                                and_(
+                                    department_members.c.dept_id == clean_did,
+                                    department_members.c.member_role == "owner",
+                                )
+                            )
+                        )
+                    ).scalar_one()
+                )
+                if owner_count <= 1:
+                    raise FailClosedError(
+                        "LAST_DEPARTMENT_OWNER",
+                        "Cannot remove the last owner of a department.",
+                    )
+            await conn.execute(
+                delete(department_members).where(
+                    and_(
+                        department_members.c.dept_id == clean_did,
+                        department_members.c.user_id == clean_uid,
+                    )
+                )
+            )
+            dept_role_ids = list(
+                (await conn.execute(select(roles.c.id).where(roles.c.dept_id == clean_did)))
+                .scalars()
+                .all()
+            )
+            if dept_role_ids:
+                await conn.execute(
+                    delete(user_roles).where(
+                        and_(
+                            user_roles.c.user_id == clean_uid,
+                            user_roles.c.role_id.in_(dept_role_ids),
+                        )
+                    )
+                )
+            next_dept_pg = (
+                await conn.execute(
+                    select(department_members.c.dept_id)
+                    .where(department_members.c.user_id == clean_uid)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            await conn.execute(
+                update(users)
+                .where(and_(users.c.id == clean_uid, users.c.dept_id == clean_did))
+                .values(dept_id=str(next_dept_pg or ""), updated_at=ref_now)
+            )
+
+    async def get_department_table_grants(self, dept_id: str) -> list[DepartmentTableGrantRecord]:
+        clean_did = _strip_required(dept_id, "dept_id")
+        if self._engine is None:
+            return list(self._department_table_grants.get(clean_did, ()))
+        async with self._engine.connect() as conn:
+            rows = (
+                (
+                    await conn.execute(
+                        select(department_table_grants)
+                        .where(department_table_grants.c.dept_id == clean_did)
+                        .order_by(department_table_grants.c.table_fqn.asc())
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return [_row_to_dept_table_grant(r) for r in rows]
+
+    async def set_department_table_grants(
+        self,
+        dept_id: str,
+        grants: Sequence[DepartmentTableGrantRecord],
+        *,
+        now: datetime | None = None,
+    ) -> list[DepartmentTableGrantRecord]:
+        clean_did = _strip_required(dept_id, "dept_id")
+        dept = await self.get_department(clean_did)
+        if dept is None:
+            raise RecoverableToolError(
+                "DEPARTMENT_NOT_FOUND", f"Department '{clean_did}' does not exist."
+            )
+        ref_now = _now_utc(now)
+        deduped = {g.table_fqn: g for g in grants}
+        if self._engine is None:
+            stored = [
+                deduped[tbl].model_copy(
+                    update={
+                        "id": deduped[tbl].id or str(uuid.uuid4()),
+                        "dept_id": clean_did,
+                        "created_at": deduped[tbl].created_at or ref_now,
+                        "updated_at": ref_now,
+                    }
+                )
+                for tbl in sorted(deduped)
+            ]
+            self._department_table_grants[clean_did] = stored
+            return stored
+
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                delete(department_table_grants).where(
+                    department_table_grants.c.dept_id == clean_did
+                )
+            )
+            for tbl in sorted(deduped):
+                item = deduped[tbl]
+                await conn.execute(
+                    insert(department_table_grants).values(
+                        id=item.id or str(uuid.uuid4()),
+                        dept_id=clean_did,
+                        table_fqn=item.table_fqn,
+                        allowed_columns=list(item.allowed_columns),
+                        pii_columns=list(item.pii_columns),
+                        allow_all_columns=item.allow_all_columns,
+                        created_at=ref_now,
+                        updated_at=ref_now,
+                    )
+                )
+        return await self.get_department_table_grants(clean_did)
+
 
 __all__ = [
     "ChatSessionRecord",
     "ChatTurnRecord",
     "DatasourceAssetSummary",
     "DemoAccountHint",
+    "DepartmentInvitationRecord",
+    "DepartmentMemberDetail",
+    "DepartmentMembershipSummary",
+    "DepartmentRecord",
     "ObjectRowsPayload",
     "ProvenanceEntry",
     "ReportSummaryRecord",

@@ -143,6 +143,17 @@ export interface TableGrantSummary {
   row_filters: RowFilterSummary[];
 }
 
+export type DepartmentMemberRole = "owner" | "admin" | "member";
+
+export interface DepartmentMembershipSummary {
+  dept_id: string;
+  dept_key: string;
+  display_name: string;
+  description: string;
+  member_role: DepartmentMemberRole;
+  joined_at: string;
+}
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -154,6 +165,19 @@ export interface AuthUser {
   status: UserStatus;
   roles: string[];
   table_grants_summary: TableGrantSummary[];
+  departments?: DepartmentMembershipSummary[];
+  managed_departments?: DepartmentMembershipSummary[];
+}
+
+export interface SetupStatusResponse {
+  needs_setup: boolean;
+}
+
+export interface SetupAdminRequest {
+  email: string;
+  display_name: string;
+  password: string;
+  initial_department_name?: string;
 }
 
 export interface DemoAccountHint {
@@ -173,8 +197,9 @@ export interface RegisterRequest {
   email: string;
   display_name: string;
   password: string;
-  requested_dept: string;
-  apply_reason: string;
+  invite_code?: string;
+  requested_dept?: string;
+  apply_reason?: string;
 }
 
 export interface ProvenanceEntry {
@@ -421,6 +446,7 @@ export interface RolePolicyItem {
   role_key: string;
   display_name: string;
   description: string;
+  dept_id?: string | null;
   is_system: boolean;
   table_grants: RoleTableGrantPolicy[];
 }
@@ -499,4 +525,345 @@ export interface PaginatedResponse<T> {
   total: number;
   offset: number;
   limit: number;
+}
+
+// --- Two-Tier Department Governance ---
+
+export interface DepartmentRecord {
+  id: string;
+  dept_key: string;
+  display_name: string;
+  description: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminDepartmentItem extends DepartmentRecord {
+  member_count: number;
+  table_grant_count: number;
+}
+
+export interface MyDepartmentsResponse {
+  active_dept_id: string;
+  items: DepartmentMembershipSummary[];
+}
+
+export interface DepartmentMemberDetail {
+  dept_id: string;
+  user_id: string;
+  email: string;
+  display_name: string;
+  is_admin: boolean;
+  status: UserStatus;
+  member_role: DepartmentMemberRole;
+  joined_at: string;
+  role_ids: string[];
+  roles: string[];
+}
+
+export interface DepartmentInvitationItem {
+  id: string;
+  dept_id: string;
+  code: string;
+  created_by: string;
+  max_uses: number | null;
+  used_count: number;
+  expires_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface DepartmentTableGrantItem {
+  id?: string;
+  dept_id?: string;
+  table_fqn: string;
+  allowed_columns: string[];
+  pii_columns: string[];
+  allow_all_columns: boolean;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface AdminCreateUserRequest {
+  email: string;
+  display_name: string;
+  password: string;
+  dept_id?: string;
+  is_admin?: boolean;
+  role_ids?: string[];
+  rls_scopes?: UserRlsScopeInput[];
+}
+
+export interface RoleUpsertPayload {
+  role_key?: string;
+  display_name: string;
+  description: string;
+  dept_id?: string | null;
+  table_grants: RoleTableGrantPolicy[];
+}
+
+// --- Datasources ---
+
+export type DatasourceDialect = "doris" | "mysql";
+
+export interface DatasourceItem {
+  id: string;
+  name: string;
+  dialect: DatasourceDialect;
+  host: string;
+  port: number;
+  username: string;
+  database: string;
+  has_password: boolean;
+  connect_timeout_sec: number;
+  query_timeout_sec: number;
+  exec_mem_limit_bytes: number;
+  workload_group: string | null;
+  max_partitions: number;
+  max_full_scan_rows: number;
+  is_active: boolean;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface DatasourceUpsertRequest {
+  name: string;
+  dialect: DatasourceDialect;
+  host: string;
+  port: number;
+  username: string;
+  password?: string | null;
+  database: string;
+  connect_timeout_sec?: number;
+  query_timeout_sec?: number;
+  exec_mem_limit_bytes?: number;
+  workload_group?: string | null;
+  max_partitions?: number;
+  max_full_scan_rows?: number;
+  is_active?: boolean;
+}
+
+export interface DatasourceProbeResponse {
+  ok: boolean;
+  dialect: DatasourceDialect;
+  latency_ms: number;
+  table_count: number | null;
+  message: string;
+}
+
+// --- Unified 4-Role Models ---
+
+export type LlmRoleSlot = "default" | "reasoning" | "fast" | "embed" | "judge";
+
+export interface ModelSlotSummary {
+  role_key: LlmRoleSlot;
+  enabled: boolean;
+  base_url: string | null;
+  model: string | null;
+  has_api_key: boolean;
+  api_key_preview: string | null;
+  timeout_sec: number | null;
+  max_retries: number | null;
+  source: "db" | "env" | "unset";
+  effective_enabled: boolean;
+  effective_base_url: string | null;
+  effective_model: string | null;
+  effective_has_api_key: boolean;
+  updated_by: string;
+  updated_at: string | null;
+}
+
+export interface EmbedIndexStatus {
+  indexed_models: string[];
+  total_vectors: number;
+  active_embed_model: string | null;
+  embed_rebuild_recommended: boolean;
+}
+
+export interface ModelsConfigResponse {
+  slots: ModelSlotSummary[];
+  embed_index_status: EmbedIndexStatus;
+  embed_rebuild_recommended: boolean;
+}
+
+export interface ModelSlotInputPayload {
+  role_key: LlmRoleSlot;
+  enabled: boolean;
+  base_url?: string | null;
+  api_key?: string | null;
+  clear_api_key?: boolean;
+  model?: string | null;
+  timeout_sec?: number | null;
+  max_retries?: number | null;
+}
+
+export interface ModelProbeResponse {
+  ok: boolean;
+  role: string;
+  model: string | null;
+  latency_ms: number;
+  dimensions: number | null;
+  message: string;
+}
+
+// --- Semantic Catalog Governance ---
+
+export type SemanticStatus = "draft" | "certified" | "incompatible" | "deprecated";
+
+export interface SemanticColumnItem {
+  id?: string;
+  table_id?: string;
+  column_name: string;
+  data_type: string;
+  logical_type: LogicalDataType;
+  description: string;
+  synonyms: string[];
+  additivity: Additivity;
+  is_nullable: boolean;
+  is_primary_key: boolean;
+  is_partition_key: boolean;
+  is_time_column: boolean;
+  is_pii: boolean;
+  is_forbidden: boolean;
+  distinct_ratio?: number | null;
+  date_format?: string | null;
+  sample_values?: string[];
+  ordinal_position?: number;
+  status: SemanticStatus;
+}
+
+export interface SemanticTableFull {
+  id?: string;
+  datasource_id: string;
+  dialect: string;
+  table_fqn: string;
+  display_name: string;
+  description: string;
+  synonyms: string[];
+  table_role: "fact" | "dimension";
+  storage_model?: string | null;
+  primary_key: string[];
+  partition_column: string | null;
+  partition_format: "date" | "int_yyyymmdd";
+  max_partition_span_days: number | null;
+  required_filters?: RowFilterSummary[];
+  time_columns?: string[];
+  row_count_estimate?: number | null;
+  schema_fingerprint?: string;
+  status: SemanticStatus;
+  semantic_version?: string;
+  metadata_json: Record<string, unknown>;
+  columns: SemanticColumnItem[];
+}
+
+export interface MetricRouteItem {
+  table_fqn: string;
+  priority: number;
+  expression: string;
+  grain?: string[];
+  filters?: RowFilterSummary[];
+  notes: string;
+}
+
+export interface SemanticMetricItem {
+  id?: string;
+  name: string;
+  display_name: string;
+  description: string;
+  synonyms: string[];
+  expression: string;
+  additivity: Additivity;
+  unit: string | null;
+  routes: MetricRouteItem[];
+  required_dimensions?: string[];
+  default_filters?: RowFilterSummary[];
+  domain: string | null;
+  status: SemanticStatus;
+  semantic_version?: string;
+}
+
+export interface SemanticTermItem {
+  id?: string;
+  name: string;
+  display_name: string;
+  description: string;
+  synonyms: string[];
+  related_tables: string[];
+  related_columns: string[];
+  domain: string | null;
+  status: SemanticStatus;
+  semantic_version?: string;
+}
+
+export interface SemanticRuleItem {
+  id?: string;
+  rule_key: string;
+  name: string;
+  description: string;
+  rule_type: string;
+  rule_body: string;
+  applies_to_tables: string[];
+  applies_to_metrics: string[];
+  severity: "info" | "warning" | "error";
+  status: "active" | "inactive" | "deprecated";
+  semantic_version?: string;
+}
+
+export interface SemanticFewShotItem {
+  id?: string;
+  question: string;
+  sql: string;
+  dialect: string;
+  referenced_tables: string[];
+  referenced_metrics: string[];
+  notes: string;
+  status: SemanticStatus;
+  semantic_version?: string;
+}
+
+export interface ValueAnchorItem {
+  id?: string;
+  table_id?: string;
+  table_fqn: string;
+  column_name: string;
+  raw_value: string;
+  normalized_value?: string;
+  display_label: string | null;
+  frequency: number;
+}
+
+export interface SemanticBundlePayload {
+  semantic_version: string;
+  tables: SemanticTableFull[];
+  terms: SemanticTermItem[];
+  metrics: SemanticMetricItem[];
+  rules: SemanticRuleItem[];
+  events?: Record<string, unknown>[];
+  value_anchors: ValueAnchorItem[];
+  fewshots: SemanticFewShotItem[];
+}
+
+export interface DraftDatasourceResponse {
+  datasource_id: string;
+  tables_drafted: number;
+  columns_drafted: number;
+  value_anchors_upserted: number;
+  drifted_tables: number;
+  errors: string[];
+}
+
+export interface SemanticImportResponse {
+  dry_run: boolean;
+  counts: Record<string, number>;
+  warnings: string[];
+  embedding_result?: RebuildEmbeddingsResponse | null;
+}
+
+export interface RebuildEmbeddingsResponse {
+  model_name: string;
+  dimensions: number;
+  indexed: number;
+  skipped: number;
+  total: number;
 }

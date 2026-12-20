@@ -61,6 +61,16 @@ STEP4_TABLES = frozenset(
     }
 )
 
+STEP5_GOVERNANCE_TABLES = frozenset(
+    {
+        "departments",
+        "department_members",
+        "department_invitations",
+        "department_table_grants",
+        "llm_model_configs",
+    }
+)
+
 
 def _index_columns(table: Table) -> dict[str, tuple[str, ...]]:
     return {str(idx.name): tuple(col.name for col in idx.columns) for idx in table.indexes}
@@ -78,18 +88,18 @@ def _foreign_keys(table: Table) -> dict[str, tuple[str, str | None]]:
     return {fk.parent.name: (fk.target_fullname, fk.ondelete) for fk in table.foreign_keys}
 
 
-def test_metadata_contains_all_23_tables_and_exports_step4_tables() -> None:
-    expected = FOUNDATION_TABLES | STEP4_TABLES
-    assert len(expected) == 23
+def test_metadata_contains_all_28_tables_and_exports_governance_tables() -> None:
+    expected = FOUNDATION_TABLES | STEP4_TABLES | STEP5_GOVERNANCE_TABLES
+    assert len(expected) == 28
     assert frozenset(METADATA.tables.keys()) == expected
 
-    for name in STEP4_TABLES:
+    for name in STEP4_TABLES | STEP5_GOVERNANCE_TABLES:
         assert name in db_tables.__all__
         assert name in db_pkg.__all__
         assert getattr(db_tables, name) is METADATA.tables[name]
         assert getattr(db_pkg, name) is METADATA.tables[name]
 
-    for table_name in STEP4_TABLES:
+    for table_name in STEP4_TABLES | STEP5_GOVERNANCE_TABLES:
         table = METADATA.tables[table_name]
         for col in table.columns:
             if isinstance(col.type, DateTime):
@@ -147,6 +157,7 @@ def test_auth_and_rbac_table_columns_constraints_and_indexes() -> None:
         "role_key",
         "display_name",
         "description",
+        "dept_id",
         "is_system",
         "created_at",
         "updated_at",
@@ -270,7 +281,11 @@ def test_alembic_migration_chain_and_offline_ddl_round_trip() -> None:
     script = ScriptDirectory.from_config(cfg)
 
     heads = script.get_heads()
-    assert heads == ["0002_auth_rbac_and_workbench"]
+    assert heads == ["0003_governance_and_llm_config"]
+
+    rev_0003 = script.get_revision("0003_governance_and_llm_config")
+    assert rev_0003 is not None
+    assert rev_0003.down_revision == "0002_auth_rbac_and_workbench"
 
     rev_0002 = script.get_revision("0002_auth_rbac_and_workbench")
     assert rev_0002 is not None

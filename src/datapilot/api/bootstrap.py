@@ -84,6 +84,11 @@ async def ensure_default_roles(
     ensured: dict[str, RoleWithGrants] = {}
     for role_key, display_name, description in DEFAULT_ROLE_SPECS:
         grants = table_grants_by_role.get(role_key) if table_grants_by_role is not None else None
+        if grants is None:
+            existing = await store.get_role_by_key(role_key)
+            if existing is not None:
+                ensured[role_key] = existing
+                continue
         ensured[role_key] = await store.upsert_role(
             role_key=role_key,
             display_name=display_name,

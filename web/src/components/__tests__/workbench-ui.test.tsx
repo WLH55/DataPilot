@@ -310,7 +310,7 @@ describe("Web Workbench UI components", () => {
     expect(screen.getByRole("link", { name: /管理后台/ })).toHaveAttribute("href", "/admin");
   });
 
-  it("renders AdminConsole 3 tabs, approves pending user with RLS scopes, and inspects role policies & read-only datasources", async () => {
+  it("renders 6-module AdminConsole for super-admin, switches to Users & Roles, and scopes department-admin view", async () => {
     const pendingUser: AdminUserItem = {
       id: "u-pending",
       email: "newbie@company.com",
@@ -346,6 +346,25 @@ describe("Web Workbench UI components", () => {
       },
     ];
 
+    vi.spyOn(api, "listDatasources").mockResolvedValue([
+      {
+        id: "ds-1",
+        name: "Doris 生产数仓",
+        dialect: "doris",
+        host: "127.0.0.1",
+        port: 19030,
+        username: "ro_analyst",
+        database: "analytics",
+        has_password: true,
+        connect_timeout_sec: 10,
+        query_timeout_sec: 30,
+        exec_mem_limit_bytes: 2147483648,
+        workload_group: null,
+        max_partitions: 90,
+        max_full_scan_rows: 1000000,
+        is_active: true,
+      },
+    ]);
     vi.spyOn(api, "listAdminRoles").mockResolvedValue(rolesFixture);
     vi.spyOn(api, "listAdminUsers").mockResolvedValue({
       items: [pendingUser],
@@ -353,53 +372,41 @@ describe("Web Workbench UI components", () => {
       offset: 0,
       limit: 100,
     });
+    vi.spyOn(api, "getSemanticCatalog").mockResolvedValue({
+      semantic_version: "v1",
+      tables: [],
+      terms: [],
+      metrics: [],
+      rules: [],
+      value_anchors: [],
+      fewshots: [],
+    });
     const approveSpy = vi.spyOn(api, "approveAdminUser").mockResolvedValue({
       ...pendingUser,
       status: "active",
       dept_id: "growth",
       roles: ["growth_analyst"],
     });
-    vi.spyOn(api, "listAdminSqlAudit").mockResolvedValue({
-      items: [],
-      total: 0,
-      offset: 0,
-      limit: 20,
-    });
-    vi.spyOn(api, "listAdminDatasources").mockResolvedValue({
-      items: [
-        {
-          id: "ds-1",
-          name: "Doris 生产数仓",
-          dialect: "doris",
-          host: "127.0.0.1",
-          port: 19030,
-          username: "ro_analyst",
-          database: "analytics",
-          query_timeout_sec: 30,
-          max_partitions: 90,
-          max_full_scan_rows: 1000000,
-          is_active: true,
-        },
-      ],
-      total: 1,
-      offset: 0,
-      limit: 100,
-    });
 
-    render(
+    const { unmount } = render(
       <AdminConsole
         currentUser={{ ...sampleUser, is_admin: true }}
         onLogout={vi.fn().mockResolvedValue(undefined)}
       />,
     );
 
-    // Tab 1: pending user appears -> open approval drawer and approve
+    await waitFor(() => {
+      expect(screen.getByText("Doris 生产数仓")).toBeInTheDocument();
+    });
+    expect(screen.getByText(/127\.0\.0\.1:19030/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "用户与角色权限" }));
     await waitFor(() => {
       expect(screen.getByText("陈晨")).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole("button", { name: "审批配置" }));
+    fireEvent.click(screen.getByRole("button", { name: "配置权限" }));
     fireEvent.click(screen.getByLabelText(/增长分析师/));
-    fireEvent.click(screen.getByRole("button", { name: "通过审批并生效" }));
+    fireEvent.click(screen.getByRole("button", { name: "审批并保存" }));
 
     await waitFor(() => {
       expect(approveSpy).toHaveBeenCalledWith(
@@ -411,19 +418,36 @@ describe("Web Workbench UI components", () => {
       );
     });
 
-    // Tab 2: role PII & required RLS badges
-    fireEvent.click(screen.getByRole("button", { name: /角色与表列策略/ }));
+    fireEvent.click(screen.getByRole("button", { name: /角色与表列权限/ }));
     expect(screen.getByText("analytics.fact_ads")).toBeInTheDocument();
-    expect(screen.getByText("user_email")).toBeInTheDocument();
-    expect(screen.getAllByText("country")).toHaveLength(2);
+    unmount();
 
-    // Tab 3: read-only datasources without password
-    fireEvent.click(screen.getByRole("button", { name: /只读审计与资产状态/ }));
-    fireEvent.click(screen.getByRole("button", { name: /数据源连接/ }));
-    await waitFor(() => {
-      expect(screen.getByText("Doris 生产数仓")).toBeInTheDocument();
-    });
-    expect(screen.getByText("127.0.0.1:19030")).toBeInTheDocument();
+    vi.spyOn(api, "listDepartmentMembers").mockResolvedValue([]);
+    vi.spyOn(api, "listDepartmentInvitations").mockResolvedValue([]);
+    vi.spyOn(api, "listDepartmentRoles").mockResolvedValue([]);
+    vi.spyOn(api, "listDepartmentTableGrants").mockResolvedValue([]);
+    render(
+      <AdminConsole
+        currentUser={{
+          ...sampleUser,
+          is_admin: false,
+          managed_departments: [
+            {
+              dept_id: "growth",
+              dept_key: "growth",
+              display_name: "增长部",
+              description: "",
+              member_role: "owner",
+              joined_at: "2026-12-20T00:00:00Z",
+            },
+          ],
+        }}
+        onLogout={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByText("DataPilot 部门管理台")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "数据源管理" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "模型配置" })).not.toBeInTheDocument();
   });
 
   it("rejects protocol-relative //evil.com and javascript: links in MarkdownRenderer while allowing https and relative paths (M1)", () => {

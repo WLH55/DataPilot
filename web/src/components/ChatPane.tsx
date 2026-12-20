@@ -978,6 +978,16 @@ export function ChatPane({
       <main className="flex h-full min-w-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 py-10">
         <div className="w-full max-w-2xl space-y-6">
           <div className="text-center">
+            {user.table_grants_summary.length === 0 ? (
+              <div className="mb-4 rounded-xl border border-amber-200 bg-[var(--warn-bg)] px-4 py-3 text-left text-xs text-amber-950">
+                <div className="font-semibold">当前账号尚未获分配数据表权限（零信任保护）</div>
+                <p className="mt-1 text-amber-900">
+                  活跃部门：<span className="font-mono">{user.dept_id || "尚未加入部门"}</span>
+                  。您可以点击左侧栏「部门」自建部门或输入邀请码加入团队，并联系部门管理员或平台超管为您分配角色与数据表权限。
+                </p>
+              </div>
+            ) : null}
+
             <button
               type="button"
               onClick={onOpenPermissions}

@@ -64,8 +64,8 @@
 | :--- | :--- | :--- | :--- |
 | **Step 1** | `data-execution-and-guardrails` | `src/datapilot/data/`：5 层 SQL AST 护栏 + Doris/MySQL 只读适配器 + Zstd Parquet + 瞬时 `:memory:` DuckDB + 0-Token 数字溯源 | 已完成并提交 |
 | **Step 2** | `db-semantic-and-llm-foundation` | `deploy/` PG 17 + `db/` + `observability/` + `llm/` + `semantic/` + `skills/` + `memory/` | 已完成并提交 |
-| **Step 3** | `agent-core-orchestrator` | `src/datapilot/agent/`：LangGraph 内核 + PG 断点续传 + 60% 三级上下文减负 + 5 类硬刹车 + 7 个原子工具 + Fast/Deep 策略 + HITL 大纲确认 + 独立 `Self-Judge` | 已完成并提交 |
-| **Step 4** | `api-and-web-workbench` | `src/datapilot/api/`（FastAPI REST/SSE + 认证审批 + RBAC/RLS）+ `web/`（Next.js + ECharts 自适应分屏报告工作台 + 0ms 切图 + 历史报告快照 + 管理员页） | 设计定稿，待提议开发 |
+| **Step 3** | `agent-core-orchestrator` | `src/datapilot/agent/`：LangGraph 内核 + PG 断点续传 + 60% 三级上下文减负 + 6+1 硬刹车 + 7 个原子工具 + Fast/Deep 策略 + HITL 大纲确认 + 独立 `Self-Judge` | 已完成并提交 |
+| **Step 4** | `api-and-web-workbench` | `src/datapilot/api/`（FastAPI REST/SSE + 认证审批 + RBAC/RLS）+ `web/`（Next.js + ECharts 自适应分屏报告工作台 + 0ms 切图 + 历史报告快照 + 管理员页） | 已完成并提交 |
 
 ---
 
@@ -186,7 +186,7 @@ Step 1 完成了“安全取数和算数的手脚（`data/`）”，Step 2 补�
 
 | 模块 | 代码目录 | 核心职责 |
 | :--- | :--- | :--- |
-| **1. 系统单库底座与审计** | [`deploy/docker-compose.yml`](../deploy/docker-compose.yml)、[`src/datapilot/db/`](../src/datapilot/db/__init__.py)、[`src/datapilot/observability/`](../src/datapilot/observability/__init__.py) | 单机 PG 17（`pgvector` + `pg_trgm`）、SQLAlchemy 2.0 Core + `psycopg3` + Alembic 15 张表、数据源密码加密落库、标准 OTel 埋点与 PG 审计表 |
+| **1. 系统单库底座与审计** | [`deploy/docker-compose.yml`](../deploy/docker-compose.yml)、[`src/datapilot/db/`](../src/datapilot/db/__init__.py)、[`src/datapilot/observability/`](../src/datapilot/observability/__init__.py) | 单机 PG 17（`pgvector` + `pg_trgm`）、SQLAlchemy 2.0 Core + `psycopg3` + Alembic `0001` 15 张表（Step 4 叠加 `0002` 后全库共 23 张表）、数据源密码加密落库、标准 OTel 埋点与 PG 审计表 |
 | **2. 四角色模型网关与预算** | [`src/datapilot/llm/`](../src/datapilot/llm/__init__.py) | 单默认配置兜底 + 4 角色按需覆盖（`Embed` 严格显式开启）、`tenacity` 瞬时故障重试、`tiktoken` 真 Token 计算与 60% 折叠水位 |
 | **3. 通用语义层与双层 Skills** | [`src/datapilot/semantic/`](../src/datapilot/semantic/__init__.py)、[`skills/charts/`](../skills/charts/)、[`skills/analysis/`](../skills/analysis/) | 通用 Doris/MySQL DDL 轻量起草器、PG 存储与 YAML/JSON 导入、分桶同 ID RRF 混合检索、`check_answerable` 门卫、双层纯数据 `SkillRegistry` |
 | **4. 血缘记忆与显式偏好** | [`src/datapilot/memory/`](../src/datapilot/memory/__init__.py) | `DataObject` 局部 DAG 复用/失效（24h TTL + 跨天标脏）、显式 `propose -> confirm -> supersede` 偏好、90 天休眠、红线命名空间拦截 |
@@ -315,13 +315,13 @@ RRF（倒数排名融合 $\sum \frac{1}{k + \text{rank}}$）**只对同一类 ID
 
 | 表名 | 分组 | 核心字段 | 作用 |
 | :--- | :--- | :--- | :--- |
-| **`audit_traces`**<br>（1 次提问 = 1 行主账） | 身份与模式 | `trace_id`(PK), `session_id`, `user_id`, `role`, `department_id`, `policy_mode` | 定位调用人、会话与快/深模式 |
-| | 门卫与状态 | `question_text`, `answerable_score`, `status`(`ok`/`refused`/`error`/`interrupted`), `error_code` | 追踪拒答率、异常与中断 |
-| | 召回与成本 | `retrieved_assets`(JSONB), `llm_tokens_in`, `llm_tokens_out`, `model_roles_used`, `latency_ms`, `retrieval_ms`, `warehouse_ms`, `span_summary`, `created_at` | 复盘召回上下文、Token 成本与耗时瓶颈 |
-| **`sql_audit_logs`**<br>（每次过护栏/查库 = 1 行，含被拦记录） | 关联与引擎 | `id`(PK), `trace_id`(索引), `step_index`, `user_id`, `role`, `datasource_id`, `engine` | 归属哪次请求第几步、打向哪个引擎 |
+| **`audit_traces`**<br>（1 次提问 = 1 行主账） | 身份与模式 | `trace_id`(PK), `session_id`, `user_id`, `dept_id`, `mode` | 定位调用人、会话、部门与快/深模式 |
+| | 提问与状态 | `request_text`, `status`(`ok`/`refused`/`error`/`interrupted`), `error_code` | 追踪提问原文、拒答率、异常与中断 |
+| | 成本与链路 | `total_tokens`, `prompt_tokens`, `completion_tokens`, `latency_ms`, `spans_json`(JSONB), `metadata_json`(JSONB), `started_at`, `finished_at` | 复盘 Token 成本、耗时、Span 轨迹与检索元数据 |
+| **`sql_audit_logs`**<br>（每次过护栏/查库 = 1 行，含被拦记录） | 关联与方言 | `id`(PK), `trace_id`(索引), `session_id`, `user_id`, `datasource_id`, `dialect` | 归属哪次请求/会话、打向哪个数据源与方言 |
 | | 改写前后 SQL | `raw_sql`, `rewritten_sql` | 原始 SQL vs 套完 RLS 子查询后的实际执行 SQL |
-| | 权限与裁决 | `tables_accessed`(JSONB), `rls_applied`, `rls_policy_hash`, `decision`(`allowed`/`blocked_fail_closed`/`blocked_recoverable`/`timeout`/`error`), `block_gate`, `block_code` | 合规审计“谁查了什么、RLS 是否生效、哪关拦了什么错” |
-| | 产出与耗时 | `row_count`, `obj_id`, `exec_ms`, `created_at` | 关联落盘 Parquet 与执行耗时 |
+| | 权限与裁决 | `accessed_tables`(JSONB), `rls_rewritten`, `decision`(`allowed`/`blocked_fail_closed`/`blocked_recoverable`/`timeout`/`error`), `block_gate`, `block_code`, `error_message` | 合规审计“谁查了什么、RLS 是否生效、哪关拦了什么错” |
+| | 产出与耗时 | `row_count`, `elapsed_ms`, `created_at` | 追踪返回行数与执行耗时 |
 
 ---
 

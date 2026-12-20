@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   AlertTriangle,
   BarChart3,
+  Building2,
   Check,
   Database,
   FileBarChart2,
@@ -50,6 +51,7 @@ interface WorkbenchSidebarProps {
   onLogout: () => Promise<void>;
   permissionsModalOpen: boolean;
   onPermissionsModalOpenChange: (open: boolean) => void;
+  onOpenDepartments?: () => void;
 }
 
 function formatShortDate(iso: string): string {
@@ -103,6 +105,7 @@ export function WorkbenchSidebar({
   onLogout,
   permissionsModalOpen,
   onPermissionsModalOpenChange,
+  onOpenDepartments,
 }: WorkbenchSidebarProps) {
   const [activeTab, setActiveTab] = useState<"sessions" | "reports">("sessions");
   const [preferencesOpen, setPreferencesOpen] = useState(false);
@@ -389,10 +392,10 @@ export function WorkbenchSidebar({
               >
                 <Sliders className="h-4 w-4" />
               </button>
-              {user.is_admin ? (
+              {user.is_admin || (user.managed_departments?.length ?? 0) > 0 ? (
                 <Link
                   href="/admin"
-                  title="管理员后台"
+                  title={user.is_admin ? "管理后台" : "部门管理"}
                   className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--accent-primary)]"
                 >
                   <Settings2 className="h-4 w-4" />
@@ -446,13 +449,25 @@ export function WorkbenchSidebar({
                   ) : null}
                 </button>
 
-                {user.is_admin ? (
+                {onOpenDepartments ? (
+                  <button
+                    type="button"
+                    onClick={onOpenDepartments}
+                    title="切换或创建部门"
+                    className="flex items-center justify-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-teal-600/30 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-primary)]"
+                  >
+                    <Building2 className="h-3.5 w-3.5" />
+                    <span>部门</span>
+                  </button>
+                ) : null}
+
+                {user.is_admin || (user.managed_departments?.length ?? 0) > 0 ? (
                   <Link
                     href="/admin"
                     className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-medium text-[var(--accent-primary)] transition hover:border-teal-600/30 hover:bg-[var(--accent-soft)]"
                   >
                     <Settings2 className="h-3.5 w-3.5" />
-                    <span>管理后台</span>
+                    <span>{user.is_admin ? "管理后台" : "部门管理"}</span>
                   </Link>
                 ) : null}
 

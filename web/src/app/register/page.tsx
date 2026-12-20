@@ -1,40 +1,48 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { AlertCircle, Eye, EyeOff, Loader2, UserPlus } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { AlertCircle, Eye, EyeOff, KeyRound, Loader2, UserPlus } from "lucide-react";
 import { AuthShell } from "@/components/AuthShell";
 import { api, ApiError } from "@/lib/api";
 
-const COMMON_DEPTS = [
-  { key: "growth", label: "增长投放 (growth)" },
-  { key: "subscription", label: "会员订阅 (subscription)" },
-  { key: "product", label: "产品分析 (product)" },
-  { key: "finance", label: "财务经营 (finance)" },
-];
-
-export default function RegisterPage() {
+function RegisterFormContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const initialInvite = searchParams.get("invite") ?? "";
+
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [inviteCode, setInviteCode] = useState(initialInvite);
   const [showPassword, setShowPassword] = useState(false);
-  const [requestedDept, setRequestedDept] = useState("");
-  const [applyReason, setApplyReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api
+      .getSetupStatus(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted && res.needs_setup) {
+          router.replace("/setup");
+        }
+      })
+      .catch(() => {
+        // Ignore transient status check failure.
+      });
+    return () => controller.abort();
+  }, [router]);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const cleanedEmail = email.trim();
     const cleanedName = displayName.trim();
-    const cleanedDept = requestedDept.trim();
-    const cleanedReason = applyReason.trim();
 
-    if (!cleanedEmail || !cleanedName || !cleanedDept || !cleanedReason) {
-      setErrorMessage("请完整填写邮箱、姓名、申请部门及申请原因。");
+    if (!cleanedEmail || !cleanedName) {
+      setErrorMessage("请完整填写工作邮箱与姓名。");
       return;
     }
     if (password.length < 8 || password.length > 128) {
@@ -49,24 +57,18 @@ export default function RegisterPage() {
     setSubmitting(true);
     setErrorMessage(null);
     try {
-      const created = await api.register({
+      await api.register({
         email: cleanedEmail,
         display_name: cleanedName,
         password,
-        requested_dept: cleanedDept,
-        apply_reason: cleanedReason,
+        invite_code: inviteCode.trim() || undefined,
       });
-
-      const params = new URLSearchParams({
-        registered: "1",
-        email: created.email || cleanedEmail,
-      });
-      router.replace(`/login?${params.toString()}`);
+      router.replace("/");
     } catch (err) {
       if (err instanceof ApiError) {
-        setErrorMessage(err.message || "提交注册申请失败，请检查输入信息。");
+        setErrorMessage(err.message || "注册失败，请检查输入信息。");
       } else {
-        setErrorMessage("网络异常，暂时无法提交申请，请稍后重试。");
+        setErrorMessage("网络异常，暂时无法完成注册，请稍后重试。");
       }
     } finally {
       setSubmitting(false);
@@ -75,8 +77,8 @@ export default function RegisterPage() {
 
   return (
     <AuthShell
-      title="申请工作台账号"
-      subtitle="新注册账号默认为待审批状态且零数据权限，需经管理员分配角色与行级范围（RLS）后生效。"
+      title="注册 DataPilot 账号"
+      subtitle="注册后立即进入工作台：可随时创建部门邀请同事，或填入邀请码直接加入团队（数据表权限默认零信任，由管理员按角色授权）。"
       maxWidthClass="max-w-[490px]"
       footer={
         <>
@@ -196,53 +198,19 @@ export default function RegisterPage() {
 
         <div>
           <label
-            htmlFor="reg-dept"
-            className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]"
+            htmlFor="reg-invite"
+            className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]"
           >
-            申请所属部门
+            <KeyRound className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <span>部门邀请码（可选）</span>
           </label>
           <input
-            id="reg-dept"
+            id="reg-invite"
             type="text"
-            required
-            value={requestedDept}
-            onChange={(e) => setRequestedDept(e.target.value)}
-            placeholder="例如：growth / subscription / product"
+            value={inviteCode}
+            onChange={(e) => setInviteCode(e.target.value)}
+            placeholder="例如：dp-xxxxxxxx（无邀请码可留空，登录后可自建部门）"
             className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:ring-2 focus:ring-teal-600/15"
-          />
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {COMMON_DEPTS.map((dept) => (
-              <button
-                key={dept.key}
-                type="button"
-                onClick={() => setRequestedDept(dept.key)}
-                className={`rounded-lg border px-2 py-1 text-[11px] transition ${
-                  requestedDept === dept.key
-                    ? "border-[var(--accent-primary)] bg-[var(--accent-soft)] font-medium text-[var(--accent-primary)]"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
-                }`}
-              >
-                {dept.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div>
-          <label
-            htmlFor="reg-reason"
-            className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]"
-          >
-            申请理由与数据范围说明
-          </label>
-          <textarea
-            id="reg-reason"
-            rows={3}
-            required
-            value={applyReason}
-            onChange={(e) => setApplyReason(e.target.value)}
-            placeholder="例如：负责美国区 Google 投放效果分析，需查询广告投放明细与 ROAS 指标。"
-            className="w-full resize-none rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:ring-2 focus:ring-teal-600/15"
           />
         </div>
 
@@ -251,14 +219,25 @@ export default function RegisterPage() {
           disabled={submitting}
           className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] px-4 py-2.5 text-sm font-medium text-white shadow-xs transition hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {submitting ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <UserPlus className="h-4 w-4" />
-          )}
-          <span>{submitting ? "正在提交申请..." : "提交注册申请"}</span>
+          {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}
+          <span>{submitting ? "正在创建账号..." : "完成注册并进入工作台"}</span>
         </button>
       </form>
     </AuthShell>
+  );
+}
+
+export default function RegisterPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] text-sm text-[var(--text-muted)]">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin text-[var(--accent-primary)]" />
+          <span>正在加载注册页...</span>
+        </div>
+      }
+    >
+      <RegisterFormContent />
+    </Suspense>
   );
 }

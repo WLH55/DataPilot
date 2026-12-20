@@ -670,7 +670,7 @@ async def test_auth_csrf_pending_approval_instant_activation_and_logout(tmp_path
         assert bad_origin.status_code == 403
         assert bad_origin.json()["detail"]["code"] == "CSRF_VALIDATION_FAILED"
 
-        # 2. Successful self-registration -> pending_approval, zero grants, no password leak.
+        # 2. Successful self-registration -> active immediately with zero grants, no password leak.
         reg = await user_client.post(
             "/api/v1/auth/register",
             json={
@@ -685,7 +685,7 @@ async def test_auth_csrf_pending_approval_instant_activation_and_logout(tmp_path
         assert reg.status_code == 201
         reg_body = reg.json()
         assert reg_body["email"] == "alice@example.com"
-        assert reg_body["status"] == "pending_approval"
+        assert reg_body["status"] == "active"
         assert reg_body["is_admin"] is False
         assert reg_body["roles"] == []
         assert reg_body["table_grants_summary"] == []
@@ -707,7 +707,7 @@ async def test_auth_csrf_pending_approval_instant_activation_and_logout(tmp_path
         assert dup.status_code == 409
         assert dup.json()["detail"]["code"] == "EMAIL_ALREADY_EXISTS"
 
-        # 3. Pending user login issues HttpOnly cookie WITHOUT raw token in body.
+        # 3. Login issues HttpOnly cookie WITHOUT raw token in body.
         login = await user_client.post(
             "/api/v1/auth/login",
             json={"email": "alice@example.com", "password": _TEST_PASS},
@@ -731,27 +731,44 @@ async def test_auth_csrf_pending_approval_instant_activation_and_logout(tmp_path
             )
             assert bearer_res.status_code == 401
 
-        # 4. Pending user can view /me, but is blocked (403 ACCOUNT_NOT_ACTIVE) on workbench/admin.
-        me_pending = await user_client.get("/api/v1/auth/me")
-        assert me_pending.status_code == 200
-        assert me_pending.json()["status"] == "pending_approval"
-
-        for method, path, payload in (
-            ("GET", "/api/v1/sessions", None),
-            ("GET", "/api/v1/reports", None),
-            ("GET", "/api/v1/preferences", None),
-            ("GET", "/api/v1/catalog/summary", None),
-            ("POST", "/api/v1/chat/stream", {"question": "看花费", "mode": "fast"}),
-            ("GET", "/api/v1/admin/users", None),
-        ):
-            res = await user_client.request(
-                method,
-                path,
-                json=payload,
-                headers=CSRF_HEADERS if method == "POST" else None,
+        # 4. Legacy pending_approval account can view /me, but is blocked (403 ACCOUNT_NOT_ACTIVE).
+        pending_user = await app.state.runtime.store.create_user(
+            email="legacy_pending@example.com",
+            display_name="Legacy Pending",
+            password_hash=hash_password(_TEST_PASS),
+            status="pending_approval",
+        )
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as pending_client:
+            p_login = await pending_client.post(
+                "/api/v1/auth/login",
+                json={"email": "legacy_pending@example.com", "password": _TEST_PASS},
+                headers=CSRF_HEADERS,
             )
-            assert res.status_code == 403, f"Expected 403 on {method} {path}, got {res.status_code}"
-            assert res.json()["detail"]["code"] == "ACCOUNT_NOT_ACTIVE"
+            assert p_login.status_code == 200
+            me_pending = await pending_client.get("/api/v1/auth/me")
+            assert me_pending.status_code == 200
+            assert me_pending.json()["status"] == "pending_approval"
+
+            for method, path, payload in (
+                ("GET", "/api/v1/sessions", None),
+                ("GET", "/api/v1/reports", None),
+                ("GET", "/api/v1/preferences", None),
+                ("GET", "/api/v1/catalog/summary", None),
+                ("POST", "/api/v1/chat/stream", {"question": "看花费", "mode": "fast"}),
+                ("GET", "/api/v1/admin/users", None),
+            ):
+                res = await pending_client.request(
+                    method,
+                    path,
+                    json=payload,
+                    headers=CSRF_HEADERS if method == "POST" else None,
+                )
+                assert res.status_code == 403, (
+                    f"Expected 403 on {method} {path}, got {res.status_code}"
+                )
+                assert res.json()["detail"]["code"] == "ACCOUNT_NOT_ACTIVE"
 
         # 5. Admin logs in, inspects roles/pending users, and approves Alice with US RLS.
         admin_login = await admin_client.post(
@@ -764,7 +781,7 @@ async def test_auth_csrf_pending_approval_instant_activation_and_logout(tmp_path
         pending_list = await admin_client.get("/api/v1/admin/users?status=pending_approval")
         assert pending_list.status_code == 200
         assert pending_list.json()["total"] == 1
-        assert pending_list.json()["items"][0]["id"] == alice_id
+        assert pending_list.json()["items"][0]["id"] == pending_user.id
 
         roles_res = await admin_client.get("/api/v1/admin/roles")
         assert roles_res.status_code == 200

@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 
+from datapilot.api.auth import hash_password, normalize_email
 from datapilot.api.deps import (
     WorkbenchRuntime,
     get_runtime,
@@ -15,18 +16,25 @@ from datapilot.api.deps import (
     require_csrf,
 )
 from datapilot.api.rbac import (
+    DepartmentTableGrantRecord,
     RlsScopeInput,
     RowFilterSummary,
     UserRecord,
     UserRlsScopeRecord,
     UserStatus,
 )
+from datapilot.api.routes_departments import (
+    DepartmentTableGrantItemResponse,
+    RoleTableGrantInput,
+)
 from datapilot.api.store import (
     DatasourceAssetSummary,
+    DepartmentRecord,
     RoleWithGrants,
     SemanticTableAssetSummary,
     WorkbenchStore,
 )
+from datapilot.core.errors import FailClosedError
 from datapilot.core.security import FilterScalar
 from datapilot.observability.audit import AuditTraceRecord, SqlAuditRecord
 
@@ -147,8 +155,97 @@ class RolePolicyItemResponse(BaseModel):
     role_key: str
     display_name: str
     description: str
+    dept_id: str | None = None
     is_system: bool
     table_grants: list[RoleTableGrantPolicyResponse]
+
+
+class AdminCreateUserRequest(BaseModel):
+    """Super-admin direct user creation payload."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=254)
+    display_name: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=8, max_length=128)
+    dept_id: str = Field(default="", max_length=120)
+    is_admin: bool = False
+    role_ids: list[str] = Field(default_factory=list)
+    rls_scopes: list[RlsScopeInput] = Field(default_factory=list)
+
+
+class AdminResetPasswordRequest(BaseModel):
+    """Super-admin password reset payload."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class AdminRoleCreateRequest(BaseModel):
+    """Super-admin role creation payload (global or department-scoped)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role_key: str = Field(min_length=1, max_length=80)
+    display_name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    dept_id: str | None = Field(default=None, max_length=120)
+    table_grants: list[RoleTableGrantInput] = Field(default_factory=list)
+
+
+class AdminRoleUpdateRequest(BaseModel):
+    """Super-admin role update payload."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    table_grants: list[RoleTableGrantInput] = Field(default_factory=list)
+
+
+class DepartmentTableGrantInput(BaseModel):
+    """Super-admin department table ceiling item."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    table_fqn: str = Field(min_length=1, max_length=200)
+    allowed_columns: list[str] = Field(default_factory=list)
+    pii_columns: list[str] = Field(default_factory=list)
+    allow_all_columns: bool = False
+
+    def to_record(self, dept_id: str) -> DepartmentTableGrantRecord:
+        return DepartmentTableGrantRecord(
+            dept_id=dept_id,
+            table_fqn=self.table_fqn,
+            allowed_columns=tuple(self.allowed_columns),
+            pii_columns=tuple(self.pii_columns),
+            allow_all_columns=self.allow_all_columns,
+        )
+
+
+class SetDepartmentTableGrantsRequest(BaseModel):
+    """Payload replacing a department's allowed table ceiling list."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    table_grants: list[DepartmentTableGrantInput] = Field(default_factory=list)
+
+
+class AdminDepartmentItemResponse(BaseModel):
+    """Platform-admin department summary including member count and ceiling count."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    dept_key: str
+    display_name: str
+    description: str
+    created_by: str
+    member_count: int = 0
+    table_grant_count: int = 0
+    created_at: datetime
+    updated_at: datetime
 
 
 class PaginatedSqlAuditResponse(BaseModel):
@@ -259,6 +356,7 @@ def _serialize_role_policy(bundle: RoleWithGrants) -> RolePolicyItemResponse:
         role_key=role.role_key,
         display_name=role.display_name,
         description=role.description,
+        dept_id=role.dept_id,
         is_system=role.is_system,
         table_grants=[
             RoleTableGrantPolicyResponse(
@@ -423,13 +521,223 @@ async def update_user_status(
     return await _serialize_admin_user(runtime.store, updated)
 
 
+@router.post(
+    "/users",
+    response_model=AdminUserItemResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_csrf)],
+)
+async def create_admin_user(
+    body: AdminCreateUserRequest,
+    admin: Annotated[UserRecord, Depends(require_admin_user)],
+    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
+) -> AdminUserItemResponse:
+    """Create an active user directly from the admin console."""
+    try:
+        clean_email = normalize_email(body.email)
+        pw_hash = hash_password(body.password)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"code": "INVALID_USER_INPUT", "message": str(exc)},
+        ) from None
+    created = await runtime.store.create_user_with_access(
+        email=clean_email,
+        display_name=body.display_name,
+        password_hash=pw_hash,
+        dept_id=body.dept_id.strip(),
+        is_admin=body.is_admin,
+        approved_by=admin.id,
+        role_ids=body.role_ids,
+        rls_scopes=body.rls_scopes,
+    )
+    return await _serialize_admin_user(runtime.store, created)
+
+
+@router.post(
+    "/users/{user_id}/reset-password",
+    response_model=AdminUserItemResponse,
+    dependencies=[Depends(require_csrf)],
+)
+async def reset_admin_user_password(
+    user_id: str,
+    body: AdminResetPasswordRequest,
+    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
+) -> AdminUserItemResponse:
+    """Reset a user's password and immediately revoke all of their active sessions."""
+    try:
+        pw_hash = hash_password(body.new_password)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"code": "INVALID_PASSWORD", "message": str(exc)},
+        ) from None
+    updated = await runtime.store.reset_user_password(user_id, pw_hash)
+    return await _serialize_admin_user(runtime.store, updated)
+
+
 @router.get("/roles", response_model=list[RolePolicyItemResponse])
 async def list_admin_roles(
     runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
+    dept_id: str | None = Query(default=None),
 ) -> list[RolePolicyItemResponse]:
-    """Return all RBAC roles bundled with their table, column, PII, and RLS policies."""
-    bundles = await runtime.store.list_roles()
+    """Return RBAC roles bundled with their table, column, PII, and RLS policies."""
+    bundles = await runtime.store.list_roles(dept_id=dept_id, include_global=dept_id is None)
     return [_serialize_role_policy(bundle) for bundle in bundles]
+
+
+@router.post(
+    "/roles",
+    response_model=RolePolicyItemResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_csrf)],
+)
+async def create_admin_role(
+    body: AdminRoleCreateRequest,
+    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
+) -> RolePolicyItemResponse:
+    """Create a new platform or department-scoped RBAC role with table grants."""
+    clean_key = body.role_key.strip().lower()
+    try:
+        bundle = await runtime.store.create_role(
+            role_key=clean_key,
+            display_name=body.display_name,
+            description=body.description,
+            dept_id=body.dept_id,
+            is_system=False,
+            table_grants=[item.to_record() for item in body.table_grants],
+        )
+    except FailClosedError as exc:
+        if exc.code == "ROLE_KEY_EXISTS":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": exc.code, "message": f"角色标识 '{clean_key}' 已存在。"},
+            ) from None
+        raise
+    return _serialize_role_policy(bundle)
+
+
+@router.put(
+    "/roles/{role_id}",
+    response_model=RolePolicyItemResponse,
+    dependencies=[Depends(require_csrf)],
+)
+async def update_admin_role(
+    role_id: str,
+    body: AdminRoleUpdateRequest,
+    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
+) -> RolePolicyItemResponse:
+    """Update an existing role's display metadata and table/column/PII/RLS grants."""
+    bundle = await runtime.store.update_role_by_id(
+        role_id,
+        display_name=body.display_name,
+        description=body.description,
+        table_grants=[item.to_record() for item in body.table_grants],
+    )
+    return _serialize_role_policy(bundle)
+
+
+@router.delete(
+    "/roles/{role_id}",
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_csrf)],
+)
+async def delete_admin_role(
+    role_id: str,
+    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
+) -> dict[str, str]:
+    """Delete a non-system role (system roles are protected)."""
+    try:
+        await runtime.store.delete_role(role_id)
+    except FailClosedError as exc:
+        if exc.code == "SYSTEM_ROLE_PROTECTED":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"code": exc.code, "message": "内置系统角色不允许删除。"},
+            ) from None
+        raise
+    return {"status": "ok"}
+
+
+@router.get("/departments", response_model=list[AdminDepartmentItemResponse])
+async def list_admin_departments(
+    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
+) -> list[AdminDepartmentItemResponse]:
+    """List all platform departments with member and table-ceiling counts."""
+    depts: list[DepartmentRecord] = await runtime.store.list_all_departments()
+    items: list[AdminDepartmentItemResponse] = []
+    for dept in depts:
+        members = await runtime.store.list_department_members(dept.id)
+        grants = await runtime.store.get_department_table_grants(dept.id)
+        items.append(
+            AdminDepartmentItemResponse(
+                id=dept.id,
+                dept_key=dept.dept_key,
+                display_name=dept.display_name,
+                description=dept.description,
+                created_by=dept.created_by,
+                member_count=len(members),
+                table_grant_count=len(grants),
+                created_at=dept.created_at,
+                updated_at=dept.updated_at,
+            )
+        )
+    return items
+
+
+@router.get(
+    "/departments/{dept_id}/table-grants",
+    response_model=list[DepartmentTableGrantItemResponse],
+)
+async def get_admin_department_table_grants(
+    dept_id: str,
+    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
+) -> list[DepartmentTableGrantItemResponse]:
+    """Get the allowed table ceiling assigned to a department."""
+    grants = await runtime.store.get_department_table_grants(dept_id)
+    return [
+        DepartmentTableGrantItemResponse(
+            id=g.id,
+            dept_id=g.dept_id,
+            table_fqn=g.table_fqn,
+            allowed_columns=list(g.allowed_columns),
+            pii_columns=list(g.pii_columns),
+            allow_all_columns=g.allow_all_columns,
+            created_at=g.created_at,
+            updated_at=g.updated_at,
+        )
+        for g in grants
+    ]
+
+
+@router.put(
+    "/departments/{dept_id}/table-grants",
+    response_model=list[DepartmentTableGrantItemResponse],
+    dependencies=[Depends(require_csrf)],
+)
+async def set_admin_department_table_grants(
+    dept_id: str,
+    body: SetDepartmentTableGrantsRequest,
+    runtime: Annotated[WorkbenchRuntime, Depends(get_runtime)],
+) -> list[DepartmentTableGrantItemResponse]:
+    """Replace the allowed table/column/PII ceiling assigned to a department."""
+    saved = await runtime.store.set_department_table_grants(
+        dept_id,
+        [item.to_record(dept_id) for item in body.table_grants],
+    )
+    return [
+        DepartmentTableGrantItemResponse(
+            id=g.id,
+            dept_id=g.dept_id,
+            table_fqn=g.table_fqn,
+            allowed_columns=list(g.allowed_columns),
+            pii_columns=list(g.pii_columns),
+            allow_all_columns=g.allow_all_columns,
+            created_at=g.created_at,
+            updated_at=g.updated_at,
+        )
+        for g in saved
+    ]
 
 
 @router.get("/audit/sql", response_model=PaginatedSqlAuditResponse)

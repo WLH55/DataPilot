@@ -818,7 +818,7 @@ events:
                     transport=ASGITransport(app=app), base_url="http://testserver"
                 ) as user_b_client,
             ):
-                # --- A. Register -> Pending -> Admin Approve (project_id=5) -> Instant Active ---
+                # --- A. Register (Immediate Active + Zero Grants) -> Admin Assign Roles/RLS ---
                 user_a_email = f"{prefix}_analyst@datapilot.local"
                 reg = await user_a_client.post(
                     "/api/v1/auth/register",
@@ -826,12 +826,12 @@ events:
                         "email": user_a_email,
                         "display_name": "E2E Growth Analyst",
                         "password": _E2E_USER_CRED,
-                        "requested_dept": dept_growth,
-                        "apply_reason": "负责项目5广告分析",
                     },
                     headers=_CSRF_HEADERS,
                 )
                 assert reg.status_code == 201
+                assert reg.json()["status"] == "active"
+                assert reg.json()["table_grants_summary"] == []
                 user_a_id = reg.json()["id"]
                 cleanup.user_ids.append(user_a_id)
 
@@ -845,8 +845,12 @@ events:
                 assert raw_cookie_a is not None
                 assert raw_cookie_a not in login_a.text
 
-                # Pending account blocked on workbench endpoints.
-                assert (await user_a_client.get("/api/v1/sessions")).status_code == 403
+                # Active account with zero table grants can open empty workbench but has no tables.
+                sessions_before = await user_a_client.get("/api/v1/sessions")
+                assert sessions_before.status_code == 200
+                assert sessions_before.json()["items"] == []
+                me_before = (await user_a_client.get("/api/v1/auth/me")).json()
+                assert me_before["table_grants_summary"] == []
 
                 assert (
                     await admin_client.post(

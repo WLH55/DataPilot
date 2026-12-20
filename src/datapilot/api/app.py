@@ -23,7 +23,12 @@ from datapilot.api.deps import WorkbenchRuntime
 from datapilot.api.routes_admin import router as admin_router
 from datapilot.api.routes_auth import router as auth_router
 from datapilot.api.routes_chat import router as chat_router
+from datapilot.api.routes_datasources import router as datasources_router
+from datapilot.api.routes_departments import router as departments_router
+from datapilot.api.routes_models import router as models_router
+from datapilot.api.routes_semantic import router as semantic_router
 from datapilot.api.routes_workbench import router as workbench_router
+from datapilot.api.runtime_reload import RuntimeReloader, build_adapter_for_record
 from datapilot.api.store import DemoAccountHint, WorkbenchStore
 from datapilot.core.errors import (
     DataPilotError,
@@ -31,11 +36,9 @@ from datapilot.core.errors import (
     RecoverableToolError,
     RetryableTransientError,
 )
-from datapilot.core.security import CoreSettings
+from datapilot.core.security import CoreSettings, CredentialCipher
 from datapilot.data import (
     DataExecutor,
-    DorisAdapter,
-    MySQLAdapter,
     ParquetStore,
     WarehouseAdapter,
 )
@@ -43,6 +46,7 @@ from datapilot.db import (
     DatabasePool,
     DatabaseSettings,
     DatasourceRepository,
+    LlmConfigRepository,
     PostgresCheckpointerManager,
 )
 from datapilot.llm import LlmRouter, LlmSettings
@@ -55,16 +59,25 @@ _SKILLS_ROOT = Path(__file__).resolve().parents[3] / "skills"
 
 _FAIL_CLOSED_400_CODES = frozenset(
     {
+        "INVALID_OR_EXPIRED_INVITATION",
         "INVALID_PREFERENCE_KEY",
         "INVALID_RESUME_PAYLOAD",
         "INVALID_SESSION_ID",
+        "LAST_DEPARTMENT_OWNER",
         "NO_PENDING_INTERRUPT",
+        "SECRET_KEY_NOT_CONFIGURED",
+        "SYSTEM_ROLE_PROTECTED",
     }
 )
 _RECOVERABLE_404_CODES = frozenset(
     {
+        "DATASOURCE_NOT_FOUND",
+        "DEPARTMENT_MEMBER_NOT_FOUND",
+        "DEPARTMENT_NOT_FOUND",
+        "INVITATION_NOT_FOUND",
         "PREFERENCE_NOT_FOUND",
         "ROLE_NOT_FOUND",
+        "SEMANTIC_TABLE_NOT_FOUND",
         "USER_NOT_FOUND",
     }
 )
@@ -83,7 +96,12 @@ _DEV_HINT_PROMPT = "请使用本地开发环境启动时配置的演示口令（
 
 def _status_for_datapilot_error(exc: DataPilotError) -> int:
     if isinstance(exc, FailClosedError):
-        if exc.code == "EMAIL_ALREADY_EXISTS":
+        if exc.code in {
+            "DATASOURCE_NAME_EXISTS",
+            "DEPARTMENT_KEY_EXISTS",
+            "EMAIL_ALREADY_EXISTS",
+            "SETUP_ALREADY_COMPLETED",
+        }:
             return status.HTTP_409_CONFLICT
         if exc.code in _FAIL_CLOSED_400_CODES:
             return status.HTTP_400_BAD_REQUEST
@@ -121,7 +139,12 @@ async def _datapilot_error_handler(_request: Request, exc: Exception) -> JSONRes
 
 async def _load_active_adapters(
     db_pool: DatabasePool,
-) -> tuple[dict[str, WarehouseAdapter], str]:
+) -> tuple[
+    dict[str, WarehouseAdapter],
+    str,
+    CredentialCipher | None,
+    DatasourceRepository | None,
+]:
     adapters: dict[str, WarehouseAdapter] = {}
     default_ds_id = "default"
     try:
@@ -130,20 +153,16 @@ async def _load_active_adapters(
         _LOGGER.warning(
             "DATAPILOT_SECRET_KEYS is not configured; starting without active warehouse adapters."
         )
-        return adapters, default_ds_id
+        return adapters, default_ds_id, None, None
 
     cipher = core_settings.build_cipher()
     ds_repo = DatasourceRepository(db_pool.engine, cipher)
     records = await ds_repo.list_all(active_only=True)
     for rec in records:
-        conn_cfg = rec.to_connection_config()
-        if rec.dialect == "doris":
-            adapters[rec.id] = DorisAdapter(conn_cfg, cipher)
-        elif rec.dialect == "mysql":
-            adapters[rec.id] = MySQLAdapter(conn_cfg, cipher)
+        adapters[rec.id] = build_adapter_for_record(rec, cipher)
     if records:
         default_ds_id = records[0].id
-    return adapters, default_ds_id
+    return adapters, default_ds_id, cipher, ds_repo
 
 
 async def _load_existing_demo_hints(
@@ -185,7 +204,8 @@ def create_app(
         db_settings = DatabaseSettings()
         db_pool = DatabasePool(db_settings)
         checkpointer_mgr = PostgresCheckpointerManager(db_settings)
-        llm_router = LlmRouter(LlmSettings())
+        env_llm_settings = LlmSettings()
+        llm_router = LlmRouter(env_llm_settings)
         try:
             await checkpointer_mgr.open()
             parquet_store = ParquetStore(Path(resolved_settings.parquet_dir))
@@ -194,8 +214,16 @@ def create_app(
             audit_store = AuditStore(db_pool.engine)
             semantic_store = SemanticStore(db_pool.engine)
             skill_registry = SkillRegistry(_SKILLS_ROOT, engine=db_pool.engine)
+            adapters, default_ds_id, cipher, datasource_repo = await _load_active_adapters(db_pool)
+            llm_config_repo = LlmConfigRepository(db_pool.engine, cipher)
+            try:
+                effective_llm_settings = await llm_config_repo.build_effective_settings(
+                    env_llm_settings
+                )
+                await llm_router.reload_settings(effective_llm_settings)
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.warning("Skipping DB LLM model overrides during startup: %s", exc)
             retriever = SemanticRetriever(db_pool.engine, embedder=llm_router)
-            adapters, default_ds_id = await _load_active_adapters(db_pool)
             data_executor = DataExecutor(parquet_store)
             tool_deps = ToolRuntimeDeps(
                 llm_router=llm_router,
@@ -208,6 +236,15 @@ def create_app(
                 preference_manager=preference_manager,
                 audit_store=audit_store,
                 default_datasource_id=default_ds_id,
+            )
+            runtime_reloader = RuntimeReloader(
+                adapters=adapters,
+                tool_deps=tool_deps,
+                datasource_repo=datasource_repo,
+                cipher=cipher,
+                llm_config_repo=llm_config_repo,
+                llm_router=llm_router,
+                env_llm_settings=env_llm_settings,
             )
             orchestrator = AgentOrchestrator(tool_deps, checkpointer=checkpointer_mgr.saver)
             store = WorkbenchStore(
@@ -231,6 +268,13 @@ def create_app(
                 semantic_store=semantic_store,
                 parquet_store=parquet_store,
                 demo_hints=demo_hints,
+                datasource_repo=datasource_repo,
+                llm_config_repo=llm_config_repo,
+                llm_router=llm_router,
+                env_llm_settings=env_llm_settings,
+                runtime_reloader=runtime_reloader,
+                cipher=cipher,
+                adapters=adapters,
             )
             yield
         finally:
@@ -268,9 +312,13 @@ def create_app(
         }
 
     app.include_router(auth_router)
+    app.include_router(departments_router)
     app.include_router(chat_router)
     app.include_router(workbench_router)
     app.include_router(admin_router)
+    app.include_router(datasources_router)
+    app.include_router(models_router)
+    app.include_router(semantic_router)
     return app
 
 

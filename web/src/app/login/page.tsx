@@ -34,6 +34,16 @@ function LoginFormContent() {
   useEffect(() => {
     const controller = new AbortController();
     api
+      .getSetupStatus(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted && res.needs_setup) {
+          router.replace("/setup");
+        }
+      })
+      .catch(() => {
+        // Ignore transient status failure.
+      });
+    api
       .getDemoAccounts(controller.signal)
       .then((hints) => {
         if (!controller.signal.aborted && hints.length > 0) {
@@ -44,7 +54,7 @@ function LoginFormContent() {
         // Demo accounts are dev-only and optional; stay silent when unavailable.
       });
     return () => controller.abort();
-  }, []);
+  }, [router]);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();

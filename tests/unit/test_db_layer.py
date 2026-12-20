@@ -59,6 +59,11 @@ EXPECTED_TABLES = frozenset(
         "user_rls_scopes",
         "chat_sessions",
         "chat_turns",
+        "departments",
+        "department_members",
+        "department_invitations",
+        "department_table_grants",
+        "llm_model_configs",
     }
 )
 
@@ -168,12 +173,12 @@ def _sample_datasource_row(
     }
 
 
-def test_metadata_defines_all_23_tables_and_types() -> None:
-    assert len(EXPECTED_TABLES) == 23
+def test_metadata_defines_all_28_tables_and_types() -> None:
+    assert len(EXPECTED_TABLES) == 28
     assert frozenset(METADATA.tables.keys()) == EXPECTED_TABLES
     for table_name, table in METADATA.tables.items():
         pk_cols = list(table.primary_key.columns)
-        expected_pk_len = 2 if table_name == "user_roles" else 1
+        expected_pk_len = 2 if table_name in {"user_roles", "department_members"} else 1
         assert len(pk_cols) == expected_pk_len, (
             f"{table_name} must have {expected_pk_len} opaque Text PK column(s)"
         )

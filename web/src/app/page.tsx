@@ -10,6 +10,7 @@ import {
   type LiveStreamState,
   type NormalizedPendingInterrupt,
 } from "@/components/ChatPane";
+import { DepartmentSwitcherModal } from "@/components/DepartmentSwitcherModal";
 import { ReportCanvas } from "@/components/ReportCanvas";
 import { WorkbenchSidebar } from "@/components/WorkbenchSidebar";
 import { api, ApiError } from "@/lib/api";
@@ -116,6 +117,7 @@ export default function WorkbenchPage() {
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [permissionsModalOpen, setPermissionsModalOpen] = useState(false);
+  const [deptModalOpen, setDeptModalOpen] = useState(false);
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [turns, setTurns] = useState<ChatTurnRecord[]>([]);
@@ -219,6 +221,16 @@ export default function WorkbenchPage() {
       } catch (err) {
         if (!active) return;
         if (err instanceof ApiError && err.status === 401) {
+          try {
+            const setup = await api.getSetupStatus(controller.signal);
+            if (!active) return;
+            if (setup.needs_setup) {
+              router.replace("/setup");
+              return;
+            }
+          } catch {
+            // Fall back to login when setup check fails.
+          }
           router.replace("/login");
           return;
         }
@@ -837,6 +849,7 @@ export default function WorkbenchPage() {
           onLogout={handleLogout}
           permissionsModalOpen={permissionsModalOpen}
           onPermissionsModalOpenChange={setPermissionsModalOpen}
+          onOpenDepartments={() => setDeptModalOpen(true)}
         />
       ) : null}
 
@@ -901,6 +914,16 @@ export default function WorkbenchPage() {
           </>
         ) : null}
       </div>
+      <DepartmentSwitcherModal
+        open={deptModalOpen}
+        user={user}
+        onClose={() => setDeptModalOpen(false)}
+        onUserUpdated={(updated) => {
+          setUser(updated);
+          void refreshSidebarData();
+          void api.getCatalogSummary().then(setCatalog).catch(() => {});
+        }}
+      />
     </div>
   );
 }

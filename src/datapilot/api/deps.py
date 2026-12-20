@@ -11,9 +11,14 @@ from datapilot.agent.state import SemanticStoreProtocol
 from datapilot.api.auth import AuthProvider, verify_csrf
 from datapilot.api.config import ApiSettings
 from datapilot.api.rbac import UserRecord
+from datapilot.api.runtime_reload import RuntimeReloader
 from datapilot.api.store import DemoAccountHint, WorkbenchStore
-from datapilot.core.security import UserContext
+from datapilot.core.security import CredentialCipher, UserContext
+from datapilot.data.adapters.base import WarehouseAdapter
 from datapilot.data.storage import ParquetStore
+from datapilot.db.datasources import DatasourceRepository
+from datapilot.db.llm_configs import LlmConfigRepository
+from datapilot.llm import LlmRouter, LlmSettings
 from datapilot.memory.lineage import LineageManager
 from datapilot.memory.preferences import PreferenceManager
 from datapilot.observability.audit import AuditStore
@@ -34,6 +39,13 @@ class WorkbenchRuntime:
     semantic_store: SemanticStore | SemanticStoreProtocol | None = None
     parquet_store: ParquetStore | None = None
     demo_hints: tuple[DemoAccountHint, ...] = ()
+    datasource_repo: DatasourceRepository | None = None
+    llm_config_repo: LlmConfigRepository | None = None
+    llm_router: LlmRouter | None = None
+    env_llm_settings: LlmSettings | None = None
+    runtime_reloader: RuntimeReloader | None = None
+    cipher: CredentialCipher | None = None
+    adapters: dict[str, WarehouseAdapter] | None = None
 
 
 def get_runtime(request: Request) -> WorkbenchRuntime:

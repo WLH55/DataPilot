@@ -1,4 +1,4 @@
-"""Single source of truth SQLAlchemy 2.0 Core schema for all 23 DataPilot tables."""
+"""Single source of truth SQLAlchemy 2.0 Core schema for all 28 DataPilot tables."""
 
 from __future__ import annotations
 
@@ -486,9 +486,11 @@ roles = Table(
     Column("role_key", Text, nullable=False, unique=True),
     Column("display_name", Text, nullable=False),
     Column("description", Text, nullable=False, server_default=text("''")),
+    Column("dept_id", Text, nullable=True),
     Column("is_system", Boolean, nullable=False, server_default=text("false")),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Index("ix_roles_dept_id", "dept_id"),
 )
 
 role_table_grants = Table(
@@ -619,6 +621,92 @@ chat_turns = Table(
     Index("ix_chat_turns_user_reports", "user_id", "is_report", "created_at"),
 )
 
+departments = Table(
+    "departments",
+    METADATA,
+    Column("id", Text, primary_key=True),
+    Column("dept_key", Text, nullable=False, unique=True),
+    Column("display_name", Text, nullable=False),
+    Column("description", Text, nullable=False, server_default=text("''")),
+    Column("created_by", Text, nullable=False, server_default=text("''")),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+department_members = Table(
+    "department_members",
+    METADATA,
+    Column(
+        "dept_id",
+        Text,
+        ForeignKey("departments.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column(
+        "user_id",
+        Text,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("member_role", Text, nullable=False, server_default=text("'member'")),
+    Column("joined_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Index("ix_department_members_user_id", "user_id"),
+)
+
+department_invitations = Table(
+    "department_invitations",
+    METADATA,
+    Column("id", Text, primary_key=True),
+    Column(
+        "dept_id",
+        Text,
+        ForeignKey("departments.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("code", Text, nullable=False, unique=True),
+    Column("created_by", Text, nullable=False, server_default=text("''")),
+    Column("max_uses", Integer, nullable=True),
+    Column("used_count", Integer, nullable=False, server_default=text("0")),
+    Column("expires_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Index("ix_department_invitations_dept_id", "dept_id"),
+)
+
+department_table_grants = Table(
+    "department_table_grants",
+    METADATA,
+    Column("id", Text, primary_key=True),
+    Column(
+        "dept_id",
+        Text,
+        ForeignKey("departments.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("table_fqn", Text, nullable=False),
+    Column("allowed_columns", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("pii_columns", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("allow_all_columns", Boolean, nullable=False, server_default=text("false")),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("dept_id", "table_fqn", name="uq_department_table_grants_dept_table"),
+    Index("ix_department_table_grants_dept_id", "dept_id"),
+)
+
+llm_model_configs = Table(
+    "llm_model_configs",
+    METADATA,
+    Column("role_key", Text, primary_key=True),
+    Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    Column("base_url", Text, nullable=True),
+    Column("encrypted_api_key", Text, nullable=True),
+    Column("model", Text, nullable=True),
+    Column("timeout_sec", Float, nullable=True),
+    Column("max_retries", Integer, nullable=True),
+    Column("updated_by", Text, nullable=False, server_default=text("''")),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
 __all__ = [
     "METADATA",
     "audit_traces",
@@ -626,6 +714,11 @@ __all__ = [
     "chat_turns",
     "data_objects",
     "datasources",
+    "department_invitations",
+    "department_members",
+    "department_table_grants",
+    "departments",
+    "llm_model_configs",
     "role_table_grants",
     "roles",
     "semantic_columns",

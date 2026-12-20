@@ -8,8 +8,9 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_serializer, field_validator
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from datapilot.core.errors import FailClosedError
@@ -267,6 +268,82 @@ class DatasourceRepository:
             decrypted = ""
         del decrypted
         return record.to_connection_config()
+
+    async def update_by_id(
+        self,
+        datasource_id: str,
+        payload: DatasourceCreate,
+        *,
+        preserve_password: bool = False,
+    ) -> DatasourceRecord | None:
+        """Update an existing datasource by ID, optionally preserving its encrypted password."""
+        now = datetime.now(UTC)
+        try:
+            async with self._engine.begin() as conn:
+                existing_row = (
+                    (
+                        await conn.execute(
+                            select(datasources_table)
+                            .where(datasources_table.c.id == datasource_id)
+                            .with_for_update()
+                        )
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+                if existing_row is None:
+                    return None
+                existing = _row_to_record(existing_row)
+                encrypted_password = (
+                    existing.encrypted_password
+                    if preserve_password
+                    else self._cipher.encrypt(payload.password.get_secret_value())
+                )
+                WarehouseConnectionConfig(
+                    host=payload.host,
+                    port=payload.port,
+                    user=payload.username,
+                    encrypted_password=encrypted_password,
+                    database=payload.database,
+                    connect_timeout_sec=payload.connect_timeout_sec,
+                    query_timeout_sec=payload.query_timeout_sec,
+                    exec_mem_limit_bytes=payload.exec_mem_limit_bytes,
+                    workload_group=payload.workload_group,
+                    max_partitions=payload.max_partitions,
+                    max_full_scan_rows=payload.max_full_scan_rows,
+                    forbidden_catalogs=payload.forbidden_catalogs,
+                )
+                stmt = (
+                    update(datasources_table)
+                    .where(datasources_table.c.id == datasource_id)
+                    .values(
+                        name=payload.name,
+                        dialect=payload.dialect,
+                        host=payload.host,
+                        port=payload.port,
+                        username=payload.username,
+                        encrypted_password=encrypted_password,
+                        database=payload.database,
+                        connect_timeout_sec=payload.connect_timeout_sec,
+                        query_timeout_sec=payload.query_timeout_sec,
+                        exec_mem_limit_bytes=payload.exec_mem_limit_bytes,
+                        workload_group=payload.workload_group,
+                        max_partitions=payload.max_partitions,
+                        max_full_scan_rows=payload.max_full_scan_rows,
+                        forbidden_catalogs=sorted(payload.forbidden_catalogs),
+                        extra_options=dict(payload.extra_options),
+                        is_active=payload.is_active,
+                        updated_at=now,
+                    )
+                    .returning(datasources_table)
+                )
+                row = (await conn.execute(stmt)).mappings().one_or_none()
+        except IntegrityError as exc:
+            raise FailClosedError(
+                "DATASOURCE_NAME_EXISTS",
+                f"Datasource name '{payload.name}' already exists.",
+            ) from exc
+        return _row_to_record(row) if row is not None else None
 
     async def delete(self, datasource_id: str) -> bool:
         stmt = delete(datasources_table).where(datasources_table.c.id == datasource_id)
