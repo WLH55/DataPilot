@@ -293,6 +293,7 @@ async def test_retrieve_context_filters_unauthorized_and_adds_empty_notice(tmp_p
     assert partial.ok
     body = json.loads(partial.content)
     assert [t["table_fqn"] for t in body["tables"]] == [tbl_ok.table_fqn]
+    assert [t["datasource_id"] for t in body["tables"]] == [tbl_ok.datasource_id]
     assert [a["table_fqn"] for a in body["value_anchors"]] == [tbl_ok.table_fqn]
     assert len(body["catalog_directory"]) == 1
     assert "notice" not in body

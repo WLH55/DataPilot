@@ -326,6 +326,7 @@ def _summarize_retrieved_context(ctx: RetrievedContext) -> dict[str, Any]:
             {
                 "table_fqn": tbl.table_fqn,
                 "display_name": tbl.display_name,
+                "datasource_id": tbl.datasource_id,
                 "dialect": tbl.dialect,
                 "table_role": tbl.table_role,
                 "partition_column": tbl.partition_column,
