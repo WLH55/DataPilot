@@ -1,0 +1,29 @@
+{
+  "size_warning_threshold": 400,
+  "size_exclude_patterns": [
+    "(^|/)uv\\.lock$",
+    "(^|/)pnpm-lock\\.yaml$",
+    "(^|/)package-lock\\.json$",
+    "^docs/assets/"
+  ],
+  "red_patterns": [
+    "^src/datapilot/data/guardrails/",
+    "^src/datapilot/data/adapters/",
+    "^src/datapilot/data/.*sandbox",
+    "^src/datapilot/core/security",
+    "^src/datapilot/agent/",
+    "^src/datapilot/db/",
+    "^\\.github/workflows/",
+    "^\\.github/risk-rules\\.json$",
+    "^Dockerfile$",
+    "^pyproject\\.toml$"
+  ],
+  "green_patterns": [
+    "^tests/",
+    "^docs/",
+    "^deploy/",
+    "^openspec/",
+    "^(AGENTS|README)\\.md$",
+    "^\\.(gitignore|dockerignore)$"
+  ]
+}

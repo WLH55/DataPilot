@@ -102,22 +102,28 @@ DataPilot/
 
 ## 6. 验证与提交门禁
 
-每次提交代码改动前，必须按顺序通过以下全部离线检查（与 `.github/workflows/ci.yml` 保持一致）：
+每次提交代码改动前，优先运行一键本地验证脚本生成风险分级与证据单（与 `.github/workflows/ci.yml` 及 `.github/risk-rules.json` 保持一致）：
 
 ```bash
-# 1. 同步锁定依赖
-uv sync --locked
+uv run python scripts/verify.py
+```
 
-# 2. 代码规范与格式检查
+等价分步命令（`verify.py` 内部按顺序执行以下离线检查，并输出红/黄/绿分级与有效变更行数告警）：
+
+```bash
+# 1. 代码规范与格式检查
 uv run ruff check .
 uv run ruff format --check .
 
-# 3. 严格静态类型检查
+# 2. 严格静态类型检查
 uv run mypy
 
-# 4. 离线单元测试与覆盖率（排除 eval 与 integration）
+# 3. 离线单元测试与覆盖率（排除 eval 与 integration）
 uv run pytest -m "not eval and not integration" --cov --cov-report=term-missing
 ```
 
+- **实证优先与按风险评审**：`scripts/verify.py` 与 CI 全绿前禁止拉起子 Agent 评审。`risk:green` / `risk:yellow` 改动凭证据单直接交人工审核；仅当触及 `risk:red` 文件时，才按需拉起独立子 Agent，且只审机器判不了的**业务语义偏差与隐蔽边界**，不评格式和风格。
+- **踩坑下沉铁律**：每修完一个线上或返工 Bug，优先将其沉淀为 `tests/unit/test_architecture_boundaries.py` 静态门禁、回归测试或护栏用例；只有工具实在拦不住的软约束才写入 `AGENTS.md`。
+- **变更体积告警**：单次改动有效增删总行数（排除锁文件与 `docs/assets/`）超过 `400` 行时，`verify.py` 与 PR 分流会发出拆分告警（仅提醒，不阻断）。
 - 禁止在代码、日志、测试样例或配置文件中硬编码任何真实密钥、Token 或数据库密码（CI 已启用 `gitleaks` 扫描）。
 - 涉及架构、模块边界或核心技术选型调整时，同步更新 `docs/07-datapilot-architecture-decisions.md`（ADR）。
