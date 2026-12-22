@@ -27,7 +27,7 @@ line-length = 100
 extend-exclude = ["handwrite_agent.py"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = ["E", "F", "I", "UP", "B", "N"]
 
 [tool.mypy]
 python_version = "3.12"

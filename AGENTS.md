@@ -34,7 +34,7 @@
 
 ## 3. 项目定位与权威文档
 
-DataPilot 是面向企业级只读数仓（**Apache Doris + MySQL**）的智能问数与分析报告 Data Agent（聚焦 Google 投放广告、App 会员订阅与常规互联网产品分析；不负责数仓 ETL 开发）。
+DataPilot 是面向企业级只读数仓（**Apache Doris + MySQL**）的智能问数与分析报告 Data Agent。
 
 涉及架构边界、模块职责或技术选型时，必须先查阅以下单一事实源文档（不凭空猜测）：
 - 整体七层架构：[docs/06-datapilot-architecture-design.md](docs/06-datapilot-architecture-design.md)
@@ -60,43 +60,30 @@ DataPilot/
 └── tests/                                  # 离线单元测试与实库集成测试
 ```
 
-### 4.2 后端一级模块职责（`src/datapilot/`）
+### 4.2 后端一级模块职责（`src/datapilot/`，细节随迭代演进）
 
-- `core/`：零外部框架依赖的全局契约类型（`DataObjectMeta`、`ChartSpec`、`HarnessPolicy`、`UserContext`）、异常与鉴权安全模型。
-- `agent/`：极简业务无关 ReAct 内核（LangGraph + PG 断点续传 + 悬挂归一 + 硬刹车）、`Fast/Deep` 策略包、按需隔离专用子体（`Self-Judge` / `Explore` / `Parallel Worker`）与固定 7~8 个通用原子 Tools。
-- `semantic/`：本体/多路径 `routes[]`/三态可加性/通用业务规则模型、PG 混合检索（`pgvector` + `pg_trgm`）、轻量起草、结构漂移与跨层对账、事件采集旁路。
-- `data/`：90% 通用 `sqlglot[c]` AST 硬护栏、10% 可插拔只读 `WarehouseAdapter`（Doris / MySQL）、不可变 Zstd Parquet 存储、无状态瞬时 `:memory:` DuckDB 及按需容器沙箱调度。
-- `memory/`：`DataObject` 血缘管理与显式确认制个人/部门长期偏好。
-- `llm/`：统一 OpenAI 兼容客户端与四角色解耦路由（`Reasoning` / `Fast` / `Embed` / `Judge`）。
-- `observability/`：标准 OpenTelemetry (OTel) 接口埋点（默认落已有 PG Trace/审计表 + Prometheus，可插拔 Langfuse）。
-- `evolution/`：离线摩擦聚类、候选提案审批、联动回归门禁与版本发布回滚。
-- `db/`：PostgreSQL 17 持久化底层（`psycopg3` 连接池 + SQLAlchemy 2.0 Core + Alembic 迁移）。
-- `api/`：FastAPI REST/SSE 路由、IM 办公入口适配与无状态只读 FastMCP 服务。
+- `core/`：全局契约类型、异常与鉴权安全模型（零外部框架依赖）。
+- `agent/`：业务无关的智能体编排内核、策略与通用工具。
+- `semantic/`：业务语义模型、检索、起草、漂移/对账与事件采集。
+- `data/`：通用 SQL 护栏、可插拔只读数仓适配器、结果存储与隔离计算。
+- `memory/`：数据对象血缘与个人/部门偏好管理。
+- `llm/`：统一模型客户端与多角色路由。
+- `observability/`：基于 OpenTelemetry 的统一埋点与审计。
+- `evolution/`：离线反馈分析、提案审批与回归发布。
+- `db/`：PostgreSQL 持久化层与表结构迁移。
+- `api/`：对外接口、办公入口与只读 MCP 服务。
 
 ### 4.3 不可突破的架构与技术红线
 
-1. **依赖方向铁律**：`core/` 零外部依赖；`agent/` 严禁直接 `import` Doris/MySQL 驱动或 FastAPI 对象；`data/guardrails/` 严禁写 `if engine == "doris"` 特判，引擎差异必须封装在 `data/adapters/`。
-2. **数据与权限底线**：所有数仓查询必须走统一护栏（只读 AST、子查询包裹式 RLS、禁查列前置封锁、顶层 `AND` 裸列分区裁剪、三态可加性与防扇出）；数据源密码必须加密落库，严禁明文入库或入代码。
-3. **技术栈一致性**：PostgreSQL 访问统一用 **SQLAlchemy 2.0 Core + `psycopg3`**（弃用 ORM，禁止混用 `asyncpg`）；编排仅用 `langgraph`（不引入重型 `langchain` 链封装）；可观测面向 **OpenTelemetry 标准接口**。
-4. **可视化与 Skill 安全**：AI 仅输出经 Pydantic 校验的纯数据 `ChartSpec`（严禁生成含 JS 函数的 ECharts 配置以防 XSS）；后台上传/编辑的 Skill 严禁包含可执行 JS 或 Python 脚本。
-5. **状态与进化底线**：中间查询结果落不可变 Parquet，DuckDB 现拉现毁不常驻内存；单次会话纠偏绝不自动修改全局语义层；评估集 `dev_tuning` 与 `heldout_golden` 严禁混用泄漏。
+- **已由代码/工具强制拦截**（详见 [tests/unit/test_architecture_boundaries.py](tests/unit/test_architecture_boundaries.py) 与 CI Gitleaks）：`core/` 依赖白名单；`agent/` 禁直连数仓驱动/DB/FastAPI；`data/guardrails/` 禁写 `doris`/`mysql` 分支及导入适配器；全局禁用 `asyncpg`、`sqlalchemy.orm`、重型 `langchain`；`skills/` 禁可执行脚本与 JS formatter；`web/src/` 禁 `eval`/`new Function`/`dangerouslySetInnerHTML`；禁硬编码密钥/Token/密码。
+- **需随业务设计持续落实与评审**：数仓查询必经统一只读护栏（AST、RLS、敏感列、分区裁剪、三态可加性、防扇出）；数据源密码加密落库；AI 仅输出纯数据 `ChartSpec`；中间结果落不可变 Parquet、DuckDB 不常驻内存；单次纠偏不自动修改全局语义层；评估集 `dev_tuning` 与 `heldout_golden` 严禁混用泄漏。
 
 ---
 
 ## 5. 编码规范
 
-### 5.1 命名规范
-
-- **类名**：大驼峰命名法（PascalCase），如 `ChartSpec`、`DorisAdapter`、`VersionReportModel`
-- **方法/函数**：小写+下划线（snake_case），如 `run_warehouse_sql`、`get_track_list`
-- **变量**：小写+下划线（snake_case），如 `project_id`、`base_url`、`query_id`
-- **常量**：全大写+下划线（UPPER_SNAKE_CASE），如 `MAX_RETRY_COUNT`、`API_KEY`
-- **私有成员**：默认单下划线前缀（仓储、服务、序列化器等，如 `_build_summary`、`self._repo`）；仅封装外部 HTTP 调用的客户端与推送类为彻底隐藏内部实现（避免子类覆盖/外部误用）才使用双下划线，如 `LlmClient.__wait_rate_limit`、`ImSender.__send`、`self.__tokens`
-
-### 5.2 代码组织与类型要求
-
-- **格式统一以 `ruff format` 为准**（与 CI 门禁完全一致）：顶层函数/类之间空两行，类内相邻方法之间空一行，方法/函数内部不留多余空行。
-- **类型注解与行宽**：Python >= 3.12，所有函数与方法必须写完整参数和返回值类型注解（严格满足 `mypy` `disallow_untyped_defs = true`），单行长度上限 `100` 字符（见 `pyproject.toml`）。
+- **命名、格式与类型注解**均由 [pyproject.toml](pyproject.toml) 强制检查（`ruff check` 含 `N` 命名规范、`ruff format --check` 行宽 100、`mypy` `disallow_untyped_defs = true`），不再在此重复细则。
+- **私有成员约定**（工具不强制）：默认单下划线前缀（如 `_build_summary`、`self._repo`）；仅封装外部 HTTP 调用的客户端与推送类为隐藏内部实现才用双下划线（如 `LlmClient.__wait_rate_limit`、`self.__tokens`）。
 
 ---
 
