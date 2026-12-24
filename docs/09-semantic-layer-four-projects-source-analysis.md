@@ -7,7 +7,7 @@
 > - **NVIDIA Auto-Ontology**：GitHub 开源仓库 [`NVIDIA/auto-ontology`](https://github.com/NVIDIA/auto-ontology)（`main` 分支，已直接核验 `dal/`、`semantic/`、`retrieval/text_to_sql/react/`、`server/zones/` 源码；部分编译与护栏细节交叉引用 [04-nvidia-auto-ontology-deep-research.md](./04-nvidia-auto-ontology-deep-research.md)）
 > - **Agentic BI（NewtonData）**：无公开源代码，依据架构调研笔记 [02-agentic-bi-deep-research.md](./02-agentic-bi-deep-research.md) 整理
 >
-> **关联文档**：[01-cappy](./01-cappy-deep-research.md) · [02-agentic-bi](./02-agentic-bi-deep-research.md) · [03-qwenpaw-data-2.0](./03-qwenpaw-data-2.0-deep-research.md) · [04-nvidia-auto-ontology](./04-nvidia-auto-ontology-deep-research.md) · [05-对比问答](./05-data-agent-comparison-and-qa.md) · [06-整体架构](./06-datapilot-architecture-design.md) · [07-ADR](./07-datapilot-architecture-decisions.md)
+> **关联文档**：[01-cappy](./01-cappy-deep-research.md) · [02-agentic-bi](./02-agentic-bi-deep-research.md) · [03-qwenpaw-data-2.0](./03-qwenpaw-data-2.0-deep-research.md) · [04-nvidia-auto-ontology](./04-nvidia-auto-ontology-deep-research.md) · [05-对比问答](./05-data-agent-comparison-and-qa.md) · [06-整体架构](./06-datapilot-architecture-design.md)
 
 ---
 

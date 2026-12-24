@@ -1,6 +1,6 @@
 # DataPilot 项目结构框架与技术选型规范
 
-> **文档定位**：承接 [06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md)（七层整体架构）与 [07-datapilot-architecture-decisions.md](./07-datapilot-architecture-decisions.md)（ADR-01 ~ ADR-10），定义仓库宏观分层框架、模块依赖边界与各层核心技术选型。  
+> **文档定位**：承接 [06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md)（七层整体架构），定义仓库宏观分层框架、模块依赖边界与各层核心技术选型。  
 > **演进原则**：本文只锁定**顶层目录职责、核心模块边界与技术选型基线**，不预先固化具体文件名；进入编码后各模块内部文件按实际复杂度自然拆分演进。
 
 ---
@@ -13,7 +13,7 @@
 DataPilot/
 ├── pyproject.toml / uv.lock / Dockerfile   # Python 后端依赖锁、质量门禁与运行时镜像
 ├── deploy/                                 # 本地与单机部署编排（PG 17、Prometheus 等）
-├── docs/                                   # 调研、整体架构设计、ADR 与选型规范
+├── docs/                                   # 调研、整体架构设计与选型规范
 ├── skills/                                 # 【出厂内置技能库】只读内置模板（图表 + 分析 SOP），启动自动扫描；支持与 PG 后台上传版热叠加
 │   ├── charts/                             # 专业分析图表模板（适用说明 + 纯数据 JSON 映射，零 JS 防 XSS）
 │   └── analysis/                           # 通用分析方法论 SOP（不硬编码物理表名）

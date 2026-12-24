@@ -38,7 +38,6 @@ DataPilot 是面向企业级只读数仓（**Apache Doris + MySQL**）的智能�
 
 涉及架构边界、模块职责或技术选型时，必须先查阅以下单一事实源文档（不凭空猜测）：
 - 整体七层架构：[docs/06-datapilot-architecture-design.md](docs/06-datapilot-architecture-design.md)
-- 核心架构决策（ADR-01 ~ ADR-10）：[docs/07-datapilot-architecture-decisions.md](docs/07-datapilot-architecture-decisions.md)
 - 项目结构框架与技术选型：[docs/08-datapilot-project-structure-and-tech-stack.md](docs/08-datapilot-project-structure-and-tech-stack.md)
 
 ---
@@ -51,7 +50,7 @@ DataPilot 是面向企业级只读数仓（**Apache Doris + MySQL**）的智能�
 DataPilot/
 ├── pyproject.toml / uv.lock / Dockerfile   # Python 3.12 + uv 依赖与后端镜像
 ├── deploy/                                 # 本地与单机部署编排
-├── docs/                                   # 调研资料、架构设计、ADR 与选型规范
+├── docs/                                   # 调研资料、架构设计与选型规范
 ├── skills/                                 # 出厂内置技能库（图表模板 + 分析 SOP），与 PG 后台热更新版叠加
 ├── sandbox/                                # 按需隔离的无网络 Python 代码沙箱镜像（与主后端分离）
 ├── src/datapilot/                          # 后端核心包（见下方模块边界）
@@ -113,4 +112,3 @@ uv run pytest -m "not eval and not integration" --cov --cov-report=term-missing
 - **踩坑下沉铁律**：每修完一个线上或返工 Bug，优先将其沉淀为 `tests/unit/test_architecture_boundaries.py` 静态门禁、回归测试或护栏用例；只有工具实在拦不住的软约束才写入 `AGENTS.md`。
 - **变更体积告警**：单次改动有效增删总行数（排除锁文件与 `docs/assets/`）超过 `400` 行时，`verify.py` 与 PR 分流会发出拆分告警（仅提醒，不阻断）。
 - 禁止在代码、日志、测试样例或配置文件中硬编码任何真实密钥、Token 或数据库密码（CI 已启用 `gitleaks` 扫描）。
-- 涉及架构、模块边界或核心技术选型调整时，同步更新 `docs/07-datapilot-architecture-decisions.md`（ADR）。

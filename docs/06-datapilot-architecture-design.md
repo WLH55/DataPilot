@@ -1,7 +1,6 @@
 # DataPilot 企业级 Data Agent 整体架构设计文档（v2.0）
 
 > **文档状态**：整体架构定稿（v2.0，已吸收深度调研、多轮第一性原理架构对齐及独立同行评审修正）  
-> **关联决策记录**：[07-datapilot-architecture-decisions.md](./07-datapilot-architecture-decisions.md)（完整记录 10 项核心 ADR 的决策背景、备选方案、取舍理由与反过度设计边界）  
 > **前置调研基线**：[01-cappy](./01-cappy-deep-research.md) · [02-agentic-bi](./02-agentic-bi-deep-research.md) · [03-qwenpaw-2.0](./03-qwenpaw-data-2.0-deep-research.md) · [04-nvidia-auto-ontology](./04-nvidia-auto-ontology-deep-research.md) · [05-对比问答](./05-data-agent-comparison-and-qa.md) · [小红书](./小红书数据开发AI化实践-借助知识工程与本体语义层让AI读懂数据开发.md) · [高德上](./高德Data_Agent实践-从业务问题到可信数据（上篇）.md) / [高德下](./高德Data_Agent实践-从数字到业务决策（下篇）.md)  
 > **适用范围**：面向 **Google 投放广告 + App 会员订阅 + 常规互联网产品分析** 场景，对接专职数仓团队维护的 **Apache Doris + MySQL** 只读数仓，提供「自然语言问数 → 自动取数分析 → 可视化交互报告（可维护专业图表模板 Skill + 用户 0ms 合法切换图表）」。
 
