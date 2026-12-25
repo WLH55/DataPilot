@@ -21,7 +21,7 @@
 | 行业来源 | DataPilot 吸收的核心机制 | 明确舍弃的过度设计 |
 | :--- | :--- | :--- |
 | **Cappy 26.4.0** | 瞬时 `:memory:` DuckDB 二次 Join + 结果持久化重建、工具双份输出（40 行给模型/全量给前端）、动态工具裁剪 `PromptComposer`、5 类外置硬刹车、悬挂工具终态归一 | 放弃仅靠正则做 SQL 校验；放弃绑定不支持 Doris 的 MetricFlow |
-| **Agentic BI** | 语义与执行双平面解耦、`sqlglot` 确定性硬护栏、局部回退重试（≤3）、只缓存 SQL 不缓存结果且命中必重过护栏、`Fail-Closed` 诚实拒答 | 放弃“一问一 SQL”的刚性单向管道（阻碍多步归因）与纯手工重手写 YAML |
+| **Agentic BI** | 语义与执行双平面解耦、`sqlglot` 确定性硬护栏、局部回退重试（≤3）、`Fail-Closed` 诚实拒答 | 放弃“一问一 SQL”的刚性单向管道（阻碍多步归因）与纯手工重手写 YAML |
 | **QwenPaw-Data 2.0** | 双时间尺度隔离、企业口径与部门偏好作用域分离、`Skill-Hub` 事实与方法解耦、`Data-Native` 数据对象血缘、独立上下文 `Self-Judge`、Eval 防泄漏隔离 | 放弃重型独立四图 Cypher 图数据库与全自动无人审批改库 |
 | **NVIDIA Auto-Ontology** | `check_answerable` 可回答性预检 + 字面量倒排锚点、零前置 Schema + `Not-in-View`、空结果三级探针 + 反 `SELECT NULL`、**0-Token `answer_numbers` 数字溯源**、无外键漂移快照、`fixed/broke` 翻转账本 | 放弃重型 8B Reranker；补齐其缺失的动态 RLS、DuckDB 二次计算、分析/图表 Skill 与容器沙箱 |
 | **小红书 (OLA/DWA)** | 三层知识建模（本体/指标语义/物理映射）、单指标多路径 `routes[]` 严格多选一选表、真实需求评测集 | 放弃存量 ETL 逻辑血缘反推引擎（DataPilot 专注只读分析，不负责数仓 ETL 开发）及 Phase 1 定时跨层数值对账（属数仓自身 DQC 职责，后续按需再议） |
@@ -134,7 +134,7 @@ flowchart TB
    - **瞬时无状态 DuckDB**：`run_duckdb_sql` 不常驻内存连接——每次调用现拉全新 `:memory:` 实例（限制 `memory_limit`、`enable_external_access=false` 仅白名单放行本次所需 Parquet），将 SQL 引用的 `obj_1` 动态注册为 `CREATE TEMP VIEW obj_1 AS SELECT * FROM read_parquet(...)`，毫秒级完成跨 Doris/MySQL 二次 Join、双事实表分开聚合关联或与上传 CSV 拼表，在 `finally` 中立即销毁。
    - **工具双份输出（Dual Output）**：仅向 LLM 返回截断后的前 **40 行**（单格 ≤ 200 字符）+ 总行数与统计摘要；全量 Parquet 供前端图表渲染、DuckDB 二次计算与沙箱只读读取。
 3. **90% 通用 `sqlglot` AST 硬护栏 + 10% `Adapter` 引擎成本预检**
-   所有发往数仓的 SQL（含 SQL 缓存命中，缓存只存 SQL 不存结果集且 Key 强绑定 `rls_policy_hash + semantic_version`）必须串行通过：
+   所有发往数仓的 SQL 必须串行通过（Phase 1 不做 SQL 缓存，理由见 [10 号文档 Q23](./10-semantic-layer-design-draft-and-qa.md)）：
    - **① 语法与只读闸（通用）**：`sqlglot.parse_one(sql, read=adapter.dialect)` 解析完整 AST，严禁多语句、任何 DDL/DML 写操作及危险系统函数。
    - **② 视野门禁、列封锁与「子查询包裹式」RLS 改写闸（通用）**：
      - 校验目标表必已被本轮检索展示（`Not-in-View` 防盲猜表），核对用户角色的表/列白名单；
@@ -182,7 +182,7 @@ flowchart TB
      - 会话工作记忆：对话摘要 + `DataObject` 血缘账本（多轮追问支持纯视图 0 重查、局部改口径只重跑受影响半条链）；
      - 个人/部门长期偏好：采用「AI 提议 + 用户点确认后生效」，前端明确展示本次生效标签并支持一键开关/删除；
      - 企业口径红线：对话中涉及企业口径的纠偏**绝不**写入个人记忆，统一转交 Layer 6 治理流。
-   - **4 类记忆分类失效**：Parquet `DataObject` TTL（如 24h）自动清理 + 跨天标脏；偏好冲突 `superseded` 覆盖 + 90 天未命中休眠；指标/Few-shot/缓存强绑定版本与字段指纹联动失效；业务事件按查询时间窗口硬过滤。
+   - **4 类记忆分类失效**：Parquet `DataObject` TTL（如 24h）自动清理 + 跨天标脏；偏好冲突 `superseded` 覆盖 + 90 天未命中休眠；指标/Few-shot 强绑定版本与字段指纹联动失效；业务事件按查询时间窗口硬过滤。
 6. **按需容器沙箱与声明式防 XSS 可视化体系**
    - **按需触发的无网络容器沙箱池**：90% 日常问数与图表仅靠 Doris/MySQL + DuckDB SQL 完成，**不启动沙箱**；仅当 AI 判断需要自定义 Python 统计/归因/拟合代码时，按需调用 `run_python_sandbox`，路由至预热无网络（`--network=none`）Docker/K8s 容器池（可选 gVisor），只读挂载对应 Parquet、限 CPU/RAM/30s 超时、用完销毁。高频成熟算法可沉淀为工具函数预装进沙箱镜像供 AI 直接 `import`。
    - **纯数据 `ChartSpec` + 图表资格矩阵 + 0ms 秒切**：`render_report_block` **严禁输出任何 ECharts JS 函数（彻底杜绝 XSS 与 JSON 崩溃）**，只输出经 Pydantic 校验的纯字段映射 `ChartSpec`（`chart_type`, `query_id`, `encodings`, `template_id`），由前端安全渲染器组装 ECharts 配置。前端结合 `DataObjectMeta` 的列类型与三态可加性维护 **「图表资格矩阵」**（例如不可加比率列自动禁用饼图/堆叠面积图），合法常规图表复用前端已缓存的 `query_id` **0ms 零 LLM 瞬切**；切换至需重构数据形态的高级分析模板时，一键指定目标图表 Skill 触发重算。
