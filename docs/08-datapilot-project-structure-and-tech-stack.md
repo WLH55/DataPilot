@@ -34,7 +34,7 @@ DataPilot/
 | :--- | :---: | :--- |
 | `core/` | 全局内核契约 | 零外部依赖的共享数据结构（`DataObjectMeta`、`ChartSpec`、`HarnessPolicy`、`UserContext`）、统一异常与鉴权安全基座 |
 | `agent/` | Layer 3 | 极简业务无关 ReAct 循环内核（LangGraph + PG 断点续传 + 悬挂终态归一 + 5 类硬刹车）、`Fast/Deep` 策略包、动态提示词与上下文预算、3 类按需隔离专用子体（`Self-Judge` / `Explore` / `Parallel Worker`）及固定 7~8 个通用原子 Tools |
-| `semantic/` | Layer 1 | 本体/多路径指标 `routes[]`/三态可加性/通用业务规则模型、PG 混合检索（`pgvector` + `pg_trgm` + 字面量锚点）、轻量起草（读数仓真实主键）、结构漂移与跨层对账、业务事件只读采集旁路 |
+| `semantic/` | Layer 1 | 本体/多路径指标 `routes[]`/三态可加性/通用业务规则模型、自适应混合检索（`pgvector` + 进程内 `BM25` + 极简编码字典）、模块级版本发布包、轻量起草（读数仓主键与水位线）、结构漂移监测、业务事件只读采集旁路 |
 | `data/` | Layer 2 | 90% 通用 `sqlglot` AST 硬护栏（只读、子查询包裹 RLS、顶层分区、三态与扇出、后置 0-Token 数字溯源）、10% 可插拔只读 `WarehouseAdapter`（Doris / MySQL）、不可变 Zstd Parquet 存储、无状态瞬时 `:memory:` DuckDB 及按需无网容器沙箱调度 |
 | `memory/` | Layer 3 | `DataObject` 血缘图与局部重算判定、显式确认制个人/部门长期偏好（冲突覆盖 + 休眠 + 界面开关） |
 | `llm/` | 模型网关层 | 统一 OpenAI 兼容客户端与四角色解耦路由（`Reasoning` / `Fast` / `Embed` / `Judge`，支持云端 API 与内网 vLLM 热切） |
@@ -75,7 +75,7 @@ flowchart LR
 | **Web 与数据契约** | `FastAPI` + `Uvicorn` + `Pydantic v2` + `pydantic-settings` + `sse-starlette` | Pydantic v2 统一 API、Tool Schema、`ChartSpec` 与语义配置契约，与仓库严格 `mypy` 无缝配合；SSE 原生支持步骤流与报告块流式推送 |
 | **Agent 核心编排** | `langgraph` + `langgraph-checkpoint-postgres`（**不引入重型 `langchain` 封装**） | 只使用 LangGraph 的状态图、PG 原生断点续传与 HITL `interrupt()`；底层模型调用直连轻量 SDK，内核极薄透明、不被黑盒框架升级绑架 |
 | **LLM 网关与 Token** | `openai`（`AsyncOpenAI`）+ 自研薄 `ModelRouter` + `tenacity` + `tiktoken` | 统一 OpenAI 兼容协议按 4 角色热切云端 API 与内网 vLLM；用真实 Tokenizer 算窗口水位（避开 `字符/4` 严重低估中文的坑）；若未来多项目共享配额/多非标厂商，可无缝外置 `LiteLLM Proxy` |
-| **系统单库底座** | **PostgreSQL 17**（`pgvector/pgvector:pg17`）+ **`SQLAlchemy 2.0 Core`** + **`psycopg[binary,pool]` (psycopg3)** + `alembic` | **关键一致点**：`langgraph-checkpoint-postgres` 原生基于 `psycopg3`，全栈统一 `psycopg3` 避免与 `asyncpg` 混用两套连接池；**弃用 ORM 改用 Core**，杜绝异步懒加载连接泄漏；`pgvector halfvec` + `pg_trgm` 支撑亚毫秒混合检索 |
+| **系统单库底座** | **PostgreSQL 17**（`pgvector/pgvector:pg17`）+ **`SQLAlchemy 2.0 Core`** + **`psycopg[binary,pool]` (psycopg3)** + `alembic` | **关键一致点**：`langgraph-checkpoint-postgres` 原生基于 `psycopg3`，全栈统一 `psycopg3` 避免与 `asyncpg` 混用两套连接池；**弃用 ORM 改用 Core**，杜绝异步懒加载连接泄漏；`pgvector halfvec` 配合进程内轻量中英文 `BM25` 支撑混合检索（零 `pg_trgm` 扩展） |
 | **SQL AST 护栏** | **`sqlglot[c]`** | C 加速（mypyc）解析与改写，原生支持 `doris` / `mysql` / `duckdb` 等 30+ 方言，一份代码通吃 90% 通用护栏（只读、子查询包裹 RLS、分区裁剪、扇出检测） |
 | **数仓只读连接器** | **`PyMySQL`**（封装于受控线程池 + 连接池） | Apache Doris 100% 兼容 MySQL 协议，`PyMySQL` 对 Doris 协议细节实战兼容性最稳；大结果集场景后续可按需扩展 Doris Arrow Flight |
 | **状态外置与二次计算** | **`pyarrow` + `duckdb`** | PyArrow 写入不可变 Zstd Parquet（单机存本地挂载目录，多机存已有 PG 或公司共享盘，**零新增 MinIO**）；`duckdb` 现拉现毁 `:memory:` 实例零拷贝查询 Parquet，兼顾多 Worker 断点续传与零 OOM |

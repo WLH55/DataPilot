@@ -24,7 +24,7 @@
 | **Agentic BI** | 语义与执行双平面解耦、`sqlglot` 确定性硬护栏、局部回退重试（≤3）、只缓存 SQL 不缓存结果且命中必重过护栏、`Fail-Closed` 诚实拒答 | 放弃“一问一 SQL”的刚性单向管道（阻碍多步归因）与纯手工重手写 YAML |
 | **QwenPaw-Data 2.0** | 双时间尺度隔离、企业口径与部门偏好作用域分离、`Skill-Hub` 事实与方法解耦、`Data-Native` 数据对象血缘、独立上下文 `Self-Judge`、Eval 防泄漏隔离 | 放弃重型独立四图 Cypher 图数据库与全自动无人审批改库 |
 | **NVIDIA Auto-Ontology** | `check_answerable` 可回答性预检 + 字面量倒排锚点、零前置 Schema + `Not-in-View`、空结果三级探针 + 反 `SELECT NULL`、**0-Token `answer_numbers` 数字溯源**、无外键漂移快照、`fixed/broke` 翻转账本 | 放弃重型 8B Reranker；补齐其缺失的动态 RLS、DuckDB 二次计算、分析/图表 Skill 与容器沙箱 |
-| **小红书 (OLA/DWA)** | 三层知识建模（本体/指标语义/物理映射）、单指标多路径 `routes[]` 选表、**跨层（DWD/DWS）定期数值对账**、真实需求评测集 | 放弃存量 ETL 逻辑血缘反推引擎（DataPilot 专注只读分析，不负责数仓 ETL 开发） |
+| **小红书 (OLA/DWA)** | 三层知识建模（本体/指标语义/物理映射）、单指标多路径 `routes[]` 严格多选一选表、真实需求评测集 | 放弃存量 ETL 逻辑血缘反推引擎（DataPilot 专注只读分析，不负责数仓 ETL 开发）及 Phase 1 定时跨层数值对账（属数仓自身 DQC 职责，后续按需再议） |
 | **高德 (上/下篇)** | 「降维取可信数 + 升维出业务判断」全链路、CFHL 框架、可得性核对、轻量事件自动采集旁路、先做减法再配参照、AI 提供带置信度的 A/B 可选项而非替人拍板 | 避免对简单即时查数强行跑全量重校验导致耗时飙升 |
 
 ---
@@ -53,10 +53,10 @@ flowchart TB
     end
 
     subgraph L1["Layer 1: 语义与本体层"]
-        DRAFT["轻量起草与巡检器 (读建表主键/采样/漂移报警/routes跨层对账)"]
+        DRAFT["轻量起草与巡检器 (读建表主键/水位线/结构漂移/发布冒烟)"]
         EVT["轻量只读事件同步旁路 (发版 Webhook / 变更日志 / 节假日 / 人工)"]
         SEM["三层作用域资产 (企业本体与通用规则 / 多路径三态指标 / 部门偏好)"]
-        PG[("PostgreSQL 17 (单库多用: 业务库/Checkpointer/OTel Trace与审计/pgvector+pg_trgm)")]
+        PG[("PostgreSQL 17 (单库多用: 业务库/Checkpointer/OTel Trace与审计/pgvector(halfvec))")]
     end
 
     subgraph L2["Layer 2: 数据执行与安全护栏层"]
@@ -81,7 +81,7 @@ flowchart TB
     WEB & IM & MCP --> PRE --> LOOP
     ADMIN --> SEM --> PG
     DRAFT & EVT --> PG
-    DRAFT -. "只读元数据与对账" .-> DW
+    DRAFT -. "只读元数据与探查" .-> DW
     LOOP <--> PG
     LOOP <--> LLM
     LOOP --> TOOLS
@@ -115,14 +115,12 @@ flowchart TB
        - `non_additive`（ROAS、CTR、留存率、去重 UV：**禁直接 `SUM`/`AVG`**，须分子分母分别聚合或使用 Doris `BITMAP_UNION_COUNT` 等底层汇总表达式）
      - **多路径选表 `routes[]`（借鉴小红书）**：同一指标在 Doris DWD 明细表与 DWS 日汇总表共存时，声明各路径支持的维度与单日量级，选路时**先校验维度覆盖、再选扫描成本最低的表**。
    - **部门与个人作用域层（Workspace Scope）**：隔离投放组、产品组、管理层的默认拆解维度与常用看数视角，严禁覆盖企业统一指标公式。
-2. **轻量冷启动、业务事件自动旁路与双轨漂移守护**
-   - **轻量采样起草器（不引入重型 8B Reranker）**：面向专职数仓维护的干净分层表（`dwd_`/`dws_`/`dm_` 白名单），**直接解析 Doris `SHOW CREATE TABLE`（`UNIQUE KEY`/`AGGREGATE KEY`/`BITMAP`/`HLL`）与 MySQL 主键作为真实复合主键**；仅对最新有效分区做带熔断的均匀抽样以补充枚举值、日期格式与隐式关联探测，产出初稿进入 Web 治理台。
-   - **人工认证与双轨漂移守护**：Owner 在 Web 治理台审核点 **`Certified`** 盖章，发布不可变版本快照（支持导出标准 YAML 存 Git 备份）。同时运行两道定时巡检：
-     1. **结构漂移巡检**：无外键字段指纹快照监控数仓表列增删改类型，变化即标红 `incompatible` 并阻断旧 Few-shot/缓存；
-     2. **跨层数值对账（借鉴小红书）**：每周抽样 `T-7` 窗口比对同一指标下各 `routes[]`（如 DWS vs DWD）总额，偏差超阈值（1%~3%）自动告警，防静默 ETL 逻辑漂移导致同屏数字打架。
+2. **轻量起草、模块级版本发布与漂移守护**（细化定稿见 [10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md)）
+   - **轻量元数据起草器（不引入重型 8B Reranker）**：面向专职数仓维护的干净分层表（`dwd_`/`dws_`/`dm_` 白名单），**直接解析 Doris `SHOW CREATE TABLE`（`UNIQUE KEY`/`AGGREGATE KEY`/`BITMAP`/`HLL`）与 MySQL 主键作为真实复合主键**，并轻量探测表级**最新完整数据日期（水位线）**；**不做**动态业务实体名（项目/设计师等）全量搬运抽样（改由强 AI 按需实时只读查库）。
+   - **模块级不可变发布包（Tag 模式）与三合一结构漂移守护**：Owner 在 Web 治理台审核发布时，对新增/改动指标跑**最新 1 天分区实库冒烟预览**防公式手滑，打包生成模块级不可变只读快照（`v1/v2/v3`）并切换生效指针（支持 0 秒回滚与导出 YAML）；线上运行定时元数据指纹 + 手动同步 + 在线 `Unknown column` 即时单表复核监测改表漂移并列级精准标红 `incompatible`（跨层 DWD/DWS 数值对账属数仓 DQC 职责，Phase 1 不提前建设）。
    - **轻量只读事件自动采集旁路（借鉴高德下篇）**：除人工录入外，通过极简只读 Webhook/同步脚本对接发版通知、Google Ads 变更日志表、公共节假日 API 及 IM `/event` 快捷录入，防止事件日历两周后沦为僵尸空表。
-3. **混合检索索引（单库 PostgreSQL）**
-   - 依托 PG `pgvector`（`halfvec` 向量）+ `pg_trgm`（精确标识符/黑话三元组）+ 轻量关系边表 + **高频维度字面量倒排锚点（`value_anchors`）**（如具体广告系列名 `"UAC_US_Holiday_V2"`，防向量漏召回），按隔离集合存储认证指标、物理表列、业务事件与已认证 Few-shot SQL。
+3. **自适应混合检索索引（单库 PostgreSQL，零 `pg_trgm`）**
+   - 依托 PG `pgvector`（`halfvec` 向量）+ **进程内轻量中英文 `BM25`** 双路 RRF 融合 + 轻量关系边表（按命中表双向扩跳输出局部路网交由 AI 选路）+ **极简编码翻译与俗称字典**（不含动态业务实体名），按模块规模自适应披露（小模块附全量精简目录，大模块 Top-K + AI 翻书补搜）。
 
 ---
 
@@ -278,7 +276,7 @@ sequenceDiagram
 | :--- | :--- | :--- |
 | **后端主服务 & API** | Python 3.12 + FastAPI + Pydantic v2 + SSE | 与现有仓库完全一致，数据与 AI 生态最成熟 |
 | **Agent 核心编排** | LangGraph + `AsyncPostgresSaver` + 自定义薄 `HarnessPolicy` | 原生 PG 断点续传、HITL 暂停恢复与流式事件 |
-| **元数据 & 语义底座** | PostgreSQL 17 + `pgvector` (`halfvec`) + `pg_trgm` + SQLAlchemy Core | 单库多用，零额外向量库/图库运维 |
+| **元数据 & 语义底座** | PostgreSQL 17 + `pgvector` (`halfvec`) + SQLAlchemy Core | 单库多用，`pgvector` + 进程内 `BM25` 双路检索，零 `pg_trgm`/向量库/图库运维 |
 | **中间状态与二次计算** | 不可变 Zstd Parquet（本地目录/已有 PG）+ 无状态瞬时 DuckDB (`:memory:`) + PyArrow | 兼顾多 Worker 断点续传、零 OOM 与毫秒级跨源 Join，零新增 MinIO |
 | **SQL 护栏与引擎适配** | `sqlglot[c]`（90% 通用 AST）+ 可插拔 `WarehouseAdapter`（Doris / MySQL） | C 加速解析，一套护栏通吃多方言，引擎特化隔离在 10% Adapter |
 | **按需代码隔离沙箱** | 独立预热无网络 Docker/K8s 容器池（可选 gVisor `runsc`） | 仅复杂统计按需启动，常规取数零开销，常规企业集群易落地 |
