@@ -1,0 +1,231 @@
+# Design
+
+## Context
+
+- 动机见 proposal.md；行为契约见 `specs/semantic-asset-store/spec.md` 与 `specs/ci-quality-pipeline/spec.md`。
+- 现状：`src/datapilot/` 各子包只有空 `__init__.py`，`pyproject.toml` 无运行时依赖，`deploy/` 为空。
+- 已定约束：PG 17 单库 + SQLAlchemy 2.0 Core（禁 ORM、禁 `asyncpg`）+ `psycopg3` + Alembic（08 号文档）；FastAPI / LangGraph 全异步，故存储层采用异步访问；`db/`、`pyproject.toml`、`.github/workflows/` 属 `risk:red` 路径。
+- grill-me 已定：拆小范围（本 change 不含体检 / 影响面 / YAML / 向量）；编辑区用 1 张通用 JSONB 表；CI 用临时 PG 服务容器跑存储测试；8 种资产字段按 10 号文档 2.1 起草，在本文件一次审定。
+
+## Goals / Non-Goals
+
+**Goals:**
+- 8 种资产契约一次审定，字段放 JSONB，后续增减字段无需改表迁移。
+- 发布打包逻辑写成纯函数，可离线单测；存储层只负责读写与事务。
+
+**Non-Goals:**
+- 机器生成字段（字段物理类型、表结构指纹、数据水位线、关联边实测结果）——由元数据探查 change 补进 JSONB 契约。
+- 内存缓存生效包、按 `content_hash` 刷向量——由检索 change 实现。
+- 权限鉴权：本期 `actor` 由调用方传入字符串，不校验身份。
+- 分页：列表接口暂不分页，分页随治理后台 REST 接口一起做。
+
+## Decisions
+
+### D1 代码落位
+
+| 位置 | 内容 |
+|---|---|
+| `src/datapilot/semantic/assets.py` | 8 种资产 Pydantic 模型、`AssetType` 枚举、各类型"唯一身份证"计算 |
+| `src/datapilot/semantic/release.py` | 纯函数：输入模块 + 候选资产，输出发布包（含绑定表缺失检查） |
+| `src/datapilot/semantic/store.py` | 异步存储：编辑区增改查/停用、发布、回滚、读生效包与历史；两个异常类 |
+| `src/datapilot/db/tables.py` | SQLAlchemy Core `MetaData` 与 3 张表定义（单一事实源） |
+| `src/datapilot/db/migrations/` + 根目录 `alembic.ini` | Alembic 环境与首个迁移 |
+
+不新增 `core/` 内容：这些类型只被语义层使用，不是全局契约。
+
+### D2 三张表
+
+**`semantic_assets`（编辑区，每条资产 1 行）**
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `id` | bigint identity PK | |
+| `asset_type` | text | 8 种之一 |
+| `asset_key` | text | 唯一身份证拼成的规范字符串 |
+| `domain_code` | text NULL | 模块级资产（模块、指标、规则、黄金案例、模块作用域关联边）的所属模块 |
+| `table_ref` | text NULL | 表级资产（数据表、字段、编码翻译）的所属表；关联边存左表 |
+| `content` | jsonb | 经 Pydantic 校验后的完整内容 |
+| `status` | text | `active` / `disabled` |
+| `updated_by` / `updated_at` | text / timestamptz | |
+
+约束与索引：`UNIQUE (asset_type, asset_key)`；索引 `(asset_type, domain_code)`、`(asset_type, table_ref)`。
+`domain_code` / `table_ref` 冗余出来是为了让打包和列表只按索引读一个模块或一张表的数据——3,000 张表时全库字段可能有十万行，不能整表读进内存。
+
+**`semantic_domain_releases`（只读快照，每次发布 1 行）**：`id` bigint identity PK、`domain_code`、`version` int、`package` jsonb、`published_by`、`published_at`；`UNIQUE (domain_code, version)`。代码只 INSERT 不 UPDATE。
+
+**`semantic_active_releases`（生效指针，每模块 1 行）**：`domain_code` PK、`release_id` FK → `semantic_domain_releases.id`、`updated_by`、`updated_at`。
+
+- 为什么指针单独一张表而不是快照表上加 `is_active`：切换只改 1 行，语义直观；快照表因此保持"只插入"。
+- 编辑区用通用表而非 8 张专表：见 grill-me 结论；代价是数据库层不约束字段，由 Pydantic 在写入边界兜住。
+
+### D3 唯一身份证与 `table_ref`
+
+- `table_ref = "{datasource}:{table_fqn}"`，如 `doris_main:tianji_bi.ads_google_ads_realtime_daily`。字段、编码翻译、关联边、指标计算路径都用 `table_ref` 指向表。
+- `asset_key` 规则（`|` 分隔）：
+
+| 类型 | `asset_key` |
+|---|---|
+| domain | `{code}` |
+| table | `{table_ref}` |
+| column | `{table_ref}\|{column_name}` |
+| value_anchor | `{table_ref}\|{column_name}\|{raw_value}` |
+| join | `{scope 或 *}\|{left_table_ref}({左列逗号连接})\|{right_table_ref}({右列逗号连接})` |
+| metric / rule / verified_query | `{domain_code}\|{code}` |
+
+- 代号（`code`）格式统一 `^[a-z][a-z0-9_]{0,63}$`。10 号文档"界面新建时系统自动生成代号"属于治理后台 change，本期代号由调用方提供。
+
+### D4 8 种资产字段清单（待审）
+
+公共约定：所有模型 `extra="forbid"`；`synonyms` 默认空列表；SQL 片段字段本期只存不校验（语法白名单属发布前体检 change）。
+
+**① 报表模块 `domain`**
+
+| 字段 | 类型 | 说明 / 例子 |
+|---|---|---|
+| `code` | str | `realtime` |
+| `name` | str | 实时看板 |
+| `description` | str = "" | |
+| `synonyms` | list[str] | 实时、看板 |
+| `table_refs` | list[str] | 模块绑定的表（模块-表多对多绑定就存在这里） |
+
+**② 数据表 / 逻辑视图 `table`**
+
+| 字段 | 类型 | 说明 / 例子 |
+|---|---|---|
+| `datasource` | str | `doris_main` |
+| `table_fqn` | str | `tianji_bi.ads_google_ads_realtime_daily`；逻辑视图填逻辑名 |
+| `name` | str | 实时投放日表 |
+| `description` | str = "" | |
+| `category` | `business` / `dictionary` | 业务数据表 / 字典与配置表 |
+| `grain` | str \| None | 大白话粒度，如"每个广告组每天一行" |
+| `view_sql` | str \| None | 有值即逻辑视图（如冷热表 `UNION ALL`） |
+| `default_filter` | str \| None | `is_deleted = 0` |
+| `partition_column` | str \| None | `stat_date` |
+| `timezone` | str = `"UTC"` | IANA 时区名 |
+| `lookback_days` | int ≥ 0 = 0 | 回溯稳定天数 |
+| `week_start` | int 1–7 = 1 | 周起始日，1 = 周一 |
+
+**③ 表字段 `column`**
+
+| 字段 | 类型 | 说明 / 例子 |
+|---|---|---|
+| `table_ref` | str | |
+| `column_name` | str | `cost_micros` |
+| `name` | str | 花费（微美元） |
+| `description` | str = "" | |
+| `synonyms` | list[str] | 消耗 |
+| `conversion_hint` | str \| None | `cost_micros / 1000000.0` |
+| `additivity` | `additive` / `semi_additive` / `non_additive` / None | 仅度量列填写 |
+| `unit` | str \| None | `USD` / `%` / `ratio_0_1` |
+| `privacy` | `normal` / `masked` / `pii` / `confidential` = `normal` | 正常 / 脱敏 / PII 禁入模型 / 机密封锁 |
+| `rls_dimension` | str \| None | 行权限维度名，如 `country`（员工可见范围由 RBAC 配置） |
+
+**④ 编码翻译与俗称 `value_anchor`**
+
+| 字段 | 类型 | 说明 / 例子 |
+|---|---|---|
+| `table_ref` / `column_name` | str | `asset_type` |
+| `raw_value` | str | `2` |
+| `label` | str | 视频 |
+| `synonyms` | list[str] | 短视频 |
+
+**⑤ 表间关联 `join`**
+
+| 字段 | 类型 | 说明 / 例子 |
+|---|---|---|
+| `scope` | str \| None | 模块代号；None = 全局可用 |
+| `left_table_ref` / `right_table_ref` | str | 有向边 |
+| `on` | list[{`left_column`, `right_column`}]，≥ 1 | 支持复合多列 |
+| `extra_condition` | str \| None | 区间条件，如生效日期 `BETWEEN` |
+| `cardinality` | `many_to_one` / `one_to_one` / `many_to_many` | 多对多 = 禁止直连，须先预聚合 |
+| `note` | str = "" | 中文业务备注，如"按结算日关联" |
+
+跨库（Doris + MySQL）不设字段，由两端 `datasource` 不同推出。
+
+**⑥ 指标与计算路径 `metric`**（按 `kind` 区分两种）
+
+| 字段 | 类型 | 说明 / 例子 |
+|---|---|---|
+| `domain_code` / `code` | str | `realtime` / `ad_spend` |
+| `name` | str | 广告消耗 |
+| `description` | str = "" | |
+| `synonyms` | list[str] | 花费、烧了多少钱 |
+| `unit` | str \| None | `USD` |
+| `additivity` | 三态 | |
+| `kind` = `single` | — | 单表指标 |
+| `routes` | list[Route]，≥ 1 | 严格多选一，AI 按说明自选 |
+| `kind` = `composite` | — | 跨 N 表复合指标 |
+| `depends_on_tables` | list[str] | table_ref 清单 |
+| `depends_on_metrics` | list[str] | 子指标代号 |
+| `algorithm` | str | 算法大白话说明 |
+| `reference_sql` | str | 认证参考 SQL / CTE |
+
+Route：`table_ref`、`expression`（如 `SUM(cost_micros) / 1000000.0`）、`filter: str | None`、`dimensions: list[str]`（支持的维度列）、`note`（快慢说明，如"日汇总表，快，无小时"）。
+
+**⑦ 业务规则与黑话 `rule`**
+
+| 字段 | 类型 | 说明 / 例子 |
+|---|---|---|
+| `domain_code` / `code` | str | `organic` |
+| `name` | str | 自然量 |
+| `synonyms` | list[str] | 用户提到即触发 |
+| `description` | str | 规则正文 / 排坑提醒 |
+| `sql_condition` | str \| None | `campaign_id = 0 AND ad_group_id = 0` |
+| `bound_table_refs` | list[str] | 查到这些表时强制带出 |
+| `bound_metric_codes` | list[str] | 查到这些指标时强制带出 |
+
+**⑧ 认证黄金 SQL 案例 `verified_query`**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `domain_code` / `code` | str | |
+| `question` | str | 标准问法 |
+| `sql` | str | 认证 SQL |
+| `note` | str = "" | |
+
+### D5 发布包结构与打包规则
+
+```json
+{
+  "format_version": 1,
+  "domain": {...},
+  "tables": [...], "columns": [...], "value_anchors": [...], "joins": [...],
+  "metrics": [...], "rules": [...], "verified_queries": [...]
+}
+```
+
+- 每项为对应资产的 `content`；各列表按 `asset_key` 排序，同一份编辑区内容打出的包字节级一致，便于对比两个版本。
+- 读取范围：模块行 → `table_refs` 对应的表 → 这些表的字段/编码翻译 → `table_ref`（左表）在绑定表内的关联边再筛右表与作用域 → 本模块的指标/规则/黄金案例；全部只取 `active`。
+- 只校验"打包本身离不开"的引用：模块存在且启用、绑定表全部存在且启用。指标路径引用的表是否在模块内、规则绑定的指标是否存在等，留给发布前体检 change。
+
+### D6 事务与并发
+
+- 发布：单事务内 `SELECT max(version)` → 打包 → INSERT 快照 → UPSERT 指针。并发撞车由 `UNIQUE (domain_code, version)` 兜底，捕获唯一约束冲突后抛 `PublishError("并发发布冲突，请重试")`，事务整体回滚。
+- 回滚：单事务内校验 `(domain_code, version)` 存在 → UPDATE 指针。
+- 不用 `SERIALIZABLE` 或显式行锁：唯一约束已足够，且更简单。
+
+### D7 异步访问与迁移
+
+- 应用：`create_async_engine("postgresql+psycopg://...")`；`store.py` 接收 `AsyncEngine`，用 SQLAlchemy Core 表达式，JSONB 用 `sqlalchemy.dialects.postgresql.JSONB`。
+- Alembic：同一 URL 走同步 psycopg 驱动执行迁移；URL 从环境变量 `DATAPILOT_DATABASE_URL` 读取。迁移手写 `op.create_table`，不调用 `metadata.create_all`。
+- 暂不引入 `pydantic-settings` 配置类：本期只有一个数据库 URL，等 API 层出现再统一。
+
+### D8 测试与 CI
+
+- 离线单测（无需 PG）：资产契约校验与 `asset_key` 计算、打包纯函数（含跨模块排除、缺表报错、排序确定性）。
+- 存储测试（需 PG）：`conftest.py` 提供 fixture——读 `DATAPILOT_TEST_DATABASE_URL`；未设置时本地 `pytest.skip`，若 `GITHUB_ACTIONS=true` 则直接失败，防止 CI 静默跳过。会话开始跑一次 `alembic upgrade head`（顺带验证迁移），每个用例前 `TRUNCATE` 3 张表。
+- CI 用 `GITHUB_ACTIONS` 而不是 `CI` 判断：本地部分工具默认设置 `CI=1`，会误伤本地运行。
+- `ci.yml` 的 `quality` 任务增加 `services.postgres`（`pgvector/pgvector:pg17`，`POSTGRES_HOST_AUTH_METHOD=trust`，健康检查 `pg_isready`）并注入 `DATAPILOT_TEST_DATABASE_URL`；`trust` 免密码，仓库不出现任何口令。
+- `deploy/docker-compose.yml`：同镜像、`trust`、端口只绑 `127.0.0.1:5432`，供本地开发与测试。
+
+## Risks / Trade-offs
+
+- [JSONB 字段数据库层无约束，绕过代码直接写库可能写入脏数据] → 所有写入只走 `store.py`，入口统一经 Pydantic 校验；读取时同样用模型解析，脏数据会立即报错暴露。
+- [改动体积超 400 行且触及 `risk:red`（`db/`、`pyproject.toml`、`ci.yml`）] → tasks 分两组提交：先交离线可测的资产模型与打包纯函数，再交存储层、迁移与 CI；red 部分按 AGENTS.md 由独立子 Agent 只审业务语义与边界。
+- [`pgvector/pgvector:pg17` 镜像未按 digest 固定] → 与现有 Dockerfile 基础镜像策略一致；供应链规范目前只要求 Actions 固定 SHA，如需镜像 digest 固定另起 change。
+- [发布包随模块变大（数百张表时可达数 MB JSONB）] → 单行 JSONB 上限 1 GB，远未触顶；生效包内存缓存由检索 change 负责。
+
+## Migration Plan
+
+- 全新表，无存量数据迁移。上线顺序：部署 PG → `alembic upgrade head` → 应用启动。
+- 回退：`alembic downgrade base` 删除 3 张表（本期无线上数据，可直接回退）。
