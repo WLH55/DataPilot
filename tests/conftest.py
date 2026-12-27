@@ -49,8 +49,8 @@ async def pg_engine(migrated_pg_url: str) -> AsyncIterator[AsyncEngine]:
         async with engine.begin() as conn:
             await conn.execute(
                 text(
-                    "TRUNCATE semantic_embeddings, semantic_drift_issues, warehouse_table_states, "
-                    "warehouse_datasources, semantic_active_releases, "
+                    "TRUNCATE semantic_proposals, semantic_embeddings, semantic_drift_issues, "
+                    "warehouse_table_states, warehouse_datasources, semantic_active_releases, "
                     "semantic_domain_releases, semantic_assets RESTART IDENTITY CASCADE"
                 )
             )

@@ -64,3 +64,20 @@ def test_extract_coverage_total() -> None:
     sample = "Name    Stmts   Miss  Cover\nTOTAL      42      0   100%\n"
     assert verify.extract_coverage_total(sample) == "100%"
     assert verify.extract_coverage_total("no coverage here") == ""
+
+
+def test_build_checks_adds_web_gates_only_when_web_changed(tmp_path: Path) -> None:
+    """Conditional web typecheck/build runs only when web/ changes and package.json exists."""
+    verify = _load_verify_module()
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web" / "package.json").write_text('{"name":"datapilot-web"}\n', encoding="utf-8")
+
+    backend_only = [verify.FileChange(path="src/datapilot/api/app.py", additions=10, deletions=0)]
+    backend_names = [name for name, _ in verify.build_checks(backend_only, repo_root=tmp_path)]
+    assert "web typecheck" not in backend_names
+    assert "web build" not in backend_names
+
+    with_web = [verify.FileChange(path="web/src/App.tsx", additions=15, deletions=2)]
+    web_names = [name for name, _ in verify.build_checks(with_web, repo_root=tmp_path)]
+    assert "web typecheck" in web_names
+    assert "web build" in web_names

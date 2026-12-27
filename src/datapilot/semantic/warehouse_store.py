@@ -245,6 +245,7 @@ class WarehouseSyncStore:
         payload: Mapping[str, Any] | DatasourceInput,
         *,
         actor: str,
+        keep_existing_password: bool = False,
     ) -> StoredDatasource:
         """Validate, encrypt password, and upsert a datasource without resurrecting disabled."""
         cleaned_actor = _require_actor(actor)
@@ -255,6 +256,19 @@ class WarehouseSyncStore:
         )
         encrypted_pw = self._require_cipher().encrypt(ds.password)
         options_json = ds.options.model_dump(mode="json")
+        update_fields: dict[str, Any] = {
+            "name": ds.name,
+            "engine": ds.engine,
+            "host": ds.host,
+            "port": ds.port,
+            "database_name": ds.database_name,
+            "username": ds.username,
+            "options": options_json,
+            "updated_by": cleaned_actor,
+            "updated_at": func.now(),
+        }
+        if not keep_existing_password:
+            update_fields["encrypted_password"] = encrypted_pw
 
         stmt = (
             pg_insert(warehouse_datasources)
@@ -274,18 +288,7 @@ class WarehouseSyncStore:
             )
             .on_conflict_do_update(
                 index_elements=["code"],
-                set_={
-                    "name": ds.name,
-                    "engine": ds.engine,
-                    "host": ds.host,
-                    "port": ds.port,
-                    "database_name": ds.database_name,
-                    "username": ds.username,
-                    "encrypted_password": encrypted_pw,
-                    "options": options_json,
-                    "updated_by": cleaned_actor,
-                    "updated_at": func.now(),
-                },
+                set_=update_fields,
             )
             .returning(warehouse_datasources)
         )

@@ -21,3 +21,7 @@ class YamlImportError(DataPilotError):
     def __init__(self, message: str, *, issues: Sequence[str] = ()) -> None:
         super().__init__(message)
         self.issues: tuple[str, ...] = tuple(issues)
+
+
+class ProposalConflictError(DataPilotError):
+    """Raised when approving or rejecting a proposal that is no longer pending."""

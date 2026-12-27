@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -164,10 +166,28 @@ def extract_coverage_total(output: str) -> str:
     return match.group(1) if match else ""
 
 
-def run_checks(repo_root: Path = REPO_ROOT) -> list[CheckResult]:
+def build_checks(
+    changes: Sequence[FileChange],
+    repo_root: Path = REPO_ROOT,
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Return offline Python checks plus conditional web checks when web/ is touched."""
+    checks: list[tuple[str, tuple[str, ...]]] = list(DEFAULT_CHECKS)
+    has_web_changes = any(item.path.startswith("web/") for item in changes)
+    if has_web_changes and (repo_root / "web" / "package.json").is_file():
+        pnpm_bin = shutil.which("pnpm") or "pnpm"
+        checks.append(("web typecheck", (pnpm_bin, "--dir", "web", "typecheck")))
+        checks.append(("web build", (pnpm_bin, "--dir", "web", "build")))
+    return checks
+
+
+def run_checks(
+    repo_root: Path = REPO_ROOT,
+    checks: Sequence[tuple[str, tuple[str, ...]]] | None = None,
+) -> list[CheckResult]:
     """Run all offline quality checks and capture pass/fail status and timings."""
+    selected_checks = DEFAULT_CHECKS if checks is None else checks
     results: list[CheckResult] = []
-    for name, cmd in DEFAULT_CHECKS:
+    for name, cmd in selected_checks:
         start = time.monotonic()
         proc = subprocess.run(
             cmd,
@@ -247,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     rules = load_risk_rules()
     changes = collect_changes(base_ref=args.base)
-    results = [] if args.skip_checks else run_checks()
+    results = [] if args.skip_checks else run_checks(checks=build_checks(changes))
     print(render_evidence_card(changes, results, rules))
     return 0 if all(item.passed for item in results) else 1
 

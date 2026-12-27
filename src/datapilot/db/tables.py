@@ -178,6 +178,35 @@ semantic_embeddings = Table(
     ),
 )
 
+semantic_proposals = Table(
+    "semantic_proposals",
+    metadata,
+    Column("id", BigInteger, Identity(), primary_key=True),
+    Column("domain_code", Text, nullable=True),
+    Column("proposal_type", Text, nullable=False),
+    Column("title", Text, nullable=False),
+    Column("payload", JSONB, nullable=False),
+    Column("source_sql", Text, nullable=True),
+    Column("rationale", Text, nullable=True),
+    Column("status", Text, nullable=False, server_default=text("'pending'")),
+    Column("proposed_by", Text, nullable=False),
+    Column("reviewed_by", Text, nullable=True),
+    Column("review_note", Text, nullable=True),
+    Column("applied_asset_key", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("reviewed_at", DateTime(timezone=True), nullable=True),
+    CheckConstraint(
+        "proposal_type IN ('metric', 'join', 'rule', 'verified_query')",
+        name="ck_semantic_proposals_type",
+    ),
+    CheckConstraint(
+        "status IN ('pending', 'approved', 'rejected')",
+        name="ck_semantic_proposals_status",
+    ),
+    Index("ix_semantic_proposals_domain_status", "domain_code", "status"),
+    Index("ix_semantic_proposals_status_created", "status", "created_at"),
+)
+
 
 def normalize_psycopg_url(url: str) -> str:
     """Normalize plain PostgreSQL URLs to use the psycopg3 SQLAlchemy dialect."""

@@ -127,18 +127,15 @@ _NoDuplicateSafeLoader.add_constructor(
 )
 
 
-def load_yaml_assets(source: Path) -> list[YamlAssetItem]:
-    """Load, strictly validate, and deduplicate semantic assets from a YAML file or directory."""
-    files = _collect_yaml_files(source)
+def _parse_yaml_sources(sources: Sequence[tuple[str, str]]) -> list[YamlAssetItem]:
     items: list[YamlAssetItem] = []
     seen: dict[tuple[AssetType, str], str] = {}
     issues: list[str] = []
 
-    for file_path, label in files:
+    for label, raw_text in sources:
         try:
-            raw_text = file_path.read_text(encoding="utf-8")
             raw_doc: Any = yaml.load(raw_text, Loader=_NoDuplicateSafeLoader)  # noqa: S506
-        except (OSError, yaml.YAMLError) as exc:
+        except yaml.YAMLError as exc:
             issues.append(f"{label}: YAML 读取/解析失败: {exc}")
             continue
 
@@ -208,6 +205,29 @@ def load_yaml_assets(source: Path) -> list[YamlAssetItem]:
             issues=issues,
         )
     return items
+
+
+def parse_yaml_assets(raw_text: str, *, source_name: str = "<upload>") -> list[YamlAssetItem]:
+    """Parse, strictly validate, and deduplicate semantic assets from an in-memory YAML string."""
+    return _parse_yaml_sources([(source_name, raw_text)])
+
+
+def load_yaml_assets(source: Path) -> list[YamlAssetItem]:
+    """Load, strictly validate, and deduplicate semantic assets from a YAML file or directory."""
+    files = _collect_yaml_files(source)
+    sources: list[tuple[str, str]] = []
+    read_issues: list[str] = []
+    for file_path, label in files:
+        try:
+            sources.append((label, file_path.read_text(encoding="utf-8")))
+        except OSError as exc:
+            read_issues.append(f"{label}: YAML 读取/解析失败: {exc}")
+    if read_issues:
+        raise YamlImportError(
+            f"YAML 校验失败，共 {len(read_issues)} 个问题",
+            issues=read_issues,
+        )
+    return _parse_yaml_sources(sources)
 
 
 def plan_yaml_import(

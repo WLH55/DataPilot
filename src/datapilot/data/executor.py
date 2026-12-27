@@ -45,6 +45,11 @@ class SafeQueryExecutor:
             max_partitions=cfg.max_partition_span_days
         )
 
+    @property
+    def guardrail(self) -> SqlGuardrail:
+        """Expose the configured SqlGuardrail instance for dry-run checks."""
+        return self._guardrail
+
     async def execute(
         self,
         sql: str,

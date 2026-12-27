@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import secrets
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import Annotated, Any, Literal
@@ -283,6 +284,26 @@ SemanticAsset = (
 )
 
 _METRIC_ADAPTER: TypeAdapter[MetricAsset] = TypeAdapter(MetricAsset)
+_CODE_PREFIXES: dict[AssetType, str] = {
+    AssetType.DOMAIN: "dom",
+    AssetType.METRIC: "metric",
+    AssetType.RULE: "rule",
+    AssetType.VERIFIED_QUERY: "vq",
+}
+
+
+def ensure_asset_code(asset_type: AssetType, data: Mapping[str, Any]) -> dict[str, Any]:
+    """Auto-generate a valid CodeStr when UI omits or leaves 'code' blank."""
+    copied = dict(data)
+    prefix = _CODE_PREFIXES.get(asset_type)
+    if prefix is None:
+        return copied
+    raw_code = copied.get("code")
+    if raw_code is None or (isinstance(raw_code, str) and not raw_code.strip()):
+        copied["code"] = f"{prefix}_{secrets.token_hex(4)}"
+    return copied
+
+
 _ASSET_MODELS: dict[AssetType, type[BaseModel]] = {
     AssetType.DOMAIN: DomainAsset,
     AssetType.TABLE: TableAsset,

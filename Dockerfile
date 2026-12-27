@@ -25,4 +25,6 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 COPY --from=builder /app/.venv /app/.venv
 
-CMD ["python", "-c", "import datapilot, sys; print(f'DataPilot {datapilot.__version__} ready on Python {sys.version.split()[0]}')"]
+EXPOSE 8000
+
+CMD ["uvicorn", "datapilot.api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
