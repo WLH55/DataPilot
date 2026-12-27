@@ -271,3 +271,25 @@ WHERE status = 'incompatible';
   - **普通继承（is-a）**：表达“是什么”（如 `Dog` 是 `Animal`），父类通常有自己的状态和 `__init__`；
   - **Mixin（can-do）**：表达“带什么技能”（如 `User` 带“打日志”能力），一般没有 `__init__`、不单独实例化。
 - **为什么 DataPilot（见 Q21）刻意不用 Mixin 拆大类**：把 `WarehouseSyncMixin` 拆到另一个文件再让 `SemanticAssetStore(WarehouseSyncMixin)` 继承回来，表面文件变薄，实则仍是同一个大对象——Mixin 里偷偷调用 `self._engine` 或其他文件的方法会导致读代码反复横跳、类型检查（`mypy`）也别扭；职责本就清晰的模块直接拆成独立类更干净。
+
+---
+
+### Q24：Apache Doris 的 `EXPLAIN` 怎么看？怎么判断一条 SQL 跑起来好不好？
+
+在 SQL 前加上 `EXPLAIN`（如 `EXPLAIN SELECT ...`），Doris 只让优化器生成**执行计划**，**不真正扫盘取数**（毫秒级返回）。读计划时记住**从下往上看**：最底层是扫盘读表，越往上越接近最终结果。
+
+判断一条查询会不会“把库打爆”，重点盯住 5 个信号（以 `tianji_bi.ads_google_ads_realtime_daily` 为例）：
+
+1. **`partitions=命中数/总分区数`（最关键）**：看分区裁剪是否生效。
+   - **好**：`partitions=7/365`，只读最近 7 天分区；
+   - **差**：`partitions=365/365`，通常是没写日期过滤，或在分区列上套了函数（如 `DATE_FORMAT(stat_date, '%Y-%m')`）导致裁剪失效、全表扫描。DataPilot Gate 2.5 默认命中分区超过 `366` 直接拦截。
+2. **`tablets=命中分桶数/总分桶数`**：看分桶裁剪是否生效。若 `WHERE` 命中了建表时的分桶列（`DISTRIBUTED BY HASH(...)`），只读少数分桶，扫描量成倍下降。
+3. **`PREDICATES: ...`（谓词下推）**：出现在最底层 `VOlapScanNode` 里，说明 `WHERE` 过滤条件（含 DataPilot 自动注入的 RLS 行权限过滤）已经压到扫盘阶段就提前筛掉了无用行，不用把整表拉进内存再筛。
+4. **拼表算子：`VHASH JOIN` vs `VNESTED LOOP JOIN (CROSS JOIN)`**：
+   - **好**：正常带等值 `ON` 条件的关联会走 `VHASH JOIN`（带 `eq join conjuncts:`）；
+   - **差**：出现 `VNESTED LOOP JOIN` 且为 `join op: CROSS JOIN()`（无等值条件），代表两张表逐行相乘的**笛卡尔积**，大表相乘极易打爆内存。
+   - **唯一安全例外**：算占比时常见 `FROM 汇总表 CROSS JOIN (SELECT SUM(cost) FROM ...)`，右侧是只产 1 行的标量汇总——此时该 JOIN 节点**下方的子树**里能看到无 `group by:` 的 `VAGGREGATION` 节点，DataPilot 只对这种结构放行（见 `src/datapilot/data/adapters/doris.py` 的 `evaluate_doris_explain_plan`）。
+5. **`cardinality=估算行数`**：优化器估算该步骤输出多少行，用来辅助判断数据量级是否失控。注意它只是估算值，而且外层写了 `LIMIT 1` 时优化器会把底层 scan 的 `cardinality` 也压成 `1`，所以**不能单凭 `cardinality=1` 断定某张表真的只有 1 行**。
+
+- **日常排查速查**：先跑 `EXPLAIN <SQL>`（不真执行）看 `partitions=` 和有没有异常 `VNESTED LOOP JOIN`；如果计划看着正常但实际仍慢，再在测试环境跑 `EXPLAIN ANALYZE <SQL>`（会真跑 SQL）查看每个算子的真实耗时与真实行数。
+
