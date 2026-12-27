@@ -13,3 +13,11 @@ class PublishError(DataPilotError):
     def __init__(self, message: str, *, issues: Sequence[str] = ()) -> None:
         super().__init__(message)
         self.issues: tuple[str, ...] = tuple(issues)
+
+
+class YamlImportError(DataPilotError):
+    """Raised when YAML semantic asset loading or validation fails."""
+
+    def __init__(self, message: str, *, issues: Sequence[str] = ()) -> None:
+        super().__init__(message)
+        self.issues: tuple[str, ...] = tuple(issues)
