@@ -27,12 +27,13 @@
 |---|---|
 | `src/datapilot/semantic/assets.py` | 8 种资产 Pydantic 模型、`AssetType` 枚举、各类型"唯一身份证"计算 |
 | `src/datapilot/semantic/release.py` | 纯函数：输入模块 + 候选资产，输出发布包（含绑定表缺失检查） |
-| `src/datapilot/semantic/errors.py` | 语义层公共异常（`NotFoundError`、`PublishError`） |
-| `src/datapilot/semantic/store.py` | 异步存储：编辑区增改查/停用、发布、回滚、读生效包/指定历史快照与发布历史；统一快照对象 `ReleaseSnapshot` |
+| `src/datapilot/core/errors.py` | 全局通用基础异常（`DataPilotError`、`NotFoundError`） |
+| `src/datapilot/semantic/errors.py` | 语义层专属异常（`PublishError`，继承 `DataPilotError`） |
+| `src/datapilot/semantic/store.py` | 异步存储：编辑区增改查/停用/显式恢复启用、发布、回滚、读生效包/指定历史快照与发布历史；统一快照对象 `ReleaseSnapshot` |
 | `src/datapilot/db/tables.py` | SQLAlchemy Core `MetaData` 与 3 张表定义（单一事实源） |
 | `src/datapilot/db/migrations/` + 根目录 `alembic.ini` | Alembic 环境与首个迁移 |
 
-不新增 `core/` 内容：这些类型只被语义层使用，不是全局契约。
+`core/` 仅放跨模块通用的基类异常（`DataPilotError` / `NotFoundError`），不塞入语义层专属业务异常。
 
 ### D2 三张表
 
@@ -55,7 +56,8 @@
 编辑区读写与列表语义约定：
 - 按 `domain_code` 列出 `join` 时仅精确匹配 `domain_code`（不含全局边 `scope=None`），避免和打包范围混淆。
 - 编辑区保存允许跨资产乱序写入（不校验引用的表或指标是否已存在或启用），引用完整性由发布打包及后续体检把关。
-- `disable()` 停用不存在的 `(asset_type, asset_key)` 抛 `NotFoundError`；重复停用已停用资产幂等成功。
+- `upsert_asset()` 仅在首次插入时设 `status='active'`，更新已有记录时保留原 `status`，避免改备注误复活已停用资产。
+- `disable_asset()` / `enable_asset()` 显式切换状态，对不存在的 `(asset_type, asset_key)` 抛 `NotFoundError`，对目标状态已一致的资产幂等成功。
 
 **`semantic_domain_releases`（只读快照，每次发布 1 行）**：`id` bigint identity PK、`domain_code`、`version` int、`package` jsonb、`published_by`、`published_at`；`UNIQUE (domain_code, version)`。代码只 INSERT 不 UPDATE。
 

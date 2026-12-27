@@ -1,10 +1,10 @@
-# Spec Delta
+# semantic-asset-store Specification
 
 ## Purpose
 
 Stores DataPilot semantic-layer assets in PostgreSQL with per-type contract validation and stable identities, and publishes each report module as an immutable versioned snapshot behind a switchable active pointer.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Asset contract validation
 系统 SHALL 支持 8 种语义资产类型：报表模块、数据表/逻辑视图、表字段、编码翻译与俗称、表间关联、指标与计算路径、业务规则与黑话、认证黄金 SQL 案例。保存时 MUST 按该类型契约校验内容，缺少必填项、必填文本为空白、`table_ref` 格式非法（须为 `{datasource}:{table_fqn}` 且不含 `|` 与空白）、时区非合法 IANA 时区、`domain.table_refs` 含重复项、`join.cardinality` 不在 4 态枚举（`one_to_one` / `many_to_one` / `one_to_many` / `many_to_many`）内、复合指标 `depends_on_tables` 与 `depends_on_metrics` 同时为空、取值越界或包含未定义字段时 MUST 拒绝保存并指出具体字段，编辑区不得留下任何改动。
@@ -52,7 +52,7 @@ Stores DataPilot semantic-layer assets in PostgreSQL with per-type contract vali
 - **THEN** 读取该模块生效包仍得到 `v1` 中的旧公式
 
 ### Requirement: Asset disabling
-系统 SHALL 支持停用资产。停用的资产默认不出现在列表结果中（可显式要求包含），且 MUST NOT 进入之后的发布包；停用不存在的资产身份证 MUST 失败并报未找到错误，重复停用已停用资产 SHALL 幂等成功；再次保存同一身份证的资产 SHALL 使其恢复启用。
+系统 SHALL 支持停用与显式恢复启用资产。停用的资产默认不出现在列表结果中（可显式要求包含），且 MUST NOT 进入之后的发布包；更新已停用资产的内容 MUST 保留其 `disabled` 状态而不自动恢复启用；停用或恢复启用不存在的资产身份证 MUST 失败并报未找到错误，重复设置同一状态 SHALL 幂等成功。
 
 #### Scenario: 停用资产不进下次发布
 - **WHEN** 停用模块中的一条业务规则后发布该模块
@@ -62,8 +62,12 @@ Stores DataPilot semantic-layer assets in PostgreSQL with per-type contract vali
 - **WHEN** 对编辑区中不存在的资产身份证执行停用
 - **THEN** 操作失败并报未找到错误
 
-#### Scenario: 重新保存恢复启用
-- **WHEN** 对已停用的资产再次保存同一身份证的内容
+#### Scenario: 修改已停用资产不自动恢复启用
+- **WHEN** 对已停用的资产再次保存同一身份证的更新内容
+- **THEN** 内容与操作人被更新，但资产仍保持停用状态且不出现在默认列表中
+
+#### Scenario: 显式恢复启用资产
+- **WHEN** 对已停用的资产执行显式恢复启用
 - **THEN** 该资产恢复为启用状态并出现在默认列表中
 
 ### Requirement: Scoped asset listing
@@ -129,7 +133,7 @@ Stores DataPilot semantic-layer assets in PostgreSQL with per-type contract vali
 - **THEN** 返回 `v1` 的元信息与发布时一致的发布包正文，不受后续编辑或 `v2` 发布影响
 
 ### Requirement: Actor attribution
-资产的每次保存与停用 MUST 记录操作人与时间；每个快照 MUST 记录发布人与发布时间；生效指针的每次切换 MUST 记录操作人与时间。
+资产的每次保存、停用与恢复启用 MUST 记录操作人与时间；每个快照 MUST 记录发布人与发布时间；生效指针的每次切换 MUST 记录操作人与时间。
 
 #### Scenario: 发布记录发布人
 - **WHEN** 用户 `alice` 发布某模块

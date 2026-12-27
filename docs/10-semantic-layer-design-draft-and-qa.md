@@ -1,6 +1,6 @@
 # DataPilot 语义层总体设计定稿与核心 Q&A
 
-> **文档定位**：承接四大项目源码核验结果与多轮第一性原理架构对齐（`/grill-me`），完整沉淀 DataPilot **语义层（Layer 1）总体架构设计、核心运行机制、30 个关键设计 Q&A（Q1–Q30）及 5 阶段 OpenSpec 拆分路线图**。  
+> **文档定位**：承接四大项目源码核验结果与多轮第一性原理架构对齐（`/grill-me`），完整沉淀 DataPilot **语义层（Layer 1）总体架构设计、核心运行机制、31 个关键设计 Q&A（Q1–Q31）及 5 阶段 OpenSpec 拆分路线图**。  
 > **状态**：总体设计定稿（已达成架构共识；本版已完成“面向更强 AI + 规模可扩展 + 反过度工程化”二轮升级，并完成第三轮过度设计审查（见 Q23）；具体物理表字段细节将在 **Spec 1** 实施设计时专项审查敲定）  
 > **关联文档**：[06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md) · [08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md) · [09-semantic-layer-four-projects-source-analysis.md](./09-semantic-layer-four-projects-source-analysis.md)
 
@@ -254,7 +254,7 @@ flowchart TB
 
 ---
 
-## 八、核心设计 Q&A（问答记录，Q1–Q30）
+## 八、核心设计 Q&A（问答记录，Q1–Q31）
 
 > 本节按提问顺序记录设计过程中的关键问答，**只记录“为什么这么选、放弃了什么”**；机制细节以正文为准（各问末尾标注正文位置），避免同一机制多处重复描述、改一处漏一处。
 
@@ -452,3 +452,8 @@ flowchart TB
 
 - **本地开发与测试**共用 1 套本地 Docker PostgreSQL，不拆双库；
 - **GitHub CI** 运行在全新的云端空白虚拟机上，连不到开发者本机数据库，因此必须启动用完即毁的临时 PostgreSQL 服务容器，才能在合入前真实跑通存储与迁移测试（防止 CI 静默跳过）。
+
+### Q31：为什么修改已停用的语义资产不能自动恢复启用，而要单独拆出 `enable_asset()`？
+
+- **防误复活风险**：若 `upsert_asset()` 更新时顺手把 `status` 改回 `'active'`，管理员或批处理脚本只是想给一条已停用的旧规则改句备注，就可能把它意外复活并在下次发布时溜进线上。
+- **职责分离**：内容修改（`upsert_asset`）与状态切换（`disable_asset` / `enable_asset`）彻底解耦——首次新增默认为 `active`，更新已有记录保留原 `status`；未来 YAML 导入预览也可以明确提示“哪些原本已停用，是否显式恢复启用”。

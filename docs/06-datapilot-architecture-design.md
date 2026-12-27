@@ -113,7 +113,7 @@ flowchart TB
        - `additive`（花费、收入：全维度可 `SUM`）
        - `semi_additive`（如期末在订会员数、DAU：空间维度可 `SUM`，**严禁沿时间列 `dt` 求和**）
        - `non_additive`（ROAS、CTR、留存率、去重 UV：**禁直接 `SUM`/`AVG`**，须分子分母分别聚合或使用 Doris `BITMAP_UNION_COUNT` 等底层汇总表达式）
-     - **多路径选表 `routes[]`（借鉴小红书）**：同一指标在 Doris DWD 明细表与 DWS 日汇总表共存时，声明各路径支持的维度与单日量级，选路时**先校验维度覆盖、再选扫描成本最低的表**。
+     - **多路径选表 `routes[]`（借鉴小红书）**：同一指标在 Doris DWD 明细表与 DWS 日汇总表共存时，声明各路径支持的维度与单日量级，选路时将各路线连同支持维度与快慢说明一并交由 AI 自选，护栏仅校验所选表属于 `routes[]`（详见 [10 号文档 Q18/Q23](./10-semantic-layer-design-draft-and-qa.md)）。
    - **部门与个人作用域层（Workspace Scope）**：隔离投放组、产品组、管理层的默认拆解维度与常用看数视角，严禁覆盖企业统一指标公式。
 2. **轻量起草、模块级版本发布与漂移守护**（细化定稿见 [10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md)）
    - **轻量元数据起草器（不引入重型 8B Reranker）**：面向专职数仓维护的干净分层表（`dwd_`/`dws_`/`dm_` 白名单），**直接解析 Doris `SHOW CREATE TABLE`（`UNIQUE KEY`/`AGGREGATE KEY`/`BITMAP`/`HLL`）与 MySQL 主键作为真实复合主键**，并轻量探测表级**最新完整数据日期（水位线）**；**不做**动态业务实体名（项目/设计师等）全量搬运抽样（改由强 AI 按需实时只读查库）。

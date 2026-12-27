@@ -61,8 +61,9 @@ flowchart LR
 
 代码演进中必须通过 Code Review 与依赖检查守住三条硬边界：
 1. **`core/` 零业务与框架反转依赖**：不依赖 FastAPI、数仓驱动或具体业务域逻辑。
-2. **`agent/` 零数仓与传输协议耦合**：禁止直接 `import` Doris/MySQL 驱动或 FastAPI HTTP 对象，全部经 `tools/` 与协议接口调用。
+2. **`agent/` 零数仓与传输协议耦合**：禁止直接 `import` Doris/MySQL 驱动、DB 或 FastAPI HTTP 对象，全部经 `tools/` 与协议接口调用；`agent/` 仅接收外部注入的抽象 Checkpointer，PG `AsyncPostgresSaver` 装配统一留在 `api/` 启动层。
 3. **通用护栏零引擎分支**：AST 护栏模块禁止出现 `if engine == "doris"` 特判，引擎差异（如 `EXPLAIN` 格式与超时参数）一律封装进 `WarehouseAdapter` 接口。
+4. **仓储与异常分层约定**：各业务域的持久化仓储（如 `semantic/store.py`、未来的 `memory/store.py` / `evolution/store.py`）放在各自业务包内单向调用 `db/`，避免 `db/` 反向耦合业务模型；跨模块通用基类异常（`DataPilotError`、`NotFoundError`）放 `core/errors.py`，业务专属异常（如 `PublishError`）留在对应业务包 `errors.py`。
 
 ---
 
@@ -73,14 +74,14 @@ flowchart LR
 | 能力域 | 选定技术栈 | 选型理由与关键避坑说明 |
 | :--- | :--- | :--- |
 | **Web 与数据契约** | `FastAPI` + `Uvicorn` + `Pydantic v2` + `pydantic-settings` + `sse-starlette` | Pydantic v2 统一 API、Tool Schema、`ChartSpec` 与语义配置契约，与仓库严格 `mypy` 无缝配合；SSE 原生支持步骤流与报告块流式推送 |
-| **Agent 核心编排** | `langgraph` + `langgraph-checkpoint-postgres`（**不引入重型 `langchain` 封装**） | 只使用 LangGraph 的状态图、PG 原生断点续传与 HITL `interrupt()`；底层模型调用直连轻量 SDK，内核极薄透明、不被黑盒框架升级绑架 |
+| **Agent 核心编排** | `langgraph` + `langgraph-checkpoint-postgres`（**不引入重型 `langchain` 封装**） | 只使用 LangGraph 的状态图、PG 原生断点续传与 HITL `interrupt()`；底层模型调用直连轻量 SDK，内核极薄透明、不被黑盒框架升级绑架 *(进入 Layer 3 实现前，按 Phase 1 是否强需大纲暂停/断点续传再决定用 LangGraph 还是轻量手写循环)* |
 | **LLM 网关与 Token** | `openai`（`AsyncOpenAI`）+ 自研薄 `ModelRouter` + `tenacity` + `tiktoken` | 统一 OpenAI 兼容协议按 4 角色热切云端 API 与内网 vLLM；用真实 Tokenizer 算窗口水位（避开 `字符/4` 严重低估中文的坑）；若未来多项目共享配额/多非标厂商，可无缝外置 `LiteLLM Proxy` |
 | **系统单库底座** | **PostgreSQL 17**（`pgvector/pgvector:pg17`）+ **`SQLAlchemy 2.0 Core`** + **`psycopg[binary,pool]` (psycopg3)** + `alembic` | **关键一致点**：`langgraph-checkpoint-postgres` 原生基于 `psycopg3`，全栈统一 `psycopg3` 避免与 `asyncpg` 混用两套连接池；**弃用 ORM 改用 Core**，杜绝异步懒加载连接泄漏；`pgvector halfvec` 配合进程内轻量中英文 `BM25` 支撑混合检索（零 `pg_trgm` 扩展） |
 | **SQL AST 护栏** | **`sqlglot[c]`** | C 加速（mypyc）解析与改写，原生支持 `doris` / `mysql` / `duckdb` 等 30+ 方言，一份代码通吃 90% 通用护栏（只读、子查询包裹 RLS、分区裁剪、扇出检测） |
 | **数仓只读连接器** | **`PyMySQL`**（封装于受控线程池 + 连接池） | Apache Doris 100% 兼容 MySQL 协议，`PyMySQL` 对 Doris 协议细节实战兼容性最稳；大结果集场景后续可按需扩展 Doris Arrow Flight |
 | **状态外置与二次计算** | **`pyarrow` + `duckdb`** | PyArrow 写入不可变 Zstd Parquet（单机存本地挂载目录，多机存已有 PG 或公司共享盘，**零新增 MinIO**）；`duckdb` 现拉现毁 `:memory:` 实例零拷贝查询 Parquet，兼顾多 Worker 断点续传与零 OOM |
-| **按需代码隔离沙箱** | **`docker` Python SDK**（或 K8s API）管理无网容器池（生产可选 `gVisor runsc`）；独立镜像预装 `pyarrow/pandas/numpy/scipy/statsmodels/scikit-learn` | 主后端镜像保持极轻；90% 查询不启动沙箱，仅复杂统计由 AI 按需触发 `--network=none --read-only` 隔离容器，强限 CPU/内存/超时 |
-| **可观测与合规审计** | **`opentelemetry-api/sdk`** + `opentelemetry-exporter-otlp` + 薄 `PostgresSpanExporter` + **`prometheus-client`** + **`structlog`** | 面向标准 OpenTelemetry 接口编程，默认复用已有 PG（Trace + 审计表）与 Prometheus，**零新增 ClickHouse/Redis**；后续改配置即可零代码切接 Langfuse / Jaeger / Tempo |
+| **按需代码隔离沙箱** | **`docker` Python SDK**（或 K8s API）管理无网容器池（生产可选 `gVisor runsc`）；独立镜像预装 `pyarrow/pandas/numpy/scipy/statsmodels/scikit-learn` | 主后端镜像保持极轻；90% 查询不启动沙箱，仅复杂统计由 AI 按需触发 `--network=none --read-only` 隔离容器，强限 CPU/内存/超时 *(Phase 1 先靠 Doris/MySQL + DuckDB 覆盖，不提前建容器池，待出现真实 Python 统计建模需求再立项补上)* |
+| **可观测与合规审计** | **`opentelemetry-api/sdk`** + `opentelemetry-exporter-otlp` + 薄 `PostgresSpanExporter` + **`prometheus-client`** + **`structlog`** | 面向标准 OpenTelemetry 接口编程，默认复用已有 PG（Trace + 审计表）与 Prometheus，**零新增 ClickHouse/Redis**；后续改配置即可零代码切接 Langfuse / Jaeger / Tempo *(Phase 1 先用 `structlog` + 1 张 PG 问数审计表起步，流量上来后再叠加完整 OTel 导出器与 Prometheus)* |
 | **认证、凭据与 MCP** | `authlib`（企业 SSO/OAuth2）+ PG 不透明 Session 令牌 + **`cryptography`**（AES-GCM/Fernet）+ **`fastmcp`** | 不透明令牌实时回查角色/封禁状态（规避 JWT 撤销滞后）；DBA 分配的数仓只读密码必须加密落库严禁明文；`fastmcp` 无状态透传只读能力 |
 
 ### 3.2 前端交互工作台栈（`web/`）
@@ -104,7 +105,7 @@ flowchart LR
 
 ## 四、演进与落地约定
 
-1. **包形态激活时机**：当前 [pyproject.toml](file:///d:/AI/DataPilot/pyproject.toml) 为 Phase 1 前置基线（`[tool.uv] package = false`）；当正式进入 `src/datapilot/` 编码时，切换为标准 `src` 包布局并同步更新 `mypy` / `coverage` 扫描路径与 `Dockerfile`。
+1. **包布局与渐进演进**：仓库已采用标准 `src/datapilot` 包布局；上述 10 个一级子包为远期演进地图，Phase 1 聚焦核心主干（`semantic/`、`data/`、`agent/`、`api/` 及薄 `db/`、`core/`），未到真实需求前不为凑目录写空壳；`db/tables.py` 后期超过约 10 张表时可在 `db/tables/` 下按域拆分，保持单向依赖与红区门禁不变。
 2. **结构随迭代微调**：模块内具体文件按单一职责随功能演进拆分，但上述**顶层分区、模块依赖铁律与核心选型边界**作为工程基线长期保持稳定，重大调整通过新增 ADR 记录留档。
 3. **Skill 双层加载与热维护机制**：
    - **内置层（只读兜底）**：系统启动时自动扫描仓库 `skills/` 目录，加载出厂专业图表模板与分析 SOP，保证开箱即用；

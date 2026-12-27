@@ -1,0 +1,176 @@
+# DataPilot 开发工程与技术语法 Q&A
+
+> **文档定位**：专门沉淀在编码与代码审阅过程中遇到的 Python、Pydantic v2、SQLAlchemy Core、PostgreSQL、Alembic、`pytest`、`uv` 等开发工程问题与大白话解答（与 [10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md) 的业务架构与语义层设计 Q&A 分工互补）。  
+> **记录原则**：大白话 + 项目真实代码/业务举例，只留日后翻阅真正用得上的核心理解。
+
+---
+
+### Q1：什么叫 IANA（时区）？为什么不能写 `"UTC+8"`？
+
+- **IANA** 是国际互联网号码分配机构，维护全球统一的**标准时区名清单**，例如 `"UTC"`、`"Asia/Shanghai"`、`"America/Los_Angeles"`。
+- **为什么不能随便写 `"UTC+8"` 或 `"美西时间"`**：欧美地区有**夏令时**——洛杉矶冬天是 `UTC-8`，夏天会变成 `UTC-7`。如果写死偏移量 `UTC-8`，夏天就会算错 1 小时；填标准 IANA 名字 `"America/Los_Angeles"`，Python 标准库 `ZoneInfo` 会自动算准夏令时。
+
+---
+
+### Q2：`^[a-z][a-z0-9_]{0,63}$` 这个正则是什么意思？
+
+拆成 4 块看：
+- `^`：必须从字符串**最开头**开始匹配；
+- `[a-z]`：第 1 个字符必须是**小写英文字母**；
+- `[a-z0-9_]{0,63}`：后面跟 **0 到 63 个**小写字母、数字或下划线 `_`；
+- `$`：必须到这里**结束**（不能多出空格或其他符号）。
+
+一句话：**全小写、字母开头、只允许字母/数字/下划线、总长度 1~64 位**（合法：`ad_spend`、`roas_7d`；非法：`AdSpend`、`1spend`、`ad-spend`）。
+
+---
+
+### Q3：`class _StrictModel(BaseModel): model_config = ConfigDict(extra="forbid")` 是什么语法？
+
+这是 **Pydantic v2**（Python 数据校验库）的写法：
+- 继承 `BaseModel`：创建对象时自动校验每个字段的类型和必填项。
+- `model_config = ConfigDict(...)`：配置这个模型的校验规则。
+- `extra="forbid"`：**严禁传入未定义的多余字段**。假如模型只定义了 `name`，别人手滑传成 `{"name": "花费", "nmae": "拼错了"}`，默认情况 Pydantic 会悄悄丢掉 `nmae`；加上 `extra="forbid"` 后会立刻报错，把拼写错误拦在门口。
+- 前缀下划线 `_StrictModel` 表示模块内部公共基类，8 种语义资产模型继承它就能复用同一套严格规则。
+
+---
+
+### Q4：`CodeStr = Annotated[str, StringConstraints(...)]` 和 `Annotated[str, AfterValidator(...)]` 是什么语法？
+
+```python
+CodeStr = Annotated[str, StringConstraints(pattern=CODE_RE)]
+NonEmptyStr = Annotated[str, AfterValidator(_validate_non_empty)]
+```
+
+- **`Annotated[基础类型, 附加规则]`**（Python 标准库语法）：意思是“它本质上还是 `str`，但我给它贴了一张额外的安检标签”。
+- **`StringConstraints(pattern=CODE_RE)`**：Pydantic 内置规则，要求字符串匹配正则 `CODE_RE`。
+- **`AfterValidator(函数)`**：Pydantic 内置规则，先确认它是字符串，**之后**自动调用自定义校验函数（如 `_validate_non_empty` 去掉首尾空格并拦住空串）。
+- 起类型别名是为了做成“可复用乐高积木”，8 种资产里只要标注 `table_ref: TableRefStr` 就自动带校验，不用到处复制粘贴。
+
+---
+
+### Q5：`AssetStatus = Literal["active", "disabled"]` 是什么语法？
+
+- `Literal[...]`（字面量类型）表示：**这个值只能是方括号里写死的这几个字符串之一**。
+- 如果误写成 `"enabled"` 或 `"deleted"`，静态检查（`mypy`）和运行时（Pydantic）都会当场报错拦住，相当于“超轻量的枚举”。
+
+---
+
+### Q6：复合外键 `(domain_code, release_id) -> semantic_domain_releases(domain_code, id)` 是什么意思？怎么防串包？
+
+假设快照表 `semantic_domain_releases` 里有两条记录：
+- `id = 1, domain_code = "realtime"`（实时看板的快照）
+- `id = 2, domain_code = "monthly_report"`（经营月报的快照）
+
+- **如果只用单列外键** `release_id -> id`：万一某段代码或人工 SQL 误往指针表插了 `domain_code = "realtime", release_id = 2`，数据库只查 `id = 2` 存不存在，于是放行——**实时看板就串包读到了经营月报的口径**。
+- **改成复合外键**（两列捆绑核对）：数据库会检查快照表里是否**同一行同时满足** `domain_code = 'realtime'` 且 `id = 2`。查不到直接拒绝写入，从数据库层根治串包。
+
+---
+
+### Q7：什么是“嵌套结构 / 内层旧字段”？`ignore_extra=True/False` 与 `_strip_unknown_nested` 怎么防止历史快照崩掉？
+
+- **什么是嵌套结构**：字典里的某个字段又套着子列表和子字典（如指标 `metrics` 里的 `routes` 列表、关联边 `joins` 里的 `on` 列表）。
+- **`ignore_extra` 开关的作用**（函数签名里 `*` 后的参数必须写参数名调用）：
+  - **保存新数据时**传 `ignore_extra=False`：开启 `extra="forbid"`，外层内层只要多出不认识的字段就严格报错。
+  - **读历史快照时**传 `ignore_extra=True`：先用 `_strip_unknown_nested` 剔除 `routes` / `on` 里的旧字段，再让 Pydantic 用 `extra="ignore"` 忽略顶层旧字段。
+- **时间线例子（为什么一定要这么做）**：
+  - **2026 年 12 月**：指标的 `Route` 上有个字段叫 `legacy_priority`（优先级），当时发布了不可修改的 `v1` 快照，里面存了：
+    ```json
+    {
+      "code": "ad_spend",
+      "routes": [{ "table_ref": "doris_main:tianji_bi.ads_daily", "expression": "SUM(cost)", "legacy_priority": 99 }]
+    }
+    ```
+  - **2027 年 6 月**：觉得没用，从代码 `MetricRoute` 里删掉了 `legacy_priority`。
+  - **2027 年 7 月**：老板要回看或回滚到 `v1` 快照。如果读 `v1` 时还开着严格模式，程序一看到 `legacy_priority` 就直接报错打不开 `v1`；因为有了 `ignore_extra=True` + `_strip_unknown_nested`，程序会自动把已废弃的 `legacy_priority` 悄悄跳过，正常把 `v1` 打开。
+
+---
+
+### Q8：Alembic 迁移脚本（`upgrade` / `downgrade`）是什么？比自己手写执行 SQL 有什么优点？
+
+**大白话：Alembic 就是“数据库表结构的 Git 版本控制”。**
+- 每个改表变更写成一个带编号的 Python 脚本（如 `rev_0001_semantic_asset_store.py`），包含 `upgrade()`（往前建表/加列）和 `downgrade()`（往回撤回）；数据库里的 `alembic_version` 表会自动记录当前库升到了第几版。
+- **比手敲 SQL 的 4 个优点**：
+  1. **多环境 100% 一致**：本地、同事电脑、CI 临时库、生产库统一执行 `uv run alembic upgrade head`，绝不会出现“本地加了列，上线忘了执行 SQL”；
+  2. **变更历史可追溯**：表结构怎么一步步演进的全部进 Git；
+  3. **可回退**：改错时跑 `uv run alembic downgrade base`（或 `-1`）即可撤回；
+  4. **自动化测试开箱即用**：测试启动时自动建好空库表结构，顺带把迁移脚本本身也测了。
+
+---
+
+### Q9：PostgreSQL `INSERT ... ON CONFLICT (asset_type, asset_key) DO UPDATE` 是什么意思？为什么不先 `SELECT` 再判断？
+
+大白话：**“尝试插入这条资产；如果发现 `(asset_type, asset_key)` 身份证已存在，就别报错，改成原地更新它的内容并刷新修改人和修改时间（保留原来的启用/停用状态）。”**（俗称 **UPSERT**）。
+
+- **为什么不先 `SELECT` 再决定 `INSERT` 还是 `UPDATE`**：
+  1. 少一次数据库网络往返；
+  2. **防并发撞车**：两个人同时保存同一条新指标时，先查再插会导致两人都以为“不存在”，一起 `INSERT` 其中一人报错；单条 `ON CONFLICT DO UPDATE` 由数据库原子执行，绝不撞车。
+
+---
+
+### Q10：为什么 `upsert_asset()` 更新时不自动把 `status` 改回 `'active'`，而要单独提供 `enable_asset()`？
+
+- **防误复活事故**：如果改内容顺手把 `status` 设回 `'active'`，管理员或批处理脚本只是想给一条已停用的规则改句备注，就会不小心把它复活并在下次发布时溜进线上。
+- **定稿做法**：把“改内容”和“改状态”彻底拆开——`upsert_asset()` 仅首次新增时设 `status='active'`，更新已有记录保留原 `status`；恢复启用统一走显式的 `enable_asset()`（与 `disable_asset()` 成对对称，找不到抛 `NotFoundError`，同状态重复操作幂等）。业务取舍详见 [10 号文档 Q31](./10-semantic-layer-design-draft-and-qa.md)。
+
+---
+
+### Q11：数据库不是默认就是“可重复读（`REPEATABLE READ`）”吗？
+
+**这是经典踩坑：MySQL 和 PostgreSQL 的默认值不同。**
+- **MySQL（InnoDB）** 默认是 **`REPEATABLE READ`（可重复读）**；
+- **PostgreSQL** 默认是 **`READ COMMITTED`（读已提交）**！
+
+在 PG 默认的 `READ COMMITTED` 下，同一笔事务里第 1 秒查完 `tables`、第 2 秒同事提交了一条新指标、第 3 秒再查 `metrics`，就会看到同事刚提交的新数据，打出**“半旧半新”的撕裂快照**。所以在 `publish()` 里必须显式设成 `REPEATABLE READ`，让 PG 在事务第一次读时拍一张“定格照片”，整个打包过程数据完全一致。
+
+---
+
+### Q12：`UniqueViolation` 和 `40001 SerializationFailure` 分别什么时候出现？
+
+都是在两人同时并发操作同一个模块时，PG 帮我们拦住事故抛的错误：
+1. **`UniqueViolation`（错误码 `23505`）—— 两人同时点“发布”**：A、B 同时看到当前是 `v1`、都算出下一版是 `v2`。A 先插入提交，B 再插入撞上 `UNIQUE (domain_code, version)` 触发报错。
+2. **`SerializationFailure`（错误码 `40001`）—— 一人在发布，另一人同时在回滚**：A 在 `REPEATABLE READ` 下打包发布准备改指针表这一行时，B 先一步把同一行指针回滚改掉了并提交。A 最后去改这一行时，PG 发现行已被改过，强制报错中止 A，防止覆盖 B 的回滚。
+
+`store.py` 会把这两种冲突统一回滚（不留半成品快照），并转成清晰的 `PublishError("并发发布冲突，请重试")`。
+
+---
+
+### Q13：`@pytest.mark.parametrize(...)` 是什么意思？`pytest` 日常怎么用？
+
+- **`@pytest.mark.parametrize("bad_part", ["", "a|b", "a:b", "a b"])`**：参数化测试。不用复制粘贴 4 个测试函数，pytest 会自动把这 1 个函数用 4 个值各跑一遍，并精准报出哪一个值失败（例如 `[a:b]`）。
+- **`pytest` 最常用的 3 件事**：
+  1. **写用例**：文件叫 `test_*.py`，函数叫 `test_*()`；用原生 `assert` 断言结果，用 `with pytest.raises(错误类型):` 断言报错。
+  2. **夹具 `@pytest.fixture`**：如 `tests/conftest.py` 里的 `pg_engine`，负责测前建连接/清表、测后自动关闭；测试函数把夹具名放进参数列表就能自动拿到。
+  3. **常用命令**：
+     - 全套离线测试：`uv run pytest -m "not eval and not integration"`
+     - 单个文件：`uv run pytest tests/unit/test_semantic_assets.py`
+     - 按关键词跑并看详情：`uv run pytest -k "rollback" -v`
+
+---
+
+### Q14：`pyproject.toml` 和 `uv.lock` 分别是什么、日常怎么使用？
+
+打个比方：
+- **`pyproject.toml` = 你手写的“采购清单”**（写大范围，比如“我要 `pydantic>=2.11`”，同时放项目名、Python 版本、`ruff`/`mypy`/`pytest` 的工具配置）；
+- **`uv.lock` = 机器自动生成的“精确进货小票”**（把每个包以及它内部依赖的所有子包，精确锁死到具体版本号和文件校验哈希，比如 `pydantic==2.14.4`）。
+
+日常 3 个真实使用场景：
+1. **换电脑或 CI 拉代码装环境**：`uv sync --locked`——严格按 `uv.lock` 装出一模一样的环境，防止“我电脑上能跑、同事/线上报错”。
+2. **新增依赖包**：在 `pyproject.toml` 加好包（或直接跑 `uv add pydantic`），再跑 `uv lock` 自动更新 `uv.lock`，然后两个文件**一起提交进 Git**。
+3. **运行项目命令**：`uv run pytest`、`uv run ruff check .`、`uv run alembic upgrade head`——不用自己手动激活虚拟环境，`uv run` 自动用项目 `.venv` 里的正确版本执行。
+
+---
+
+### Q15：`@dataclass(frozen=True, slots=True)` 和继承 Pydantic `BaseModel` 有什么区别？
+
+一句话区分：
+- **`BaseModel`（Pydantic）** = **带全身安检门的包裹**（放在系统**大门口**，校验外部脏数据、做 JSON 互转）；
+- **`@dataclass(frozen=True, slots=True)`** = **轻量只读的内部托盘**（在系统**内部**传递已经校验过的数据，零重复安检、省内存、防误改）。
+
+三个参数的意思：
+- **`@dataclass`**（Python 标准库内置）：自动生成 `__init__`、打印格式与相等比较，省掉手写 `self.xxx = xxx`。
+- **`frozen=True`**：冻结为只读不可改（后续写 `stored.status = "disabled"` 会直接报错）。
+- **`slots=True`**：只给声明的字段留固定格子（不建内部属性字典），省内存、读写快，还禁止乱挂未声明的新属性。
+
+在 DataPilot 里的分工：
+- **用 `BaseModel`**：8 种语义资产、`ReleasePackage`（要防外部填错、要和 PostgreSQL JSONB 互转）；
+- **用 `@dataclass(frozen=True, slots=True)`**：`StoredAsset`、`ReleaseSnapshot`、`ReleaseSummary`、`AssetRecord`（内部 `asset` 已经过 `BaseModel` 校验，外层 `id`、`updated_by`、`updated_at` 都是自己查库组装的，再套 `BaseModel` 等于进候机厅后重复过安检）。

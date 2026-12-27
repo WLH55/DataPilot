@@ -22,12 +22,12 @@
 ## 4. 异步存储层
 
 - [x] 4.1 新增 `tests/conftest.py` PG fixture（D8）：Windows 下配置 `SelectorEventLoop` 兼容 `psycopg3` 异步驱动；读 `DATAPILOT_TEST_DATABASE_URL`（本地可直接复用开发库），未设置时本地跳过、`GITHUB_ACTIONS=true` 时失败；会话级 `alembic upgrade head`，用例级 `TRUNCATE`；验证无库时本地运行显示 skipped
-- [x] 4.2 实现 `src/datapilot/semantic/store.py` 编辑区操作：按身份证 upsert（重新保存即恢复启用、允许跨资产乱序写入；`join` 的 `table_ref` 留空，左右表对称存于 `content`）、读取、按类型 + 模块/表筛选列出（默认不含停用；`join` 按表筛选匹配 `content->>'left_table_ref'` 或 `content->>'right_table_ref'`，按模块筛选精确匹配专属边不含全局边）、停用（不存在抛 `NotFoundError`，重复停用幂等），均记录操作人与时间；补充 `tests/unit/test_semantic_store.py` 对应用例（修改中文名仍是同一条、同表不同关联列为两条边、复合列反序仍更新同一条、`join` 行 `table_ref=None` 且按左表和右表筛选均命中、按模块查关联边不含全局边、停用后默认列表不可见、停用不存在抛错与重复停用幂等、重新保存恢复、跨资产乱序保存）并在本地 PG 下通过
+- [x] 4.2 实现 `src/datapilot/semantic/store.py` 编辑区操作：按身份证 upsert（仅新增设启用、更新保留原状态、允许跨资产乱序写入；`join` 的 `table_ref` 留空，左右表对称存于 `content`）、读取、按类型 + 模块/表筛选列出（默认不含停用；`join` 按表筛选匹配 `content->>'left_table_ref'` 或 `content->>'right_table_ref'`，按模块筛选精确匹配专属边不含全局边）、停用与显式恢复启用（不存在抛 `NotFoundError`，同状态重复操作幂等），均记录操作人与时间；补充 `tests/unit/test_semantic_store.py` 对应用例（修改中文名仍是同一条、同表不同关联列为两条边、复合列反序仍更新同一条、`join` 行 `table_ref=None` 且按左表和右表筛选均命中、按模块查关联边不含全局边、停用后默认列表不可见、停用/启用不存在抛错与同状态幂等、编辑已停用资产不自动恢复、显式启用恢复、跨资产乱序保存）并在本地 PG 下通过
 - [x] 4.3 实现发布与回滚（D6）：发布在 PG `REPEATABLE READ` 单事务内打包、写快照、切指针，捕获底层 `UniqueViolation` 或 `SerializationFailure` 抛 `PublishError`；回滚校验版本存在（不存在抛 `NotFoundError`）后切指针；`get_active_release` 与 `get_release(domain_code, version)` 统一返回 `ReleaseSnapshot | None`（不存在返回 `None`），发布历史按版本倒序（含是否生效、不含正文）；补充用例覆盖首次发布 v1、编辑不影响生效包、再次发布 v2 且 `get_release(v1)` 与发布时一致、发布失败不留快照、使用确定性同步点验证并发发布只成功一个、回滚到 v2、回滚到不存在版本抛 `NotFoundError`、发布人记录，并在本地 PG 下通过
 
 ## 5. CI 接入
 
-- [ ] 5.1 修改 `.github/workflows/ci.yml` 的 `quality` 任务：增加 `services.postgres`（`pgvector/pgvector:pg17`、`POSTGRES_HOST_AUTH_METHOD=trust`、`pg_isready -U postgres` 健康检查）并在测试步骤注入 `DATAPILOT_TEST_DATABASE_URL`；验证 actionlint 通过且推送后 CI 中存储测试显示为 passed 而非 skipped
+- [x] 5.1 修改 `.github/workflows/ci.yml` 的 `quality` 任务：增加 `services.postgres`（`pgvector/pgvector:pg17`、`POSTGRES_HOST_AUTH_METHOD=trust`、`pg_isready -U postgres` 健康检查）并在测试步骤注入 `DATAPILOT_TEST_DATABASE_URL`；验证 actionlint 通过且推送后 CI 中存储测试显示为 passed 而非 skipped
 - [x] 5.2 运行 `uv run python scripts/verify.py` 全绿；因触及 `risk:red`，按 AGENTS.md 拉起独立子 Agent 仅审发布/回滚的业务语义与事务边界，处理其结论
 
 ## Workflow follow-up
