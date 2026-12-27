@@ -9,3 +9,7 @@ class DataPilotError(Exception):
 
 class NotFoundError(DataPilotError):
     """Raised when a requested resource or version does not exist."""
+
+
+class ConfigurationError(DataPilotError):
+    """Raised when required security or runtime configuration is missing or invalid."""

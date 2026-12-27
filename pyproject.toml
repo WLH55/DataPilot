@@ -10,8 +10,10 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.14.0",
+    "cryptography>=44.0.0",
     "psycopg[binary,pool]>=3.2.0",
     "pydantic>=2.11.0",
+    "pymysql>=1.1.1",
     "pyyaml>=6.0.5",
     "sqlalchemy[asyncio]>=2.0.36",
     "sqlglot[c]>=30.41.0",
@@ -25,6 +27,7 @@ dev = [
     "pytest-asyncio>=0.25.0",
     "pytest-cov>=6.0.0",
     "ruff>=0.11.0",
+    "types-pymysql>=1.1.0.20241103",
     "types-pyyaml>=6.0.12.20261226",
 ]
 

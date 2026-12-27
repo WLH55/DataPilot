@@ -77,6 +77,39 @@ semantic_active_releases = Table(
     ),
 )
 
+warehouse_datasources = Table(
+    "warehouse_datasources",
+    metadata,
+    Column("code", Text, primary_key=True),
+    Column("name", Text, nullable=False),
+    Column("engine", Text, nullable=False),
+    Column("host", Text, nullable=False),
+    Column("port", Integer, nullable=False),
+    Column("database_name", Text, nullable=False),
+    Column("username", Text, nullable=False),
+    Column("encrypted_password", Text, nullable=False),
+    Column("options", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("status", Text, nullable=False, server_default=text("'active'")),
+    Column("updated_by", Text, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint("engine IN ('doris', 'mysql')", name="ck_warehouse_datasources_engine"),
+    CheckConstraint("port BETWEEN 1 AND 65535", name="ck_warehouse_datasources_port"),
+    CheckConstraint("status IN ('active', 'disabled')", name="ck_warehouse_datasources_status"),
+)
+
+warehouse_table_states = Table(
+    "warehouse_table_states",
+    metadata,
+    Column("table_ref", Text, primary_key=True),
+    Column("schema_fingerprint", Text, nullable=False),
+    Column("columns_snapshot", JSONB, nullable=False),
+    Column("key_model", Text, nullable=True),
+    Column("suggested_grain", Text, nullable=True),
+    Column("watermark_date", Text, nullable=True),
+    Column("schema_synced_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("watermark_checked_at", DateTime(timezone=True), nullable=True),
+)
+
 
 def normalize_psycopg_url(url: str) -> str:
     """Normalize plain PostgreSQL URLs to use the psycopg3 SQLAlchemy dialect."""
