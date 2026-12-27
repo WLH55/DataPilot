@@ -21,6 +21,7 @@ from datapilot.db.tables import normalize_psycopg_url
 from datapilot.llm.embedding import EmbeddingClient, EmbeddingConfig, OpenAIEmbeddingClient
 from datapilot.semantic.assets import AssetType
 from datapilot.semantic.embeddings import EmbeddingSyncResult
+from datapilot.semantic.retriever import SemanticRetriever
 from datapilot.semantic.store import SemanticAssetStore
 from datapilot.semantic.warehouse_store import DatasourceInput, WarehouseSyncStore
 
@@ -97,6 +98,34 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional module domain_code (omitted rebuilds all published modules)",
     )
+
+    p_retrieve = sub.add_parser(
+        "retrieve",
+        help="Debug online hybrid retrieval, module locking, and local join routing",
+        parents=[common],
+    )
+    p_retrieve.add_argument("--query", required=True, help="Natural language question")
+    p_retrieve.add_argument("--domain", default=None, help="Optional explicit domain_code")
+
+    p_expand = sub.add_parser(
+        "expand-table",
+        help="Expand one table's full non-PII columns, watermark, rules, and 1-hop joins",
+        parents=[common],
+    )
+    p_expand.add_argument("--domain", required=True, help="Module domain_code")
+    p_expand.add_argument("--table", required=True, help="Target table_ref")
+
+    p_jpaths = sub.add_parser(
+        "join-paths",
+        help="Enumerate candidate legal join paths between two tables",
+        parents=[common],
+    )
+    p_jpaths.add_argument("--domain", required=True, help="Module domain_code")
+    p_jpaths.add_argument("--from", dest="from_table", required=True, help="Source table_ref")
+    p_jpaths.add_argument("--to", dest="to_table", required=True, help="Target table_ref")
+    p_jpaths.add_argument("--max-hops", type=int, default=5, help="Maximum hop count (default 5)")
+    p_jpaths.add_argument("--max-paths", type=int, default=5, help="Max paths per page")
+    p_jpaths.add_argument("--offset", type=int, default=0, help="Pagination offset")
 
     sub.add_parser("generate-key", help="Generate a fresh Fernet master key")
 
@@ -300,12 +329,13 @@ async def _dispatch(args: argparse.Namespace) -> int:
     embedder: EmbeddingClient | None = None
     engine = create_async_engine(db_url)
     try:
-        if args.command in ("publish", "rollback"):
+        if args.command in ("publish", "rollback", "retrieve"):
             embedder = _build_optional_embedder(required=False)
         elif args.command in ("sync-embeddings", "rebuild-embeddings"):
             embedder = _build_optional_embedder(required=True)
         store = SemanticAssetStore(engine, embedder=embedder)
         wh_store = WarehouseSyncStore(engine)
+        retriever = SemanticRetriever(engine, embedder=embedder)
         if args.command == "import":
             plan = await store.import_yaml(args.path, actor=actor, dry_run=args.dry_run)
             mode = "预览(dry-run)" if args.dry_run else "已提交"
@@ -397,6 +427,94 @@ async def _dispatch(args: argparse.Namespace) -> int:
                 print(f"  * {sync_res.domain_code}:")
                 _print_embedding_sync(sync_res)
             return 1 if has_stale else 0
+
+        if args.command == "retrieve":
+            ret = await retriever.retrieve_context(args.query, domain_code=args.domain)
+            print(f"检索结果 [{ret.status}] (mode={ret.retrieval_mode})")
+            for warn in ret.warnings:
+                print(f"  [提示] {warn}")
+            if ret.status == "needs_clarification":
+                print("  候选报表模块:")
+                for cand in ret.clarification_candidates:
+                    hi = ", ".join(cand.matched_highlights)
+                    hi_part = f" ({hi})" if hi else ""
+                    print(f"    - {cand.domain_code} | {cand.name} [score={cand.score}]{hi_part}")
+                return 0
+            if ret.domain is None:
+                return 0
+            print(f"  锁定模块: {ret.domain.code} ({ret.domain.name}) v{ret.release_version}")
+            print(
+                f"  命中摘要: 指标 {len(ret.metrics)} / 表 {len(ret.tables)} / "
+                f"关联边 {len(ret.joins)} / 编码 {len(ret.value_anchors)} / "
+                f"规则 {len(ret.rules)} / 黄金案例 {len(ret.verified_queries)} / "
+                f"漂移阻断 {len(ret.blocked_assets)}"
+            )
+            for m in ret.metrics:
+                print(f"  [指标] {m.code} ({m.name})")
+            for tv in ret.tables:
+                wm = tv.watermark_date or "未知"
+                print(
+                    f"  [表] {tv.table.table_ref} ({tv.table.name}, "
+                    f"列数={len(tv.columns)}, 水位线={wm})"
+                )
+            for anc in ret.value_anchors:
+                print(
+                    f"  [编码] '{anc.matched_term}' -> "
+                    f"{anc.table_ref}.{anc.column_name} = {anc.raw_value!r} ({anc.label})"
+                )
+            for blk in ret.blocked_assets:
+                col_part = f".{blk.column_name}" if blk.column_name else ""
+                print(
+                    f"  [阻断] {blk.asset_type.value}|{blk.asset_key} "
+                    f"({blk.table_ref}{col_part}): {blk.detail}"
+                )
+            if ret.catalog is not None:
+                print(
+                    f"  [小模块精简目录] 表 {len(ret.catalog.tables)} 张 / "
+                    f"指标 {len(ret.catalog.metrics)} 个"
+                )
+            return 0
+
+        if args.command == "expand-table":
+            exp_res = await retriever.expand_table(args.domain, args.table)
+            tv = exp_res.table_view
+            wm = tv.watermark_date or "未知"
+            print(
+                f"展开表 {tv.table.table_ref} ({tv.table.name}, "
+                f"{exp_res.domain_code} v{exp_res.release_version}, 水位线={wm})"
+            )
+            print(
+                f"  允许列 {len(tv.columns)} / 编码 {len(exp_res.value_anchors)} / "
+                f"绑定规则 {len(exp_res.rules)} / 1跳关联边 {len(exp_res.direct_joins)}"
+            )
+            for col in tv.columns:
+                hint = f" [{col.conversion_hint}]" if col.conversion_hint else ""
+                print(f"    - {col.column_name}: {col.name}{hint}")
+            return 0
+
+        if args.command == "join-paths":
+            jp = await retriever.find_join_paths(
+                args.domain,
+                args.from_table,
+                args.to_table,
+                max_hops=args.max_hops,
+                max_paths=args.max_paths,
+                offset=args.offset,
+            )
+            print(
+                f"候选连表路径 ({jp.from_table} <-> {jp.to_table}, "
+                f"返回 {len(jp.paths)} 条, has_more={jp.has_more}):"
+            )
+            for idx, path in enumerate(jp.paths, start=jp.offset + 1):
+                chain = " -> ".join(path.tables)
+                print(f"  #{idx} ({path.hops} 跳): {chain}")
+                for edge in path.edges:
+                    note = f" [{edge.note}]" if edge.note else ""
+                    print(
+                        f"      {edge.left_table_ref} -> {edge.right_table_ref} "
+                        f"({edge.cardinality}){note}"
+                    )
+            return 0
 
         if args.command == "datasource-set":
             assert actor is not None
