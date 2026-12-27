@@ -90,7 +90,7 @@ flowchart LR
 
 | 能力域 | 推荐技术栈 | 核心作用 |
 | :--- | :--- | :--- |
-| **应用框架** | `Next.js`（App Router）+ `React` + `TypeScript` + `pnpm` | 兼顾双栏交互工作台、报告分享页与治理后台，全链路 TypeScript 类型安全 |
+| **应用框架** | `Vite` + `React` + `React Router` + `TypeScript` + `pnpm` | 轻量纯前端 SPA（无服务端渲染复杂度、开发热更新与 CI 构建极快），覆盖 6 页治理后台与后续双栏交互工作台，全链路 TypeScript 类型安全 |
 | **样式与基础组件** | `Tailwind CSS` + `shadcn/ui` | 干净的企业级数据产品质感，无重度组件库黑盒约束，易定制双栏报告画布与溯源高亮 |
 | **交互式图表引擎** | **`Apache ECharts`** | 原生支持双轴、热力图、漏斗、瀑布、散点、主题与 PNG/SVG 导出；前端安全渲染器接收纯数据 `ChartSpec` + 图表资格矩阵，实现 0ms 秒切与零 XSS 风险 |
 | **大数据表格与状态** | `@tanstack/react-table` + `Zustand` + `TanStack Query` | 撑住万行级结果分页/排序/CSV 导出；Zustand 驱动报告画布与 0ms 本地图表切换；TanStack Query 管理治理台 CRUD 缓存 |
