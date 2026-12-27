@@ -231,3 +231,43 @@ NonEmptyStr = Annotated[str, AfterValidator(_validate_non_empty)]
 
 - **控制单文件审阅体积**：把 8 种语义资产 CRUD/发布/YAML（约 780 行）和数仓数据源加密/表同步/水位线（约 600 行）全塞进一个 `store.py` 会迅速膨胀到 1,400–2,000 行，人类逐行代码审阅负担重。
 - **不用 Mixin（混入类）继承而直接拆独立类**：Mixin 只是为了把多个小文件的方法“拼回同一个大类”，会引入多继承跳转心智负担；而“语义资产与发布（`SemanticAssetStore`）”与“数仓连接与同步（`WarehouseSyncStore`）”本来就是两条职责清晰的边界——各自持有一个 `AsyncEngine`、按需实例化，文件薄、边界明晰、互不干扰（`WarehouseSyncStore` 单向复用 `store.py` 极少量行转换工具，零循环依赖）。
+
+---
+
+### Q22：`Index(..., text("LOWER(COALESCE(column_name, ''))"), unique=True, postgresql_where=text("status = 'incompatible'"))` 是什么索引？为什么和 MySQL 不一样？
+
+这是 **PostgreSQL** 独有的组合写法：**局部唯一索引（Partial Unique Index）+ 函数表达式索引（Expression Index）**（见 `src/datapilot/db/tables.py` 的 `uq_semantic_drift_issues_active`），翻译成原生 SQL 为：
+
+```sql
+CREATE UNIQUE INDEX uq_semantic_drift_issues_active
+ON semantic_drift_issues (asset_type, asset_key, table_ref, LOWER(COALESCE(column_name, '')))
+WHERE status = 'incompatible';
+```
+
+拆成 3 个和 MySQL 不同的点看：
+- **`postgresql_where=text("status = 'incompatible'")`（只管红灯，不管历史绿灯）**：只对尚未修好的活跃红灯行检查唯一性——定时巡检反复跑不会插重复红灯，修好改成 `resolved` 后就退出该索引，以后同一列再出故障还能新记一条，历史审计记录互不打架。**MySQL 不支持 `CREATE UNIQUE INDEX ... WHERE ...`**，通常只能靠加辅助列（如 `1 / NULL`）绕弯模拟。
+- **`COALESCE(column_name, '')`（堵住 `NULL != NULL` 漏洞）**：整表被删时 `column_name` 为 `NULL`，而 SQL 标准里两个 `NULL` 互不相等，直接建唯一索引会拦不住重复的“整表缺失”行；用 `COALESCE` 把 `NULL` 转成 `''` 就能稳稳去重（PG 可直接在索引里写表达式，不必像老版本 MySQL 那样额建虚拟生成列）。
+- **`LOWER(...)`（补齐大小写差异）**：MySQL 默认不区分大小写（`'CostMicros'` 等同 `'costmicros'`），而 PostgreSQL 的 `TEXT` 默认**严格区分大小写**；套一层 `LOWER` 后按全小写去重，配合写入时的 `INSERT ... ON CONFLICT (...) WHERE status = 'incompatible' DO UPDATE` 一条 SQL 原子防重。
+
+---
+
+### Q23：Mixin（混入类）是什么语法？和普通继承有什么区别？
+
+- **不是新关键字，只是多继承的设计套路**：Python 里没有 `mixin` 关键字，它用的就是普通的 `class` 多继承——把一组可复用的“插件方法”装进一个小类（命名习惯以 `Mixin` 结尾），通过继承拼到目标类上，让目标类直接多出这批方法：
+  ```python
+  class LogMixin:  # 自己不单独实例化，只提供“插件方法”
+      def log(self, msg: str) -> None:
+          print(f"[{self.__class__.__name__}] {msg}")
+
+
+  class User(LogMixin):
+      def __init__(self, name: str) -> None:
+          self.name = name
+
+
+  User("小王").log("登录成功")  # 输出: [User] 登录成功
+  ```
+- **和普通继承的区别**：
+  - **普通继承（is-a）**：表达“是什么”（如 `Dog` 是 `Animal`），父类通常有自己的状态和 `__init__`；
+  - **Mixin（can-do）**：表达“带什么技能”（如 `User` 带“打日志”能力），一般没有 `__init__`、不单独实例化。
+- **为什么 DataPilot（见 Q21）刻意不用 Mixin 拆大类**：把 `WarehouseSyncMixin` 拆到另一个文件再让 `SemanticAssetStore(WarehouseSyncMixin)` 继承回来，表面文件变薄，实则仍是同一个大对象——Mixin 里偷偷调用 `self._engine` 或其他文件的方法会导致读代码反复横跳、类型检查（`mypy`）也别扭；职责本就清晰的模块直接拆成独立类更干净。
