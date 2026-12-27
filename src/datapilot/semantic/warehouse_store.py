@@ -370,6 +370,10 @@ class WarehouseSyncStore:
         )
         return self._adapter_factory(cfg), cfg.database_name
 
+    async def open_adapter(self, datasource_code: str) -> tuple[WarehouseAdapter, str]:
+        """Instantiate an active read-only WarehouseAdapter for datasource_code."""
+        return await self._build_adapter(datasource_code)
+
     async def get_table_state(self, table_ref: str) -> TableStateSnapshot | None:
         """Read machine-probed table state for a table_ref, or None."""
         stmt = select(warehouse_table_states).where(warehouse_table_states.c.table_ref == table_ref)

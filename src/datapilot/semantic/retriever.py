@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections import OrderedDict, defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -73,11 +73,13 @@ __all__ = [
 
 @dataclass(frozen=True, slots=True)
 class AccessScope:
-    """Caller-supplied Gate-1 permission scope; PII columns are always stripped."""
+    """Caller-supplied Gate-1/Gate-2 permission scope; PII columns are always stripped."""
 
     allowed_table_refs: frozenset[str] | None = None
     can_view_masked: bool = True
     can_view_confidential: bool = False
+    rls_filters: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    rls_bypass: bool = False
 
     def allows_table(self, table_ref: str) -> bool:
         """Return True when the caller is authorized to see table_ref."""
@@ -94,6 +96,23 @@ class AccessScope:
         if col.privacy == "masked":
             return self.can_view_masked
         return True
+
+    def rls_values_for(self, dimension: str) -> tuple[str, ...] | None:
+        """Return non-empty allowed RLS values for dimension, or None if missing/empty."""
+        dim_cf = dimension.strip().casefold()
+        if not dim_cf:
+            return None
+        merged: list[str] = []
+        seen: set[str] = set()
+        for key, raw_values in self.rls_filters.items():
+            if key.strip().casefold() != dim_cf:
+                continue
+            for val in raw_values:
+                cleaned = str(val).strip()
+                if cleaned and cleaned not in seen:
+                    seen.add(cleaned)
+                    merged.append(cleaned)
+        return tuple(merged) if merged else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +170,7 @@ class TableDetailView:
     columns: tuple[ColumnAsset, ...]
     watermark_date: str | None = None
     matched_columns: tuple[str, ...] = ()
+    rls_columns: tuple[ColumnAsset, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,6 +254,7 @@ class _ScopedDomainAssets:
     domain: DomainAsset
     tables: dict[str, TableAsset]
     columns_by_table: dict[str, tuple[ColumnAsset, ...]]
+    rls_columns_by_table: dict[str, tuple[ColumnAsset, ...]]
     value_anchors: tuple[ValueAnchorAsset, ...]
     joins: dict[str, JoinAsset]
     metrics_by_code: dict[str, MetricAsset]
@@ -321,14 +342,23 @@ def _scope_package_assets(
             hidden_table_aliases.update(_table_ref_aliases(tbl.table_ref))
 
     cols_by_table_list: dict[str, list[ColumnAsset]] = defaultdict(list)
+    rls_cols_by_table_list: dict[str, list[ColumnAsset]] = defaultdict(list)
     visible_col_pairs: set[tuple[str, str]] = set()
     for col in package.columns:
-        if col.table_ref in visible_table_refs and scope.allows_column(col):
+        if col.table_ref not in visible_table_refs:
+            continue
+        if col.rls_dimension:
+            rls_cols_by_table_list[col.table_ref].append(col)
+        if scope.allows_column(col):
             cols_by_table_list[col.table_ref].append(col)
             visible_col_pairs.add((col.table_ref, col.column_name))
     columns_by_table = {
         ref: tuple(sorted(cols, key=lambda c: c.column_name))
         for ref, cols in cols_by_table_list.items()
+    }
+    rls_columns_by_table = {
+        ref: tuple(sorted(cols, key=lambda c: c.column_name))
+        for ref, cols in rls_cols_by_table_list.items()
     }
 
     # Filter drift notices to assets actually belonging to this release and authorized tables.
@@ -473,6 +503,7 @@ def _scope_package_assets(
         domain=package.domain,
         tables=visible_tables,
         columns_by_table=columns_by_table,
+        rls_columns_by_table=rls_columns_by_table,
         value_anchors=visible_anchors,
         joins=visible_joins,
         metrics_by_code=visible_metrics,
@@ -1116,6 +1147,7 @@ class SemanticRetriever:
                 columns=scoped.columns_by_table.get(ref, ()),
                 watermark_date=watermarks.get(ref),
                 matched_columns=tuple(matched_cols_by_table.get(ref, ())),
+                rls_columns=scoped.rls_columns_by_table.get(ref, ()),
             )
             for ref in selected_table_refs
             if ref in scoped.tables
@@ -1192,6 +1224,7 @@ class SemanticRetriever:
             table=table,
             columns=scoped.columns_by_table.get(table_ref, ()),
             watermark_date=watermarks.get(table_ref),
+            rls_columns=scoped.rls_columns_by_table.get(table_ref, ()),
         )
         anchors = tuple(anc for anc in scoped.value_anchors if anc.table_ref == table_ref)
         rules = tuple(

@@ -11,7 +11,13 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from datapilot.core.security import SECRET_KEYS_ENV, PasswordCipher, generate_fernet_key
-from datapilot.data.adapters import PhysicalColumnInfo, PhysicalTableSchema, WarehouseAdapter
+from datapilot.data.adapters import (
+    CostCheckConfig,
+    CostCheckResult,
+    PhysicalColumnInfo,
+    PhysicalTableSchema,
+    WarehouseAdapter,
+)
 from datapilot.semantic.assets import (
     AssetType,
     ColumnAsset,
@@ -264,6 +270,18 @@ async def test_cli_datasource_sync_and_watermark_commands(
         def _validate_catalog_and_db(self, database: str | None, catalog: str | None) -> str:
             return database or self._config.database_name
 
+        def _check_cost_sync(
+            self,
+            database: str,
+            safe_sql: str,
+            config: CostCheckConfig,
+            *,
+            single_row_cross_join_safe: bool,
+            safe_cross_join_count: int | None = None,
+        ) -> CostCheckResult:
+            del database, safe_sql, config, single_row_cross_join_safe, safe_cross_join_count
+            return CostCheckResult(passed=True)
+
         def _inspect_tables_sync(
             self,
             database: str,
@@ -341,6 +359,18 @@ async def test_cli_probe_join_smoke_and_drift_commands(
 
         def _validate_catalog_and_db(self, database: str | None, catalog: str | None) -> str:
             return database or self._config.database_name
+
+        def _check_cost_sync(
+            self,
+            database: str,
+            safe_sql: str,
+            config: CostCheckConfig,
+            *,
+            single_row_cross_join_safe: bool,
+            safe_cross_join_count: int | None = None,
+        ) -> CostCheckResult:
+            del database, safe_sql, config, single_row_cross_join_safe, safe_cross_join_count
+            return CostCheckResult(passed=True)
 
         def _current_cols(self) -> tuple[PhysicalColumnInfo, ...]:
             cols = [

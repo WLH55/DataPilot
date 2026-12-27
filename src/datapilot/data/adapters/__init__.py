@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datapilot.data.adapters.base import (
     ConnectionFactory,
+    CostCheckConfig,
+    CostCheckResult,
     DatasourceConnectionConfig,
     DatasourceOptions,
     KeyModel,
@@ -18,11 +20,22 @@ from datapilot.data.adapters.base import (
     validate_sql_identifier,
     validate_table_filter,
 )
-from datapilot.data.adapters.doris import DorisAdapter, ParsedDorisDdl, parse_doris_create_table
-from datapilot.data.adapters.mysql import MySQLAdapter, parse_mysql_partition_column
+from datapilot.data.adapters.doris import (
+    DorisAdapter,
+    ParsedDorisDdl,
+    evaluate_doris_explain_plan,
+    parse_doris_create_table,
+)
+from datapilot.data.adapters.mysql import (
+    MySQLAdapter,
+    evaluate_mysql_explain_json,
+    parse_mysql_partition_column,
+)
 
 __all__ = [
     "ConnectionFactory",
+    "CostCheckConfig",
+    "CostCheckResult",
     "DatasourceConnectionConfig",
     "DatasourceOptions",
     "DorisAdapter",
@@ -35,6 +48,8 @@ __all__ = [
     "WarehouseEngine",
     "create_warehouse_adapter",
     "escape_like_prefix",
+    "evaluate_doris_explain_plan",
+    "evaluate_mysql_explain_json",
     "has_executable_comment_or_hint",
     "parse_doris_create_table",
     "parse_mysql_partition_column",

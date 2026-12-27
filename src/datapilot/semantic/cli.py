@@ -14,14 +14,16 @@ import pymysql
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from datapilot.core.errors import DataPilotError
+from datapilot.core.errors import DataPilotError, NotFoundError
 from datapilot.core.security import generate_fernet_key
-from datapilot.data.adapters import DatasourceOptions
+from datapilot.data.adapters import CostCheckConfig, DatasourceOptions
+from datapilot.data.executor import SafeQueryExecutor
+from datapilot.data.guardrails import GuardrailConfig, GuardrailContext, SqlGuardrail
 from datapilot.db.tables import normalize_psycopg_url
 from datapilot.llm.embedding import EmbeddingClient, EmbeddingConfig, OpenAIEmbeddingClient
 from datapilot.semantic.assets import AssetType
 from datapilot.semantic.embeddings import EmbeddingSyncResult
-from datapilot.semantic.retriever import SemanticRetriever
+from datapilot.semantic.retriever import AccessScope, BlockedAssetNotice, SemanticRetriever
 from datapilot.semantic.store import SemanticAssetStore
 from datapilot.semantic.warehouse_store import DatasourceInput, WarehouseSyncStore
 
@@ -252,6 +254,85 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Include historically resolved drift issues",
     )
 
+    def _add_sql_guard_args(subparser: argparse.ArgumentParser) -> None:
+        subparser.add_argument("--domain", required=True, help="Module domain_code")
+        sql_group = subparser.add_mutually_exclusive_group(required=True)
+        sql_group.add_argument("--sql", default=None, help="SQL query string to check or run")
+        sql_group.add_argument("--sql-file", type=Path, default=None, help="Path to SQL file")
+        subparser.add_argument(
+            "--table",
+            dest="table_refs",
+            action="append",
+            default=None,
+            help="Restrict visible table_ref whitelist (repeatable)",
+        )
+        subparser.add_argument(
+            "--rls",
+            dest="rls_items",
+            action="append",
+            default=None,
+            help="RLS filter in 'dimension=val1,val2' format (repeatable)",
+        )
+        subparser.add_argument(
+            "--rls-bypass",
+            action="store_true",
+            help="Explicit admin bypass for row-level security filters",
+        )
+        subparser.add_argument(
+            "--hide-masked",
+            action="store_true",
+            help="Disallow querying privacy='masked' columns",
+        )
+        subparser.add_argument(
+            "--allow-confidential",
+            action="store_true",
+            help="Allow querying privacy='confidential' columns",
+        )
+        subparser.add_argument(
+            "--max-span-days",
+            type=int,
+            default=366,
+            help="Maximum partition date span in days (default: 366)",
+        )
+
+    p_check_sql = sub.add_parser(
+        "check-sql",
+        help="Run Gate-2 offline AST guardrails and print rewritten RLS SQL",
+        parents=[common],
+    )
+    _add_sql_guard_args(p_check_sql)
+    p_check_sql.add_argument(
+        "--dialect",
+        default="doris",
+        help="SQL dialect for AST parsing (default: doris)",
+    )
+
+    p_run_sql = sub.add_parser(
+        "run-sql",
+        help="Run all 5 SQL guardrails, execute on warehouse, and print Chinese translated result",
+        parents=[common],
+    )
+    _add_sql_guard_args(p_run_sql)
+    p_run_sql.add_argument("--datasource", required=True, help="Target read-only datasource code")
+    p_run_sql.add_argument(
+        "--max-rows",
+        type=int,
+        default=100,
+        help="Maximum rows fetched from warehouse (default: 100)",
+    )
+    p_run_sql.add_argument(
+        "--max-partitions",
+        type=int,
+        default=None,
+        help="Override Doris EXPLAIN max hit partitions (defaults to --max-span-days)",
+    )
+    p_run_sql.add_argument(
+        "--max-mysql-full-scan-rows",
+        type=int,
+        default=100_000,
+        help="Override MySQL EXPLAIN full table scan row limit (default: 100000)",
+    )
+
     return parser
 
 
@@ -285,6 +366,68 @@ def _build_optional_embedder(*, required: bool) -> EmbeddingClient | None:
     if config is None:
         return None
     return OpenAIEmbeddingClient(config)
+
+
+def _parse_rls_filters(items: Sequence[str] | None) -> dict[str, tuple[str, ...]]:
+    parsed: dict[str, list[str]] = {}
+    for raw in items or ():
+        if "=" not in raw:
+            raise ValueError(f"--rls 参数格式须为 '维度=值1,值2'，收到: {raw!r}")
+        dim, vals = raw.split("=", 1)
+        dim_clean = dim.strip().casefold()
+        if not dim_clean:
+            raise ValueError(f"--rls 维度名不能为空: {raw!r}")
+        val_list = [v.strip() for v in vals.split(",") if v.strip()]
+        parsed.setdefault(dim_clean, []).extend(val_list)
+    return {k: tuple(dict.fromkeys(v)) for k, v in parsed.items()}
+
+
+def _resolve_sql_text(args: argparse.Namespace) -> str:
+    if args.sql is not None:
+        return str(args.sql)
+    if args.sql_file is not None:
+        return Path(args.sql_file).read_text(encoding="utf-8")
+    raise ValueError("必须提供 --sql 或 --sql-file")
+
+
+async def _load_guardrail_context_for_cli(
+    store: SemanticAssetStore,
+    wh_store: WarehouseSyncStore,
+    args: argparse.Namespace,
+) -> GuardrailContext:
+    snap = await store.get_active_release(args.domain)
+    if snap is None:
+        raise NotFoundError(f"模块 '{args.domain}' 尚未发布生效版本")
+    rls_filters = _parse_rls_filters(args.rls_items)
+    scope = AccessScope(
+        allowed_table_refs=frozenset(args.table_refs) if args.table_refs else None,
+        can_view_masked=not args.hide_masked,
+        can_view_confidential=args.allow_confidential,
+        rls_filters=rls_filters,
+        rls_bypass=args.rls_bypass,
+    )
+    table_refs = [tbl.table_ref for tbl in snap.package.tables]
+    states = await wh_store.list_table_states(table_refs=table_refs)
+    watermarks = {s.table_ref: s.watermark_date for s in states if s.watermark_date}
+    drifts = await wh_store.list_drift_issues(domain_code=args.domain, include_resolved=False)
+    blocked = [
+        BlockedAssetNotice(
+            asset_type=d.asset_type,
+            asset_key=d.asset_key,
+            table_ref=d.table_ref,
+            column_name=d.column_name,
+            drift_kind=d.drift_kind,
+            detail=d.detail,
+        )
+        for d in drifts
+    ]
+    return GuardrailContext.from_release_package(
+        snap.package,
+        access_scope=scope,
+        visible_table_refs=args.table_refs,
+        watermarks=watermarks,
+        blocked_assets=blocked,
+    )
 
 
 def _print_embedding_sync(res: EmbeddingSyncResult) -> None:
@@ -682,6 +825,76 @@ async def _dispatch(args: argparse.Namespace) -> int:
                     f"({drift_issue.table_ref}{col_part}, {drift_issue.drift_kind}): "
                     f"{drift_issue.detail}"
                 )
+            return 0
+
+        if args.command == "check-sql":
+            sql_text = _resolve_sql_text(args)
+            g_ctx = await _load_guardrail_context_for_cli(store, wh_store, args)
+            guard = SqlGuardrail(GuardrailConfig(max_partition_span_days=args.max_span_days))
+            decision = guard.validate_and_rewrite(sql_text, g_ctx, dialect=args.dialect)
+            if not decision.passed:
+                print(f"SQL 护栏安检 [BLOCKED] (共 {len(decision.violations)} 项违规):")
+                for vio in decision.violations:
+                    print(f"  [{vio.gate}] ({vio.code}) {vio.message}")
+                return 1
+            lane_tag = "GREEN(官方认证)" if decision.lane == "green" else "YELLOW(探索计算)"
+            print(f"SQL 护栏安检 [PASS] 口径={lane_tag}")
+            if decision.yellow_reasons:
+                for reason in decision.yellow_reasons:
+                    print(f"  [黄标说明] {reason}")
+            print(f"  涉及表: {', '.join(decision.referenced_tables)}")
+            print(f"  改写后安全 SQL:\n{decision.rewritten_sql}")
+            return 0
+
+        if args.command == "run-sql":
+            sql_text = _resolve_sql_text(args)
+            g_ctx = await _load_guardrail_context_for_cli(store, wh_store, args)
+            adapter, default_db = await wh_store.open_adapter(args.datasource)
+            g_cfg = GuardrailConfig(max_partition_span_days=args.max_span_days)
+            c_cfg = CostCheckConfig(
+                max_partitions=(
+                    args.max_partitions if args.max_partitions is not None else args.max_span_days
+                ),
+                max_mysql_full_scan_rows=args.max_mysql_full_scan_rows,
+            )
+            executor = SafeQueryExecutor(guardrail_config=g_cfg, cost_config=c_cfg)
+            exec_res = await executor.execute(
+                sql_text,
+                g_ctx,
+                adapter,
+                max_rows=args.max_rows,
+                database=default_db,
+            )
+            if exec_res.status != "ok":
+                print(f"安全执行失败 [{exec_res.status.upper()}]: {exec_res.error_message}")
+                for vio in exec_res.violations:
+                    print(f"  [{vio.gate}] ({vio.code}) {vio.message}")
+                if exec_res.schema_drift_suspected:
+                    print(
+                        "  [疑似表结构漂移] 建议复核涉及表: "
+                        f"{', '.join(exec_res.referenced_tables)}"
+                    )
+                return 1
+            lane_tag = "GREEN(官方认证)" if exec_res.lane == "green" else "YELLOW(探索计算)"
+            print(f"安全执行成功 [OK] 口径={lane_tag} 返回 {exec_res.row_count} 行")
+            for reason in exec_res.yellow_reasons:
+                print(f"  [黄标说明] {reason}")
+            for notice in exec_res.freshness_notices:
+                print(f"  [时效提醒:{notice.kind}] {notice.message}")
+            if exec_res.columns:
+                header = " | ".join(
+                    f"{c.display_name}[{'绿' if c.lane == 'green' else '黄'}]"
+                    for c in exec_res.columns
+                )
+                print(f"  表头: {header}")
+            for row_idx, disp in enumerate(exec_res.display_rows[:20], start=1):
+                vals = " | ".join(
+                    "NULL" if disp.get(c.key) is None else str(disp.get(c.key))
+                    for c in exec_res.columns
+                )
+                print(f"  #{row_idx}: {vals}")
+            for sug in exec_res.empty_result_suggestions:
+                print(f"  [0行建议] {sug.message}")
             return 0
 
         raise ValueError(f"未知命令: {args.command}")

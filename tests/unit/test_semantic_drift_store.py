@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from datapilot.core.security import PasswordCipher, generate_fernet_key
 from datapilot.data.adapters import (
+    CostCheckConfig,
+    CostCheckResult,
     DatasourceConnectionConfig,
     PhysicalColumnInfo,
     PhysicalTableSchema,
@@ -55,6 +57,18 @@ class _MutableStubAdapter(WarehouseAdapter):
 
     def _validate_catalog_and_db(self, database: str | None, catalog: str | None) -> str:
         return database or self._config.database_name
+
+    def _check_cost_sync(
+        self,
+        database: str,
+        safe_sql: str,
+        config: CostCheckConfig,
+        *,
+        single_row_cross_join_safe: bool,
+        safe_cross_join_count: int | None = None,
+    ) -> CostCheckResult:
+        del database, safe_sql, config, single_row_cross_join_safe, safe_cross_join_count
+        return CostCheckResult(passed=True)
 
     def _inspect_tables_sync(
         self,

@@ -142,6 +142,25 @@ class PhysicalTableSchema:
     partition_column: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class CostCheckConfig:
+    """Configurable engine-level EXPLAIN cost thresholds (Gate 2.5)."""
+
+    max_partitions: int = 366
+    max_mysql_full_scan_rows: int = 100_000
+
+
+@dataclass(frozen=True, slots=True)
+class CostCheckResult:
+    """Structured outcome of WarehouseAdapter.check_cost()."""
+
+    passed: bool
+    reason: str | None = None
+    max_hit_partitions: int | None = None
+    scanned_rows_estimate: int | None = None
+    raw_plan: str = ""
+
+
 def validate_sql_identifier(value: str, label: str = "identifier") -> str:
     """Validate a single SQL schema/table/column identifier without dots or quotes."""
     cleaned = value.strip()
@@ -196,19 +215,18 @@ def validate_table_filter(
     return tuple(clean_tables), tuple(clean_prefixes)
 
 
-def _is_dash_comment_start(sql: str, index: int) -> bool:
-    """Return True if '--' at index starts a MySQL/Doris line comment (followed by space/EOF)."""
+def _is_dash_comment_start(sql: str, index: int, *, require_space: bool = True) -> bool:
+    """Return True if '--' at index starts a line comment under MySQL or ANSI rules."""
     n = len(sql)
     if index + 1 >= n or sql[index] != "-" or sql[index + 1] != "-":
         return False
-    if index + 2 >= n:
+    if not require_space or index + 2 >= n:
         return True
     nxt = sql[index + 2]
     return nxt.isspace() or ord(nxt) < 0x20
 
 
-def has_executable_comment_or_hint(sql: str) -> bool:
-    """Detect MySQL/Doris executable comments ('/*!') or hints ('/*+') outside string literals."""
+def _scan_executable_comment_or_hint(sql: str, *, require_dash_space: bool) -> bool:
     i = 0
     n = len(sql)
     quote: str | None = None
@@ -229,7 +247,7 @@ def has_executable_comment_or_hint(sql: str) -> bool:
             quote = ch
             i += 1
             continue
-        if ch == "#" or _is_dash_comment_start(sql, i):
+        if ch == "#" or _is_dash_comment_start(sql, i, require_space=require_dash_space):
             newline = sql.find("\n", i + 1)
             i = n if newline == -1 else newline + 1
             continue
@@ -241,6 +259,13 @@ def has_executable_comment_or_hint(sql: str) -> bool:
             continue
         i += 1
     return False
+
+
+def has_executable_comment_or_hint(sql: str) -> bool:
+    """Detect MySQL/Doris executable comments ('/*!') or hints ('/*+') under dual '--' rules."""
+    return _scan_executable_comment_or_hint(
+        sql, require_dash_space=True
+    ) or _scan_executable_comment_or_hint(sql, require_dash_space=False)
 
 
 def _normalize_percent_s_to_qmark(sql: str) -> str:
@@ -561,6 +586,48 @@ class WarehouseAdapter(ABC):
         all_tables: bool,
     ) -> list[PhysicalTableSchema]:
         """Synchronously introspect physical table and column metadata."""
+
+    @abstractmethod
+    def _check_cost_sync(
+        self,
+        database: str,
+        safe_sql: str,
+        config: CostCheckConfig,
+        *,
+        single_row_cross_join_safe: bool,
+        safe_cross_join_count: int | None = None,
+    ) -> CostCheckResult:
+        """Synchronously execute EXPLAIN and evaluate engine-specific physical cost."""
+
+    async def check_cost(
+        self,
+        sql: str,
+        *,
+        config: CostCheckConfig | None = None,
+        single_row_cross_join_safe: bool = False,
+        safe_cross_join_count: int | None = None,
+        database: str | None = None,
+        catalog: str | None = None,
+    ) -> CostCheckResult:
+        """Run engine-specific EXPLAIN physical cost pre-check without scanning data."""
+        target_db = self._validate_catalog_and_db(database, catalog)
+        if has_executable_comment_or_hint(sql):
+            raise ValueError("EXPLAIN 成本预检禁止可执行注释或优化器 Hint")
+        safe_sql = validate_readonly_view_sql(
+            sql,
+            forbid_external_catalog=(self.engine_type == "doris"),
+            dialect=self.engine_type,
+        )
+        effective_cfg = config or CostCheckConfig()
+        return await self._run_sync(
+            lambda: self._check_cost_sync(
+                target_db,
+                safe_sql,
+                effective_cfg,
+                single_row_cross_join_safe=single_row_cross_join_safe,
+                safe_cross_join_count=safe_cross_join_count,
+            )
+        )
 
     async def inspect_tables(
         self,

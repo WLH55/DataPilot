@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from datapilot.data.adapters.base import (
+    CostCheckConfig,
+    CostCheckResult,
     KeyModel,
     PhysicalColumnInfo,
     PhysicalTableSchema,
@@ -34,6 +36,114 @@ _PARTITION_FUNC_NAMES = frozenset({"date_trunc", "time_slice", "from_unixtime", 
 _DORIS_SPECIAL_TYPES = frozenset(
     {"bitmap", "hll", "quantile_state", "array", "map", "struct", "json", "variant"}
 )
+_DORIS_EXPLAIN_PARTITIONS_RE = re.compile(r"\bpartitions\s*=\s*(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+_DORIS_EXPLAIN_CARDINALITY_RE = re.compile(r"\bcardinality\s*=\s*(\d+)", re.IGNORECASE)
+_DORIS_EXPLAIN_NODE_HEADER_RE = re.compile(
+    r"^\s*[|\s-]*(\d+):V?[A-Z][A-Z0-9_ ]+",
+    re.IGNORECASE,
+)
+_DORIS_NESTED_LOOP_RE = re.compile(r"\bV?NESTED\s+LOOP\s+JOIN\b", re.IGNORECASE)
+_DORIS_CROSS_JOIN_OP_RE = re.compile(r"\bjoin\s+op\s*:\s*CROSS\s+JOIN\b", re.IGNORECASE)
+_DORIS_JOIN_PREDICATE_RE = re.compile(
+    r"\b(?:eq\s+join\s+conjuncts|other\s+join\s+predicates|mark\s+join\s+predicates|"
+    r"hash\s+predicates|conjuncts)\s*:",
+    re.IGNORECASE,
+)
+_DORIS_SCALAR_AGG_RE = re.compile(r"\bV?AGGREGATION\b", re.IGNORECASE)
+_DORIS_GROUP_BY_EXPR_RE = re.compile(r"\bgroup\s+by\s*:", re.IGNORECASE)
+_DORIS_FRAGMENT_RE = re.compile(r"^\s*PLAN\s+FRAGMENT\b", re.IGNORECASE)
+
+
+def evaluate_doris_explain_plan(
+    plan_text: str,
+    *,
+    config: CostCheckConfig | None = None,
+    single_row_cross_join_safe: bool = False,
+    safe_cross_join_count: int | None = None,
+) -> CostCheckResult:
+    """Evaluate Doris EXPLAIN output for partition explosion and multi-row Cartesian joins."""
+    cfg = config or CostCheckConfig()
+    hits = [int(match.group(1)) for match in _DORIS_EXPLAIN_PARTITIONS_RE.finditer(plan_text)]
+    max_hit = max(hits) if hits else None
+    cards = [int(match.group(1)) for match in _DORIS_EXPLAIN_CARDINALITY_RE.finditer(plan_text)]
+    max_card = max(cards) if cards else None
+
+    if max_hit is not None and max_hit > cfg.max_partitions:
+        return CostCheckResult(
+            passed=False,
+            reason=(
+                f"Doris EXPLAIN 预计命中 {max_hit} 个分区，超过安全上限 "
+                f"{cfg.max_partitions} 个，请缩小分区日期过滤范围"
+            ),
+            max_hit_partitions=max_hit,
+            scanned_rows_estimate=max_card,
+            raw_plan=plan_text,
+        )
+
+    # Split into plan node blocks preserving order (top-down: children appear AFTER parents)
+    lines = plan_text.splitlines()
+    blocks: list[tuple[int, str]] = []
+    current_lines: list[str] = []
+    current_indent = 0
+    for line in lines:
+        if _DORIS_FRAGMENT_RE.match(line):
+            if current_lines:
+                blocks.append((current_indent, "\n".join(current_lines)))
+                current_lines = []
+            continue
+        match = _DORIS_EXPLAIN_NODE_HEADER_RE.match(line)
+        if match:
+            if current_lines:
+                blocks.append((current_indent, "\n".join(current_lines)))
+            current_indent = match.start(1)
+            current_lines = [line]
+        elif current_lines:
+            current_lines.append(line)
+    if current_lines:
+        blocks.append((current_indent, "\n".join(current_lines)))
+
+    # Count unconditional CROSS JOIN nodes and verify each against descendant scalar agg or budget
+    allowed_safe_cross = (
+        safe_cross_join_count
+        if safe_cross_join_count is not None
+        else (1 if single_row_cross_join_safe else 0)
+    )
+    unexplained_cross_count = 0
+
+    for idx, (_indent, blk) in enumerate(blocks):
+        if not _DORIS_NESTED_LOOP_RE.search(blk):
+            continue
+        is_unconditional_cross = bool(_DORIS_CROSS_JOIN_OP_RE.search(blk)) or (
+            not _DORIS_JOIN_PREDICATE_RE.search(blk)
+        )
+        if not is_unconditional_cross:
+            continue
+        # Check ONLY blocks below this join node (never top-level SELECT COUNT(*) above it!)
+        descendant_has_scalar_agg = any(
+            _DORIS_SCALAR_AGG_RE.search(sub_blk) and not _DORIS_GROUP_BY_EXPR_RE.search(sub_blk)
+            for _, sub_blk in blocks[idx + 1 :]
+        )
+        if descendant_has_scalar_agg:
+            continue
+        unexplained_cross_count += 1
+        if unexplained_cross_count > allowed_safe_cross:
+            return CostCheckResult(
+                passed=False,
+                reason=(
+                    "Doris EXPLAIN 检测到多行无条件 VNESTED LOOP JOIN (CROSS JOIN) 笛卡尔积，"
+                    "存在爆库风险，请补充等值 ON 条件或确保其中一侧为单行汇总"
+                ),
+                max_hit_partitions=max_hit,
+                scanned_rows_estimate=max_card,
+                raw_plan=plan_text,
+            )
+
+    return CostCheckResult(
+        passed=True,
+        max_hit_partitions=max_hit,
+        scanned_rows_estimate=max_card,
+        raw_plan=plan_text,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,5 +308,36 @@ class DorisAdapter(WarehouseAdapter):
                         )
                     )
                 return results
+        finally:
+            conn.close()
+
+    def _check_cost_sync(
+        self,
+        database: str,
+        safe_sql: str,
+        config: CostCheckConfig,
+        *,
+        single_row_cross_join_safe: bool,
+        safe_cross_join_count: int | None = None,
+    ) -> CostCheckResult:
+        conn = self._open_connection(database=database)
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(f"EXPLAIN {safe_sql}")
+                rows = cursor.fetchall()
+                plan_lines: list[str] = []
+                for row in rows:
+                    if isinstance(row, dict):
+                        val = next(iter(row.values()), "")
+                    else:
+                        val = row[0] if row else ""
+                    plan_lines.append(str(val))
+                plan_text = "\n".join(plan_lines)
+                return evaluate_doris_explain_plan(
+                    plan_text,
+                    config=config,
+                    single_row_cross_join_safe=single_row_cross_join_safe,
+                    safe_cross_join_count=safe_cross_join_count,
+                )
         finally:
             conn.close()

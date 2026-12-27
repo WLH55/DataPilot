@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from datapilot.data.adapters.base import (
+    CostCheckConfig,
+    CostCheckResult,
     KeyModel,
     PhysicalColumnInfo,
     PhysicalTableSchema,
@@ -28,6 +32,80 @@ def parse_mysql_partition_column(expression: str | None) -> str | None:
         return None
     match = _MYSQL_PARTITION_COL_RE.match(cleaned)
     return match.group(1) if match else None
+
+
+def _collect_mysql_table_nodes(node: Any, out: list[Mapping[str, Any]]) -> None:
+    if isinstance(node, Mapping):
+        tbl = node.get("table")
+        if isinstance(tbl, Mapping):
+            out.append(tbl)
+        for val in node.values():
+            _collect_mysql_table_nodes(val, out)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_mysql_table_nodes(item, out)
+
+
+def evaluate_mysql_explain_json(
+    plan_json: str | Mapping[str, Any],
+    *,
+    config: CostCheckConfig | None = None,
+) -> CostCheckResult:
+    """Evaluate MySQL EXPLAIN FORMAT=JSON output and reject large full table scans."""
+    cfg = config or CostCheckConfig()
+    if isinstance(plan_json, str):
+        raw_text = plan_json
+        try:
+            parsed: Any = json.loads(plan_json)
+        except json.JSONDecodeError as exc:
+            return CostCheckResult(
+                passed=False,
+                reason=f"无法解析 MySQL EXPLAIN JSON 执行计划: {exc}",
+                raw_plan=raw_text,
+            )
+    else:
+        parsed = plan_json
+        raw_text = json.dumps(plan_json, ensure_ascii=False)
+
+    table_nodes: list[Mapping[str, Any]] = []
+    _collect_mysql_table_nodes(parsed, table_nodes)
+
+    max_rows_est: int | None = None
+    for tbl in table_nodes:
+        access_type = str(tbl.get("access_type") or "").strip().upper()
+        raw_rows = tbl.get("rows_examined_per_scan")
+        if raw_rows is None:
+            raw_rows = tbl.get("rows_produced_per_join")
+        rows_est: int | None = None
+        if raw_rows is not None:
+            try:
+                rows_est = int(float(raw_rows))
+            except (TypeError, ValueError):
+                rows_est = None
+        if rows_est is not None:
+            max_rows_est = rows_est if max_rows_est is None else max(max_rows_est, rows_est)
+        if (
+            access_type == "ALL"
+            and rows_est is not None
+            and rows_est > cfg.max_mysql_full_scan_rows
+        ):
+            tbl_name = str(tbl.get("table_name") or "<unknown>")
+            return CostCheckResult(
+                passed=False,
+                reason=(
+                    f"MySQL EXPLAIN 检测到表 '{tbl_name}' 大表全表扫描（access_type=ALL, "
+                    f"预估扫描 {rows_est} 行 > 上限 {cfg.max_mysql_full_scan_rows} 行），"
+                    "请补充索引/分区过滤条件"
+                ),
+                scanned_rows_estimate=rows_est,
+                raw_plan=raw_text,
+            )
+
+    return CostCheckResult(
+        passed=True,
+        scanned_rows_estimate=max_rows_est,
+        raw_plan=raw_text,
+    )
 
 
 class MySQLAdapter(WarehouseAdapter):
@@ -132,5 +210,30 @@ class MySQLAdapter(WarehouseAdapter):
                         )
                     )
                 return results
+        finally:
+            conn.close()
+
+    def _check_cost_sync(
+        self,
+        database: str,
+        safe_sql: str,
+        config: CostCheckConfig,
+        *,
+        single_row_cross_join_safe: bool,
+        safe_cross_join_count: int | None = None,
+    ) -> CostCheckResult:
+        del single_row_cross_join_safe, safe_cross_join_count
+        conn = self._open_connection(database=database)
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(f"EXPLAIN FORMAT=JSON {safe_sql}")
+                row = cursor.fetchone()
+                if row is None:
+                    return CostCheckResult(passed=False, reason="MySQL EXPLAIN 未返回执行计划")
+                if isinstance(row, dict):
+                    raw_plan = str(next(iter(row.values()), ""))
+                else:
+                    raw_plan = str(row[0] if row else "")
+                return evaluate_mysql_explain_json(raw_plan, config=config)
         finally:
             conn.close()
