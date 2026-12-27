@@ -1,0 +1,479 @@
+"""Async PostgreSQL storage for semantic assets, releases, and active pointers."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+import psycopg
+from sqlalchemy import (
+    ColumnClause,
+    RowMapping,
+    and_,
+    func,
+    literal_column,
+    or_,
+    select,
+    text,
+    update,
+)
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from datapilot.db.tables import (
+    semantic_active_releases,
+    semantic_assets,
+    semantic_domain_releases,
+)
+from datapilot.semantic.assets import (
+    AssetStatus,
+    AssetType,
+    DomainAsset,
+    SemanticAsset,
+    compute_asset_key,
+    extract_scope_columns,
+    validate_asset,
+)
+from datapilot.semantic.errors import NotFoundError, PublishError
+from datapilot.semantic.release import (
+    AssetRecord,
+    ReleasePackage,
+    build_release_package,
+    parse_release_package,
+)
+
+__all__ = [
+    "NotFoundError",
+    "PublishError",
+    "ReleaseSnapshot",
+    "ReleaseSummary",
+    "SemanticAssetStore",
+    "StoredAsset",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class StoredAsset:
+    """Persisted edit-area semantic asset row with audit metadata."""
+
+    id: int
+    asset_type: AssetType
+    asset_key: str
+    domain_code: str | None
+    table_ref: str | None
+    asset: SemanticAsset
+    status: AssetStatus
+    updated_by: str
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseSnapshot:
+    """Immutable published module snapshot with metadata envelope."""
+
+    release_id: int
+    domain_code: str
+    version: int
+    published_by: str
+    published_at: datetime
+    package: ReleasePackage
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseSummary:
+    """Release history entry without the snapshot package body."""
+
+    release_id: int
+    domain_code: str
+    version: int
+    published_by: str
+    published_at: datetime
+    is_active: bool
+
+
+_JOIN_TYPE_PREDICATE = text("asset_type = 'join'")
+_JOIN_LEFT_EXPR: ColumnClause[str] = literal_column("(content ->> 'left_table_ref')")
+_JOIN_RIGHT_EXPR: ColumnClause[str] = literal_column("(content ->> 'right_table_ref')")
+
+
+def _require_actor(actor: str) -> str:
+    cleaned = actor.strip()
+    if not cleaned:
+        raise ValueError("actor must not be empty or whitespace")
+    return cleaned
+
+
+def _row_to_stored_asset(row: RowMapping) -> StoredAsset:
+    asset_type = AssetType(row["asset_type"])
+    asset = validate_asset(asset_type, row["content"], ignore_extra=False)
+    raw_status = row["status"]
+    if raw_status not in ("active", "disabled"):
+        raise ValueError(f"invalid semantic_assets.status: {raw_status!r}")
+    status: AssetStatus = raw_status
+    return StoredAsset(
+        id=int(row["id"]),
+        asset_type=asset_type,
+        asset_key=str(row["asset_key"]),
+        domain_code=row["domain_code"],
+        table_ref=row["table_ref"],
+        asset=asset,
+        status=status,
+        updated_by=str(row["updated_by"]),
+        updated_at=row["updated_at"],
+    )
+
+
+def _row_to_release_snapshot(row: RowMapping) -> ReleaseSnapshot:
+    return ReleaseSnapshot(
+        release_id=int(row["id"]),
+        domain_code=str(row["domain_code"]),
+        version=int(row["version"]),
+        published_by=str(row["published_by"]),
+        published_at=row["published_at"],
+        package=parse_release_package(row["package"]),
+    )
+
+
+def _is_concurrent_publish_conflict(exc: BaseException) -> bool:
+    orig = getattr(exc, "orig", None)
+    return isinstance(orig, (psycopg.errors.UniqueViolation, psycopg.errors.SerializationFailure))
+
+
+class SemanticAssetStore:
+    """Asynchronous SQLAlchemy Core repository for semantic assets and releases."""
+
+    def __init__(self, engine: AsyncEngine) -> None:
+        self._engine = engine
+
+    async def upsert_asset(
+        self,
+        asset_type: AssetType,
+        payload: Mapping[str, Any] | SemanticAsset,
+        *,
+        actor: str,
+    ) -> StoredAsset:
+        """Validate and upsert one asset by identity, restoring active status."""
+        cleaned_actor = _require_actor(actor)
+        asset = validate_asset(asset_type, payload, ignore_extra=False)
+        asset_key = compute_asset_key(asset)
+        domain_code, table_ref = extract_scope_columns(asset)
+        content = asset.model_dump(mode="json")
+
+        stmt = (
+            pg_insert(semantic_assets)
+            .values(
+                asset_type=asset_type.value,
+                asset_key=asset_key,
+                domain_code=domain_code,
+                table_ref=table_ref,
+                content=content,
+                status="active",
+                updated_by=cleaned_actor,
+                updated_at=func.now(),
+            )
+            .on_conflict_do_update(
+                index_elements=["asset_type", "asset_key"],
+                set_={
+                    "domain_code": domain_code,
+                    "table_ref": table_ref,
+                    "content": content,
+                    "status": "active",
+                    "updated_by": cleaned_actor,
+                    "updated_at": func.now(),
+                },
+            )
+            .returning(semantic_assets)
+        )
+        async with self._engine.begin() as conn:
+            row = (await conn.execute(stmt)).mappings().one()
+        return _row_to_stored_asset(row)
+
+    async def get_asset(
+        self,
+        asset_type: AssetType,
+        asset_key: str,
+        *,
+        include_disabled: bool = True,
+    ) -> StoredAsset | None:
+        """Fetch one edit-area asset by (asset_type, asset_key)."""
+        conditions = [
+            semantic_assets.c.asset_type == asset_type.value,
+            semantic_assets.c.asset_key == asset_key,
+        ]
+        if not include_disabled:
+            conditions.append(semantic_assets.c.status == "active")
+        stmt = select(semantic_assets).where(and_(*conditions))
+        async with self._engine.connect() as conn:
+            row = (await conn.execute(stmt)).mappings().one_or_none()
+        return None if row is None else _row_to_stored_asset(row)
+
+    async def list_assets(
+        self,
+        asset_type: AssetType,
+        *,
+        domain_code: str | None = None,
+        table_ref: str | None = None,
+        include_disabled: bool = False,
+    ) -> list[StoredAsset]:
+        """List assets by type with optional domain_code or table_ref filters."""
+        conditions = [
+            _JOIN_TYPE_PREDICATE
+            if asset_type is AssetType.JOIN
+            else semantic_assets.c.asset_type == asset_type.value
+        ]
+        if not include_disabled:
+            conditions.append(semantic_assets.c.status == "active")
+        if domain_code is not None:
+            conditions.append(semantic_assets.c.domain_code == domain_code)
+        if table_ref is not None:
+            if asset_type is AssetType.JOIN:
+                conditions.append(or_(_JOIN_LEFT_EXPR == table_ref, _JOIN_RIGHT_EXPR == table_ref))
+            else:
+                conditions.append(semantic_assets.c.table_ref == table_ref)
+
+        stmt = (
+            select(semantic_assets).where(and_(*conditions)).order_by(semantic_assets.c.asset_key)
+        )
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(stmt)).mappings().all()
+        return [_row_to_stored_asset(row) for row in rows]
+
+    async def disable_asset(
+        self,
+        asset_type: AssetType,
+        asset_key: str,
+        *,
+        actor: str,
+    ) -> StoredAsset:
+        """Mark an existing asset disabled; idempotent if already disabled."""
+        cleaned_actor = _require_actor(actor)
+        stmt = (
+            update(semantic_assets)
+            .where(
+                semantic_assets.c.asset_type == asset_type.value,
+                semantic_assets.c.asset_key == asset_key,
+            )
+            .values(status="disabled", updated_by=cleaned_actor, updated_at=func.now())
+            .returning(semantic_assets)
+        )
+        async with self._engine.begin() as conn:
+            row = (await conn.execute(stmt)).mappings().one_or_none()
+        if row is None:
+            raise NotFoundError(f"asset not found: {asset_type.value}|{asset_key}")
+        return _row_to_stored_asset(row)
+
+    async def _load_domain_records(
+        self,
+        conn: AsyncConnection,
+        domain_code: str,
+    ) -> list[AssetRecord]:
+        domain_stmt = select(semantic_assets).where(
+            semantic_assets.c.asset_type == AssetType.DOMAIN.value,
+            semantic_assets.c.asset_key == domain_code,
+        )
+        domain_row = (await conn.execute(domain_stmt)).mappings().one_or_none()
+        if domain_row is None:
+            return []
+
+        domain_stored = _row_to_stored_asset(domain_row)
+        assert isinstance(domain_stored.asset, DomainAsset)
+        records: list[AssetRecord] = [
+            AssetRecord(asset=domain_stored.asset, status=domain_stored.status)
+        ]
+        if domain_stored.status != "active":
+            return records
+        table_refs = domain_stored.asset.table_refs
+
+        if table_refs:
+            table_stmt = select(semantic_assets).where(
+                semantic_assets.c.asset_type == AssetType.TABLE.value,
+                semantic_assets.c.table_ref.in_(table_refs),
+            )
+            table_detail_stmt = select(semantic_assets).where(
+                semantic_assets.c.asset_type.in_(
+                    [AssetType.COLUMN.value, AssetType.VALUE_ANCHOR.value]
+                ),
+                semantic_assets.c.table_ref.in_(table_refs),
+                semantic_assets.c.status == "active",
+            )
+            join_stmt = select(semantic_assets).where(
+                _JOIN_TYPE_PREDICATE,
+                semantic_assets.c.status == "active",
+                or_(
+                    semantic_assets.c.domain_code.is_(None),
+                    semantic_assets.c.domain_code == domain_code,
+                ),
+                _JOIN_LEFT_EXPR.in_(table_refs),
+                _JOIN_RIGHT_EXPR.in_(table_refs),
+            )
+            for stmt in (table_stmt, table_detail_stmt, join_stmt):
+                for row in (await conn.execute(stmt)).mappings().all():
+                    stored = _row_to_stored_asset(row)
+                    records.append(AssetRecord(asset=stored.asset, status=stored.status))
+
+        module_stmt = select(semantic_assets).where(
+            semantic_assets.c.asset_type.in_(
+                [
+                    AssetType.METRIC.value,
+                    AssetType.RULE.value,
+                    AssetType.VERIFIED_QUERY.value,
+                ]
+            ),
+            semantic_assets.c.domain_code == domain_code,
+            semantic_assets.c.status == "active",
+        )
+        for row in (await conn.execute(module_stmt)).mappings().all():
+            stored = _row_to_stored_asset(row)
+            records.append(AssetRecord(asset=stored.asset, status=stored.status))
+
+        return records
+
+    async def publish(self, domain_code: str, *, actor: str) -> ReleaseSnapshot:
+        """Publish a module snapshot atomically under REPEATABLE READ isolation."""
+        cleaned_actor = _require_actor(actor)
+        try:
+            async with self._engine.connect() as conn:
+                await conn.execution_options(isolation_level="REPEATABLE READ")
+                async with conn.begin():
+                    records = await self._load_domain_records(conn, domain_code)
+                    package = build_release_package(domain_code, records)
+                    max_ver_stmt = select(
+                        func.coalesce(func.max(semantic_domain_releases.c.version), 0)
+                    ).where(semantic_domain_releases.c.domain_code == domain_code)
+                    next_version = int((await conn.scalar(max_ver_stmt)) or 0) + 1
+
+                    insert_release = (
+                        pg_insert(semantic_domain_releases)
+                        .values(
+                            domain_code=domain_code,
+                            version=next_version,
+                            package=package.model_dump(mode="json"),
+                            published_by=cleaned_actor,
+                            published_at=func.now(),
+                        )
+                        .returning(semantic_domain_releases)
+                    )
+                    release_row = (await conn.execute(insert_release)).mappings().one()
+
+                    upsert_pointer = (
+                        pg_insert(semantic_active_releases)
+                        .values(
+                            domain_code=domain_code,
+                            release_id=release_row["id"],
+                            updated_by=cleaned_actor,
+                            updated_at=func.now(),
+                        )
+                        .on_conflict_do_update(
+                            index_elements=["domain_code"],
+                            set_={
+                                "release_id": release_row["id"],
+                                "updated_by": cleaned_actor,
+                                "updated_at": func.now(),
+                            },
+                        )
+                    )
+                    await conn.execute(upsert_pointer)
+        except (IntegrityError, DBAPIError) as exc:
+            if _is_concurrent_publish_conflict(exc):
+                raise PublishError("并发发布冲突，请重试") from exc
+            raise
+        return _row_to_release_snapshot(release_row)
+
+    async def rollback(self, domain_code: str, version: int, *, actor: str) -> ReleaseSnapshot:
+        """Switch a module's active release pointer to an existing historical version."""
+        cleaned_actor = _require_actor(actor)
+        async with self._engine.begin() as conn:
+            release_stmt = select(semantic_domain_releases).where(
+                semantic_domain_releases.c.domain_code == domain_code,
+                semantic_domain_releases.c.version == version,
+            )
+            release_row = (await conn.execute(release_stmt)).mappings().one_or_none()
+            if release_row is None:
+                raise NotFoundError(f"release not found: {domain_code} v{version}")
+
+            upsert_pointer = (
+                pg_insert(semantic_active_releases)
+                .values(
+                    domain_code=domain_code,
+                    release_id=release_row["id"],
+                    updated_by=cleaned_actor,
+                    updated_at=func.now(),
+                )
+                .on_conflict_do_update(
+                    index_elements=["domain_code"],
+                    set_={
+                        "release_id": release_row["id"],
+                        "updated_by": cleaned_actor,
+                        "updated_at": func.now(),
+                    },
+                )
+            )
+            await conn.execute(upsert_pointer)
+        return _row_to_release_snapshot(release_row)
+
+    async def get_active_release(self, domain_code: str) -> ReleaseSnapshot | None:
+        """Read the currently active snapshot for a module, or None if never published."""
+        stmt = (
+            select(semantic_domain_releases)
+            .join(
+                semantic_active_releases,
+                and_(
+                    semantic_active_releases.c.domain_code
+                    == semantic_domain_releases.c.domain_code,
+                    semantic_active_releases.c.release_id == semantic_domain_releases.c.id,
+                ),
+            )
+            .where(semantic_active_releases.c.domain_code == domain_code)
+        )
+        async with self._engine.connect() as conn:
+            row = (await conn.execute(stmt)).mappings().one_or_none()
+        return None if row is None else _row_to_release_snapshot(row)
+
+    async def get_release(self, domain_code: str, version: int) -> ReleaseSnapshot | None:
+        """Read a specific historical snapshot by (domain_code, version), or None."""
+        stmt = select(semantic_domain_releases).where(
+            semantic_domain_releases.c.domain_code == domain_code,
+            semantic_domain_releases.c.version == version,
+        )
+        async with self._engine.connect() as conn:
+            row = (await conn.execute(stmt)).mappings().one_or_none()
+        return None if row is None else _row_to_release_snapshot(row)
+
+    async def list_releases(self, domain_code: str) -> list[ReleaseSummary]:
+        """List module release metadata newest-first without package bodies."""
+        stmt = (
+            select(
+                semantic_domain_releases.c.id,
+                semantic_domain_releases.c.domain_code,
+                semantic_domain_releases.c.version,
+                semantic_domain_releases.c.published_by,
+                semantic_domain_releases.c.published_at,
+                semantic_active_releases.c.release_id.label("active_release_id"),
+            )
+            .outerjoin(
+                semantic_active_releases,
+                and_(
+                    semantic_active_releases.c.domain_code
+                    == semantic_domain_releases.c.domain_code,
+                    semantic_active_releases.c.release_id == semantic_domain_releases.c.id,
+                ),
+            )
+            .where(semantic_domain_releases.c.domain_code == domain_code)
+            .order_by(semantic_domain_releases.c.version.desc())
+        )
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(stmt)).mappings().all()
+        return [
+            ReleaseSummary(
+                release_id=int(row["id"]),
+                domain_code=str(row["domain_code"]),
+                version=int(row["version"]),
+                published_by=str(row["published_by"]),
+                published_at=row["published_at"],
+                is_active=row["active_release_id"] is not None,
+            )
+            for row in rows
+        ]

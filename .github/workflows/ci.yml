@@ -23,6 +23,20 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: datapilot_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d datapilot_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,6 +60,8 @@ jobs:
         run: uv run mypy
 
       - name: Run offline pytest suite with coverage
+        env:
+          DATAPILOT_TEST_DATABASE_URL: postgresql+psycopg://postgres@127.0.0.1:5432/datapilot_test
         run: uv run pytest -m "not eval and not integration" --cov --cov-report=term-missing
 
   secret-scan:
