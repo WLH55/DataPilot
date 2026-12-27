@@ -174,3 +174,43 @@ NonEmptyStr = Annotated[str, AfterValidator(_validate_non_empty)]
 在 DataPilot 里的分工：
 - **用 `BaseModel`**：8 种语义资产、`ReleasePackage`（要防外部填错、要和 PostgreSQL JSONB 互转）；
 - **用 `@dataclass(frozen=True, slots=True)`**：`StoredAsset`、`ReleaseSnapshot`、`ReleaseSummary`、`AssetRecord`（内部 `asset` 已经过 `BaseModel` 校验，外层 `id`、`updated_by`、`updated_at` 都是自己查库组装的，再套 `BaseModel` 等于进候机厅后重复过安检）。
+
+---
+
+### Q16：只读影响面分析（`impact.py`）和“BFS 防环遍历”是干嘛的？
+
+- **一句话大白话**：它就像**“拆承重墙之前的拍片体检”**。准备停用一张表、删/改一个字段、或修改核心指标公式前，提前查出“会波及到哪些下游模块、连表、指标、规则和黄金 SQL”，防止改一处炸一片；**只读**指只查清单不改库。
+- **直接依赖 vs 传递依赖（以 `tianji_bi` 停用 `ads_daily` 表为例）**：
+  - **直接影响（`direct=True`）**：绑定它的模块、它底下的字段/编码翻译、连到它的 `join`（左或右表）、路由引用它的单表指标 `ad_spend`、绑它的规则，以及 SQL 里写了 `FROM ads_daily` 的黄金 SQL 案例。
+  - **传递影响（`direct=False`）**：复合指标 `roas` 没直接写表名，但依赖 `ad_spend`，顺藤摸瓜标成传递受波及（若还有上层指标 `net_profit` 依赖 `roas`，继续往外传）。
+- **什么是“BFS 防环遍历”**：
+  - **BFS（广度优先搜索）** = 像水波纹一样一圈圈往外找（先找第 1 圈直接依赖，再找第 2 圈传递依赖）。
+  - **防环（`visited` 集合）**：万一编辑区手误录了循环依赖（指标 A 依赖 B，B 又依赖 A），用 `visited` 记着已查过的指标，每个最多扩一次，防止程序死循环卡死。
+
+---
+
+### Q17：`pytest` 输出的“覆盖率 94%”是什么意思？不是 100% 代表有测试失败吗？
+
+- **不是有测试失败！** `78 passed` 明确表示 78 条测试 **100% 全部通过，0 失败**。
+- **覆盖率是什么意思**：跑完所有测试时，你写的业务代码里**有多少比例的代码行被真正执行到过**（如总共 100 行代码，执行到 94 行，覆盖率就是 94%；`--cov-report=term-missing` 会标出没走到过的行号）。
+- **为什么不强求 100%**：94% 已经非常优秀（核心代码通常 80%–90% 就很扎实）。剩下的 ~6% 多是极难触发的防御性报错分支或命令行兜底分支；为了凑 100% 硬写大量刻意伪造的测试反而性价比低、容易变脆，核心业务逻辑与边界测到位即可。
+
+---
+
+### Q18：还没到 AI 生成 SQL，为什么 `linter.py` 要做“SQL 语法安全白名单与列/表提取”？
+
+- **源头里早就有 SQL**：语义层 8 种资产配置里本身存了 **8 处**管理员或 YAML 填进去的 SQL（3 处完整查询：`table.view_sql`、`metric.reference_sql`、`verified_query.sql`；5 处条件/公式表达式：`table.default_filter`、`join.extra_condition`、`metric.routes[].expression`、`metric.routes[].filter`、`rule.sql_condition`），将来会被 AI 照抄或拼进查询。
+- **防什么坑**：
+  1. **防手滑语法错**：如漏写右括号 `SUM(cost_micros / 1000000.0`，发布前红灯拦住；
+  2. **防危险语句与逃逸注入**：`parse_safe_query` 只放行单条只读查询（拦 `DROP`/`DELETE`/`SLEEP` 等）；`parse_safe_expression` 把表达式包在 `SELECT (...)` 解析，拦住 `1=1) UNION SELECT ...` 这类括号逃逸；
+  3. **防隐私列偷跑进公式**：用 `extract_single_table_columns` 拆语法树抠出真实引用的列名，撞上 `pii`/`confidential` 直接拦下；
+  4. **供影响面分析复用**：`impact.py` 复用 `extract_table_refs`（自动忽略 CTE 临时名）和列提取工具，找出停用某表/列会波及哪些黄金 SQL 和指标公式。
+- **两道安检分工**：`linter.py` 守**源头**（防坏 SQL 写进业务字典）；后续 `data/guardrails/` 守**出口**（防 AI 现写的 SQL 出错或越权）。
+
+---
+
+### Q19：为什么 `publish()` 要在 `REPEATABLE READ` 单事务里先体检再打包，且复用同一份 `records`？
+
+- **红牌拦、黄牌放**：读出 `records` 后立刻跑 `lint_domain_records(domain_code, records)`——只要有红牌 `error`（如语法错、引用 PII 列）直接抛 `PublishError` 退出事务（快照表和指针表 **0 写入**）；只有黄牌 `warning`（如指标漏填 `unit`）则照常打包发布 `vN`。
+- **堵死“时间差漏洞（TOCTOU）”**：如果把“体检”和“打包发布”拆成两次读库，可能第 1 次查库体检全绿，5 毫秒后同事保存了一条引用 PII 列的坏指标，第 2 次查库打包就把坏指标打进了 `v2` 上线（相当于过完安检门后被塞进违禁品）。
+- **现在怎么堵死**：`REPEATABLE READ` 保证一次读出的是同一瞬间的定格数据，且体检和打包共用内存里的**同一份 `records`**，中间不回库重读——体检过的是哪份数据，打进快照的就是一字不差的那份数据。

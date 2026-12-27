@@ -82,10 +82,10 @@ Stores DataPilot semantic-layer assets in PostgreSQL with per-type contract vali
 - **THEN** 返回包含该条关联边的结果
 
 ### Requirement: Whole-module immutable publish
-发布一个模块时，系统 SHALL 把该模块编辑区当前全部启用内容原样打包为一个不可变快照，版本号在该模块内从 1 起递增，并在同一事务内把该模块的生效指针指向新快照。发布包 MUST 包含：模块本身；模块绑定的数据表；这些表的字段与编码翻译；两端都在绑定表内、且作用域为全局或本模块的关联边；本模块的指标、规则与黄金案例。已写入的快照 MUST NOT 被修改。
+发布一个模块时，系统 SHALL 在同一 `REPEATABLE READ` 事务内先对该模块编辑区当前全部启用内容执行 4 项静态体检（引用完整性、名称/同义词撞车、SQL 语法安全白名单、权限与单位声明完整性）。仅当不存在红牌（`error`）级问题时，系统 SHALL 把该模块编辑区当前全部启用内容原样打包为一个不可变快照，版本号在该模块内从 1 起递增，并在同一事务内把该模块的生效指针指向新快照。仅存在黄牌（`warning`）级提醒时允许正常发布。发布包 MUST 包含：模块本身；模块绑定的数据表；这些表的字段与编码翻译；两端都在绑定表内、且作用域为全局或本模块的关联边；本模块的指标、规则与黄金案例。已写入的快照 MUST NOT 被修改。
 
 #### Scenario: 首次发布生成 v1 并生效
-- **WHEN** 对从未发布过的模块执行发布
+- **WHEN** 对从未发布过且静态体检无红牌的模块执行发布
 - **THEN** 生成版本 1 的快照，该模块生效包即为此快照
 
 #### Scenario: 其他模块的资产不进入发布包
@@ -93,15 +93,23 @@ Stores DataPilot semantic-layer assets in PostgreSQL with per-type contract vali
 - **THEN** 发布包包含 T1 及其字段，不包含 T2、T2 的字段、模块 B 的指标以及该跨模块关联边
 
 #### Scenario: 再次发布版本递增且旧快照不变
-- **WHEN** 模块已有 `v1`，修改编辑区后再次发布
+- **WHEN** 模块已有 `v1`，修改编辑区且仍通过静态体检后再次发布
 - **THEN** 生成 `v2` 并生效，读取 `v1` 快照内容与其发布时完全一致
 
+#### Scenario: 仅存在黄牌提醒仍可发布
+- **WHEN** 模块存在未填 `unit` 的指标或未填 `partition_column` 的业务表等黄牌提醒，但无任何红牌问题
+- **THEN** 发布成功生成新快照并切换生效指针
+
 ### Requirement: Publish failure leaves no partial state
-当模块不存在或已停用、或模块绑定的任一数据表不存在或已停用时，发布 MUST 失败并列出问题项；失败时 MUST NOT 产生新快照，生效指针保持不变。
+当模块不存在或已停用、模块绑定的任一数据表不存在或已停用、或发布前静态体检存在任一红牌（`error`）问题时，发布 MUST 失败并抛出 `PublishError` 列出全部问题项；失败时 MUST NOT 产生新快照，生效指针保持不变。
 
 #### Scenario: 绑定表缺失导致发布失败
 - **WHEN** 模块绑定了一张编辑区中不存在的表并执行发布
 - **THEN** 发布失败并指出缺失的表，快照数量与生效版本均不变
+
+#### Scenario: 静态体检存在红牌导致发布失败
+- **WHEN** 模块存在引用列未登记、同义词撞车、非法 SQL 或隐私列违规等任一红牌问题并执行发布
+- **THEN** 发布失败并抛出 `PublishError`（携带全部红牌问题清单），快照数量与生效版本均不变
 
 ### Requirement: Concurrent publish safety
 同一模块被同时发布时，系统 MUST 保证不会产生重复版本号；冲突的那次发布 SHALL 失败并提示重试，且不留下部分写入。
