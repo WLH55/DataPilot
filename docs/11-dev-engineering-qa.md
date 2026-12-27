@@ -214,3 +214,20 @@ NonEmptyStr = Annotated[str, AfterValidator(_validate_non_empty)]
 - **红牌拦、黄牌放**：读出 `records` 后立刻跑 `lint_domain_records(domain_code, records)`——只要有红牌 `error`（如语法错、引用 PII 列）直接抛 `PublishError` 退出事务（快照表和指针表 **0 写入**）；只有黄牌 `warning`（如指标漏填 `unit`）则照常打包发布 `vN`。
 - **堵死“时间差漏洞（TOCTOU）”**：如果把“体检”和“打包发布”拆成两次读库，可能第 1 次查库体检全绿，5 毫秒后同事保存了一条引用 PII 列的坏指标，第 2 次查库打包就把坏指标打进了 `v2` 上线（相当于过完安检门后被塞进违禁品）。
 - **现在怎么堵死**：`REPEATABLE READ` 保证一次读出的是同一瞬间的定格数据，且体检和打包共用内存里的**同一份 `records`**，中间不回库重读——体检过的是哪份数据，打进快照的就是一字不差的那份数据。
+
+---
+
+### Q20：为什么用 `PyMySQL` 能同时连 MySQL 和 Doris？它支持哪些引擎？超时与内存上限是写死的吗？
+
+- **为什么一份 `PyMySQL` 通吃 MySQL 和 Doris**：Apache Doris 在设计时就 **100% 兼容了 MySQL 的网络通信协议**（Doris FE 的 `9030` 端口对外交互协议与 MySQL 完全一致）。同时 `PyMySQL` 是纯 Python 实现、零 C 编译依赖，跨 Windows/Linux/Docker 最稳，对 Doris 协议回包细节的实战兼容性好于部分 C 扩展或异步 `aiomysql`。
+- **支持与不支持哪些数据库引擎**：
+  - **支持**：所有兼容 MySQL 协议的引擎，包括 **MySQL、MariaDB、Apache Doris、StarRocks、TiDB、OceanBase（MySQL 模式）**。
+  - **不支持（怎么扩展）**：ClickHouse、PostgreSQL / Greenplum、Snowflake、Trino 等不走 MySQL 协议的数仓连不了；项目专门抽象了统一基类 `WarehouseAdapter`，未来新增其他引擎只需在 `src/datapilot/data/adapters/` 下新增对应适配器文件，上层同步与问数逻辑无需改动。
+- **超时与内存上限并非写死**：代码里的 Doris `30s` / `2GB` 和 MySQL `15s`（`15000ms`）只是管理员未填写时的**出厂安全保底默认值**。实际运行时每个数据源都从 PostgreSQL `warehouse_datasources.options`（JSONB）动态读取各自独立的超时、内存上限和 Doris `workload_group`（通过 CLI 或后续后台页面随时修改，无需改代码发版）。
+
+---
+
+### Q21：为什么把 `WarehouseSyncStore` 拆成独立类，而不全部塞进 `SemanticAssetStore` 或用 Mixin 继承？
+
+- **控制单文件审阅体积**：把 8 种语义资产 CRUD/发布/YAML（约 780 行）和数仓数据源加密/表同步/水位线（约 600 行）全塞进一个 `store.py` 会迅速膨胀到 1,400–2,000 行，人类逐行代码审阅负担重。
+- **不用 Mixin（混入类）继承而直接拆独立类**：Mixin 只是为了把多个小文件的方法“拼回同一个大类”，会引入多继承跳转心智负担；而“语义资产与发布（`SemanticAssetStore`）”与“数仓连接与同步（`WarehouseSyncStore`）”本来就是两条职责清晰的边界——各自持有一个 `AsyncEngine`、按需实例化，文件薄、边界明晰、互不干扰（`WarehouseSyncStore` 单向复用 `store.py` 极少量行转换工具，零循环依赖）。
