@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import psycopg
 from sqlalchemy import (
     ColumnClause,
+    ColumnElement,
     RowMapping,
+    Select,
+    TextClause,
     and_,
     func,
     literal_column,
     or_,
     select,
     text,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -38,21 +43,34 @@ from datapilot.semantic.assets import (
     extract_scope_columns,
     validate_asset,
 )
-from datapilot.semantic.errors import PublishError
+from datapilot.semantic.errors import PublishError, YamlImportError
+from datapilot.semantic.impact import ImpactReport, analyze_impact_records
+from datapilot.semantic.linter import LintReport, lint_domain_records
 from datapilot.semantic.release import (
     AssetRecord,
     ReleasePackage,
     build_release_package,
     parse_release_package,
 )
+from datapilot.semantic.yaml_io import (
+    ImportPlan,
+    YamlAssetItem,
+    dump_domain_yaml,
+    load_yaml_assets,
+    plan_yaml_import,
+)
 
 __all__ = [
+    "ImpactReport",
+    "ImportPlan",
+    "LintReport",
     "NotFoundError",
     "PublishError",
     "ReleaseSnapshot",
     "ReleaseSummary",
     "SemanticAssetStore",
     "StoredAsset",
+    "YamlImportError",
 ]
 
 
@@ -285,6 +303,70 @@ class SemanticAssetStore:
         """Mark an existing asset active; idempotent if already active."""
         return await self._set_asset_status(asset_type, asset_key, status="active", actor=actor)
 
+    async def _fetch_domain_children(
+        self,
+        conn: AsyncConnection,
+        domain_code: str,
+        table_refs: Sequence[str],
+        *,
+        include_disabled: bool,
+        include_disabled_tables: bool = False,
+    ) -> list[AssetRecord]:
+        stmts: list[Select[Any]] = []
+        if table_refs:
+            table_conds: list[ColumnElement[bool]] = [
+                semantic_assets.c.asset_type == AssetType.TABLE.value,
+                semantic_assets.c.table_ref.in_(table_refs),
+            ]
+            if not include_disabled and not include_disabled_tables:
+                table_conds.append(semantic_assets.c.status == "active")
+            detail_conds: list[ColumnElement[bool]] = [
+                semantic_assets.c.asset_type.in_(
+                    [AssetType.COLUMN.value, AssetType.VALUE_ANCHOR.value]
+                ),
+                semantic_assets.c.table_ref.in_(table_refs),
+            ]
+            join_conds: list[ColumnElement[bool] | TextClause] = [
+                _JOIN_TYPE_PREDICATE,
+                or_(
+                    semantic_assets.c.domain_code.is_(None),
+                    semantic_assets.c.domain_code == domain_code,
+                ),
+                _JOIN_LEFT_EXPR.in_(table_refs),
+                _JOIN_RIGHT_EXPR.in_(table_refs),
+            ]
+            if not include_disabled:
+                detail_conds.append(semantic_assets.c.status == "active")
+                join_conds.append(semantic_assets.c.status == "active")
+            stmts.extend(
+                (
+                    select(semantic_assets).where(and_(*table_conds)),
+                    select(semantic_assets).where(and_(*detail_conds)),
+                    select(semantic_assets).where(and_(*join_conds)),
+                )
+            )
+
+        module_conds: list[ColumnElement[bool]] = [
+            semantic_assets.c.asset_type.in_(
+                [
+                    AssetType.METRIC.value,
+                    AssetType.RULE.value,
+                    AssetType.VERIFIED_QUERY.value,
+                ]
+            ),
+            semantic_assets.c.domain_code == domain_code,
+        ]
+        if not include_disabled:
+            module_conds.append(semantic_assets.c.status == "active")
+        stmts.append(select(semantic_assets).where(and_(*module_conds)))
+
+        records: list[AssetRecord] = []
+        for stmt in stmts:
+            for row in (await conn.execute(stmt)).mappings().all():
+                stored = _row_to_stored_asset(row)
+                records.append(AssetRecord(asset=stored.asset, status=stored.status))
+        return records
+
     async def _load_domain_records(
         self,
         conn: AsyncConnection,
@@ -300,65 +382,264 @@ class SemanticAssetStore:
 
         domain_stored = _row_to_stored_asset(domain_row)
         assert isinstance(domain_stored.asset, DomainAsset)
-        records: list[AssetRecord] = [
-            AssetRecord(asset=domain_stored.asset, status=domain_stored.status)
-        ]
+        domain_rec = AssetRecord(asset=domain_stored.asset, status=domain_stored.status)
         if domain_stored.status != "active":
-            return records
-        table_refs = domain_stored.asset.table_refs
+            return [domain_rec]
+        children = await self._fetch_domain_children(
+            conn,
+            domain_code,
+            domain_stored.asset.table_refs,
+            include_disabled=False,
+            include_disabled_tables=True,
+        )
+        return [domain_rec, *children]
 
-        if table_refs:
-            table_stmt = select(semantic_assets).where(
-                semantic_assets.c.asset_type == AssetType.TABLE.value,
-                semantic_assets.c.table_ref.in_(table_refs),
+    async def _fetch_existing_records(
+        self,
+        conn: AsyncConnection,
+        keys: Sequence[tuple[AssetType, str]],
+    ) -> dict[tuple[AssetType, str], AssetRecord]:
+        if not keys:
+            return {}
+        stmt = select(semantic_assets).where(
+            tuple_(semantic_assets.c.asset_type, semantic_assets.c.asset_key).in_(
+                [(atype.value, akey) for atype, akey in keys]
             )
-            table_detail_stmt = select(semantic_assets).where(
-                semantic_assets.c.asset_type.in_(
-                    [AssetType.COLUMN.value, AssetType.VALUE_ANCHOR.value]
-                ),
-                semantic_assets.c.table_ref.in_(table_refs),
-                semantic_assets.c.status == "active",
+        )
+        rows = (await conn.execute(stmt)).mappings().all()
+        existing: dict[tuple[AssetType, str], AssetRecord] = {}
+        for row in rows:
+            stored = _row_to_stored_asset(row)
+            existing[(stored.asset_type, stored.asset_key)] = AssetRecord(
+                asset=stored.asset,
+                status=stored.status,
             )
-            join_stmt = select(semantic_assets).where(
-                _JOIN_TYPE_PREDICATE,
-                semantic_assets.c.status == "active",
-                or_(
-                    semantic_assets.c.domain_code.is_(None),
-                    semantic_assets.c.domain_code == domain_code,
-                ),
-                _JOIN_LEFT_EXPR.in_(table_refs),
-                _JOIN_RIGHT_EXPR.in_(table_refs),
+        return existing
+
+    async def lint_domain(self, domain_code: str) -> LintReport:
+        """Run 4 pre-publish static lint checks read-only against a module."""
+        async with self._engine.connect() as conn:
+            records = await self._load_domain_records(conn, domain_code)
+        return lint_domain_records(domain_code, records)
+
+    async def analyze_impact(self, asset_type: AssetType, asset_key: str) -> ImpactReport:
+        """Read-only downstream impact analysis scoped by existing B-tree indexes."""
+        async with self._engine.connect() as conn:
+            target_stmt = select(semantic_assets).where(
+                semantic_assets.c.asset_type == asset_type.value,
+                semantic_assets.c.asset_key == asset_key,
             )
-            for stmt in (table_stmt, table_detail_stmt, join_stmt):
+            target_row = (await conn.execute(target_stmt)).mappings().one_or_none()
+            if target_row is None:
+                raise NotFoundError(f"asset not found: {asset_type.value}|{asset_key}")
+            target_stored = _row_to_stored_asset(target_row)
+
+            stmts: list[Select[Any]] = []
+            if asset_type is AssetType.METRIC:
+                stmts.append(
+                    select(semantic_assets).where(
+                        semantic_assets.c.status == "active",
+                        semantic_assets.c.domain_code == target_stored.domain_code,
+                        semantic_assets.c.asset_type.in_(
+                            [AssetType.METRIC.value, AssetType.RULE.value]
+                        ),
+                    )
+                )
+            elif asset_type is AssetType.COLUMN:
+                assert target_stored.table_ref is not None
+                target_table = target_stored.table_ref
+                stmts.extend(
+                    (
+                        select(semantic_assets).where(
+                            semantic_assets.c.status == "active",
+                            semantic_assets.c.asset_type.in_(
+                                [AssetType.TABLE.value, AssetType.VALUE_ANCHOR.value]
+                            ),
+                            semantic_assets.c.table_ref == target_table,
+                        ),
+                        select(semantic_assets).where(
+                            _JOIN_TYPE_PREDICATE,
+                            semantic_assets.c.status == "active",
+                            or_(
+                                _JOIN_LEFT_EXPR == target_table,
+                                _JOIN_RIGHT_EXPR == target_table,
+                            ),
+                        ),
+                        select(semantic_assets).where(
+                            semantic_assets.c.status == "active",
+                            semantic_assets.c.asset_type.in_(
+                                [AssetType.METRIC.value, AssetType.RULE.value]
+                            ),
+                        ),
+                    )
+                )
+            elif asset_type is AssetType.TABLE:
+                target_table = asset_key
+                stmts.extend(
+                    (
+                        select(semantic_assets).where(
+                            semantic_assets.c.status == "active",
+                            semantic_assets.c.asset_type.in_(
+                                [AssetType.COLUMN.value, AssetType.VALUE_ANCHOR.value]
+                            ),
+                            semantic_assets.c.table_ref == target_table,
+                        ),
+                        select(semantic_assets).where(
+                            _JOIN_TYPE_PREDICATE,
+                            semantic_assets.c.status == "active",
+                            or_(
+                                _JOIN_LEFT_EXPR == target_table,
+                                _JOIN_RIGHT_EXPR == target_table,
+                            ),
+                        ),
+                        select(semantic_assets).where(
+                            semantic_assets.c.status == "active",
+                            semantic_assets.c.asset_type.in_(
+                                [
+                                    AssetType.DOMAIN.value,
+                                    AssetType.METRIC.value,
+                                    AssetType.RULE.value,
+                                    AssetType.VERIFIED_QUERY.value,
+                                ]
+                            ),
+                        ),
+                    )
+                )
+
+            records_by_key: dict[tuple[AssetType, str], AssetRecord] = {
+                (target_stored.asset_type, target_stored.asset_key): AssetRecord(
+                    asset=target_stored.asset,
+                    status=target_stored.status,
+                )
+            }
+            for stmt in stmts:
                 for row in (await conn.execute(stmt)).mappings().all():
                     stored = _row_to_stored_asset(row)
-                    records.append(AssetRecord(asset=stored.asset, status=stored.status))
+                    records_by_key.setdefault(
+                        (stored.asset_type, stored.asset_key),
+                        AssetRecord(asset=stored.asset, status=stored.status),
+                    )
 
-        module_stmt = select(semantic_assets).where(
-            semantic_assets.c.asset_type.in_(
-                [
-                    AssetType.METRIC.value,
-                    AssetType.RULE.value,
-                    AssetType.VERIFIED_QUERY.value,
-                ]
-            ),
-            semantic_assets.c.domain_code == domain_code,
-            semantic_assets.c.status == "active",
-        )
-        for row in (await conn.execute(module_stmt)).mappings().all():
-            stored = _row_to_stored_asset(row)
-            records.append(AssetRecord(asset=stored.asset, status=stored.status))
+        return analyze_impact_records(asset_type, asset_key, list(records_by_key.values()))
 
-        return records
+    async def import_yaml(
+        self,
+        source: Path | Sequence[YamlAssetItem],
+        *,
+        actor: str | None = None,
+        dry_run: bool = False,
+    ) -> ImportPlan:
+        """Incrementally import semantic assets from YAML with optional dry-run preview."""
+        items = load_yaml_assets(source) if isinstance(source, Path) else list(source)
+        cleaned_actor: str | None = None if dry_run else _require_actor(actor or "")
+        if not items:
+            return ImportPlan()
+
+        keys = [(item.asset_type, item.asset_key) for item in items]
+        if dry_run:
+            async with self._engine.connect() as conn:
+                existing = await self._fetch_existing_records(conn, keys)
+            return plan_yaml_import(items, existing)
+
+        assert cleaned_actor is not None
+        async with self._engine.begin() as conn:
+            existing = await self._fetch_existing_records(conn, keys)
+            plan = plan_yaml_import(items, existing)
+
+            for item in plan.created:
+                domain_code, table_ref = extract_scope_columns(item.asset)
+                await conn.execute(
+                    pg_insert(semantic_assets).values(
+                        asset_type=item.asset_type.value,
+                        asset_key=item.asset_key,
+                        domain_code=domain_code,
+                        table_ref=table_ref,
+                        content=item.asset.model_dump(mode="json"),
+                        status=item.status or "active",
+                        updated_by=cleaned_actor,
+                        updated_at=func.now(),
+                    )
+                )
+
+            pending_updates: dict[tuple[AssetType, str], dict[str, Any]] = {}
+            for diff in plan.updated:
+                item = diff.item
+                domain_code, table_ref = extract_scope_columns(item.asset)
+                pending_updates[(item.asset_type, item.asset_key)] = {
+                    "domain_code": domain_code,
+                    "table_ref": table_ref,
+                    "content": item.asset.model_dump(mode="json"),
+                    "updated_by": cleaned_actor,
+                    "updated_at": func.now(),
+                }
+            for sc in plan.status_changes:
+                key = (sc.item.asset_type, sc.item.asset_key)
+                values = pending_updates.setdefault(
+                    key,
+                    {
+                        "updated_by": cleaned_actor,
+                        "updated_at": func.now(),
+                    },
+                )
+                values["status"] = sc.new_status
+
+            for (asset_type, asset_key), values in pending_updates.items():
+                await conn.execute(
+                    update(semantic_assets)
+                    .where(
+                        semantic_assets.c.asset_type == asset_type.value,
+                        semantic_assets.c.asset_key == asset_key,
+                    )
+                    .values(**values)
+                )
+
+        return plan
+
+    async def export_domain_yaml(
+        self,
+        domain_code: str,
+        *,
+        include_disabled: bool = False,
+    ) -> str:
+        """Export one module's edit-area assets as a deterministic YAML string."""
+        async with self._engine.connect() as conn:
+            domain_stmt = select(semantic_assets).where(
+                semantic_assets.c.asset_type == AssetType.DOMAIN.value,
+                semantic_assets.c.asset_key == domain_code,
+            )
+            domain_row = (await conn.execute(domain_stmt)).mappings().one_or_none()
+            if domain_row is None:
+                raise NotFoundError(f"domain not found: {domain_code}")
+            domain_stored = _row_to_stored_asset(domain_row)
+            assert isinstance(domain_stored.asset, DomainAsset)
+            if not include_disabled and domain_stored.status != "active":
+                return dump_domain_yaml([], include_disabled=False)
+            children = await self._fetch_domain_children(
+                conn,
+                domain_code,
+                domain_stored.asset.table_refs,
+                include_disabled=include_disabled,
+            )
+            records = [
+                AssetRecord(asset=domain_stored.asset, status=domain_stored.status),
+                *children,
+            ]
+        return dump_domain_yaml(records, include_disabled=include_disabled)
 
     async def publish(self, domain_code: str, *, actor: str) -> ReleaseSnapshot:
-        """Publish a module snapshot atomically under REPEATABLE READ isolation."""
+        """Lint and publish a module snapshot atomically under REPEATABLE READ isolation."""
         cleaned_actor = _require_actor(actor)
         try:
             async with self._engine.connect() as conn:
                 await conn.execution_options(isolation_level="REPEATABLE READ")
                 async with conn.begin():
                     records = await self._load_domain_records(conn, domain_code)
+                    lint_report = lint_domain_records(domain_code, records)
+                    if lint_report.has_errors:
+                        raise PublishError(
+                            f"无法发布模块 {domain_code}: 静态体检未通过",
+                            issues=[issue.message for issue in lint_report.errors],
+                        )
                     package = build_release_package(domain_code, records)
                     max_ver_stmt = select(
                         func.coalesce(func.max(semantic_domain_releases.c.version), 0)

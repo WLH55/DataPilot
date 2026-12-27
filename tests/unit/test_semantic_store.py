@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select, text
@@ -18,6 +19,7 @@ from datapilot.db.tables import (
 from datapilot.semantic.assets import (
     AssetType,
     ColumnAsset,
+    CompositeMetricAsset,
     DomainAsset,
     JoinAsset,
     JoinCondition,
@@ -68,6 +70,26 @@ async def _seed_realtime_module(store: SemanticAssetStore, actor: str = "alice")
     await store.upsert_asset(
         AssetType.COLUMN,
         ColumnAsset(table_ref=T_ADS, column_name="cost_micros", name="花费微美元"),
+        actor=actor,
+    )
+    await store.upsert_asset(
+        AssetType.COLUMN,
+        ColumnAsset(table_ref=T_ADS, column_name="stat_date", name="统计日期"),
+        actor=actor,
+    )
+    await store.upsert_asset(
+        AssetType.COLUMN,
+        ColumnAsset(table_ref=T_ADS, column_name="asset_type", name="素材类型"),
+        actor=actor,
+    )
+    await store.upsert_asset(
+        AssetType.COLUMN,
+        ColumnAsset(table_ref=T_ADS, column_name="project_id", name="项目ID"),
+        actor=actor,
+    )
+    await store.upsert_asset(
+        AssetType.COLUMN,
+        ColumnAsset(table_ref=T_PROJ, column_name="id", name="项目主键"),
         actor=actor,
     )
     await store.upsert_asset(
@@ -571,8 +593,267 @@ async def test_table_count_sanity_in_semantic_assets(pg_engine: AsyncEngine) -> 
                 semantic_assets.c.table_ref.is_not(None),
             )
         )
-    assert total == 9
+    assert total == 13
     assert null_join_refs == 0
+
+
+async def test_publish_blocks_lint_errors_and_allows_warnings(pg_engine: AsyncEngine) -> None:
+    store = SemanticAssetStore(pg_engine)
+    await _seed_realtime_module(store, actor="alice")
+
+    # Seed module lacks unit on ad_spend -> warning only, lint_domain ok, publish succeeds.
+    report = await store.lint_domain("realtime")
+    assert report.ok
+    assert any(w.code == "missing_metric_unit" for w in report.warnings)
+    v1 = await store.publish("realtime", actor="alice")
+    assert v1.version == 1
+
+    # Add a privacy column bound to a value_anchor -> error blocks publish & keeps v1 pointer.
+    await store.upsert_asset(
+        AssetType.COLUMN,
+        ColumnAsset(table_ref=T_ADS, column_name="phone", name="手机号", privacy="pii"),
+        actor="bob",
+    )
+    await store.upsert_asset(
+        AssetType.VALUE_ANCHOR,
+        ValueAnchorAsset(table_ref=T_ADS, column_name="phone", raw_value="1", label="测试"),
+        actor="bob",
+    )
+    with pytest.raises(PublishError, match="静态体检未通过") as exc_info:
+        await store.publish("realtime", actor="bob")
+    assert any("privacy" in msg or "隐私" in msg for msg in exc_info.value.issues)
+
+    active = await store.get_active_release("realtime")
+    assert active is not None
+    assert active.version == 1
+    assert len(await store.list_releases("realtime")) == 1
+
+
+async def test_analyze_impact_against_postgres(pg_engine: AsyncEngine) -> None:
+    store = SemanticAssetStore(pg_engine)
+    await _seed_realtime_module(store, actor="alice")
+    await store.upsert_asset(
+        AssetType.METRIC,
+        CompositeMetricAsset(
+            domain_code="realtime",
+            code="roas",
+            name="ROAS",
+            unit="ratio",
+            additivity="non_additive",
+            depends_on_metrics=["ad_spend"],
+            algorithm="rev / ad_spend",
+            reference_sql="SELECT 1",
+        ),
+        actor="alice",
+    )
+
+    # Seed an unrelated table and column to ensure scoped impact queries never leak them.
+    await store.upsert_asset(
+        AssetType.TABLE,
+        TableAsset(
+            datasource="mysql_bi",
+            table_fqn="tianji_bi.monthly_summary",
+            name="无关月表",
+            category="business",
+        ),
+        actor="alice",
+    )
+    await store.upsert_asset(
+        AssetType.COLUMN,
+        ColumnAsset(table_ref=T_OTHER, column_name="cost_micros", name="月表无关花费"),
+        actor="alice",
+    )
+
+    report = await store.analyze_impact(AssetType.TABLE, T_ADS)
+    keys = {(i.asset_type, i.asset_key): i.direct for i in report.items}
+    assert keys[(AssetType.DOMAIN, "realtime")] is True
+    assert keys[(AssetType.METRIC, "realtime|ad_spend")] is True
+    assert keys[(AssetType.METRIC, "realtime|roas")] is False
+    assert keys[(AssetType.VERIFIED_QUERY, "realtime|daily_spend")] is True
+    assert (AssetType.COLUMN, f"{T_OTHER}|cost_micros") not in keys
+
+    # Column impact (metric expression + transitive composite; join key).
+    cost_col_report = await store.analyze_impact(AssetType.COLUMN, f"{T_ADS}|cost_micros")
+    cost_keys = {(i.asset_type, i.asset_key): i.direct for i in cost_col_report.items}
+    assert cost_keys[(AssetType.METRIC, "realtime|ad_spend")] is True
+    assert cost_keys[(AssetType.METRIC, "realtime|roas")] is False
+    assert (AssetType.COLUMN, f"{T_OTHER}|cost_micros") not in cost_keys
+
+    proj_col_report = await store.analyze_impact(AssetType.COLUMN, f"{T_ADS}|project_id")
+    assert any(i.asset_type is AssetType.JOIN and i.direct for i in proj_col_report.items)
+
+    # Metric impact (same-domain composite only).
+    metric_report = await store.analyze_impact(AssetType.METRIC, "realtime|ad_spend")
+    assert [(i.asset_key, i.direct) for i in metric_report.items] == [("realtime|roas", True)]
+
+    # Leaf asset type returns empty items without error.
+    rule_report = await store.analyze_impact(AssetType.RULE, "realtime|organic")
+    assert rule_report.items == ()
+
+    # disable_asset is NOT blocked by downstream references.
+    await store.disable_asset(AssetType.TABLE, T_ADS, actor="bob")
+    disabled_report = await store.analyze_impact(AssetType.TABLE, T_ADS)
+    assert disabled_report.target_key == T_ADS
+
+    with pytest.raises(NotFoundError):
+        await store.analyze_impact(AssetType.TABLE, "doris_main:missing.tbl")
+
+
+async def test_yaml_import_dry_run_atomic_and_export_round_trip(
+    pg_engine: AsyncEngine,
+    tmp_path: Path,
+) -> None:
+    store = SemanticAssetStore(pg_engine)
+    await _seed_realtime_module(store, actor="alice")
+    await store.disable_asset(AssetType.RULE, "realtime|organic", actor="alice")
+
+    before_keep = await store.get_asset(AssetType.METRIC, "realtime|ad_spend")
+    assert before_keep is not None
+
+    patch_yaml = tmp_path / "patch.yaml"
+    patch_yaml.write_text(
+        """
+metrics:
+  - domain_code: realtime
+    code: ad_spend
+    name: 花费
+    additivity: additive
+    kind: single
+    routes:
+      - table_ref: doris_main:tianji_bi.ads_daily
+        expression: SUM(cost_micros) / 1000000.0
+  - domain_code: realtime
+    code: clicks
+    name: 点击数
+    unit: count
+    additivity: additive
+    kind: single
+    routes:
+      - table_ref: doris_main:tianji_bi.ads_daily
+        expression: COUNT(1)
+rules:
+  - domain_code: realtime
+    code: organic
+    name: 自然量
+    description: 补充备注
+""",
+        encoding="utf-8",
+    )
+
+    dry_plan = await store.import_yaml(patch_yaml, dry_run=True)
+    assert [i.asset_key for i in dry_plan.created] == ["realtime|clicks"]
+    assert [(u.item.asset_key, u.changed_fields) for u in dry_plan.updated] == [
+        ("realtime|organic", ("description",))
+    ]
+    assert [i.asset_key for i in dry_plan.unchanged] == ["realtime|ad_spend"]
+    assert [i.asset_key for i in dry_plan.disabled_warnings] == ["realtime|organic"]
+    assert await store.get_asset(AssetType.METRIC, "realtime|clicks") is None
+
+    applied = await store.import_yaml(patch_yaml, actor="carol", dry_run=False)
+    assert [i.asset_key for i in applied.created] == ["realtime|clicks"]
+
+    # Unchanged record keeps original actor & updated_at untouched.
+    after_keep = await store.get_asset(AssetType.METRIC, "realtime|ad_spend")
+    assert after_keep is not None
+    assert after_keep.updated_by == before_keep.updated_by
+    assert after_keep.updated_at == before_keep.updated_at
+
+    # Disabled rule edited without status stays disabled.
+    organic = await store.get_asset(AssetType.RULE, "realtime|organic")
+    assert organic is not None
+    assert organic.status == "disabled"
+    assert organic.asset.description == "补充备注"  # type: ignore[union-attr]
+
+    # Export active-only and include_disabled, verify round-trip yields zero changes.
+    exported_active = await store.export_domain_yaml("realtime")
+    assert "organic" not in exported_active
+    export_path = tmp_path / "realtime_export.yaml"
+    export_path.write_text(exported_active, encoding="utf-8")
+    round_trip = await store.import_yaml(export_path, dry_run=True)
+    assert round_trip.created == ()
+    assert round_trip.updated == ()
+    assert round_trip.status_changes == ()
+    assert len(round_trip.unchanged) > 0
+
+    exported_all = await store.export_domain_yaml("realtime", include_disabled=True)
+    assert "status: disabled" in exported_all
+
+    # Explicit status: active reactivates the rule.
+    reactivate = tmp_path / "reactivate.yaml"
+    reactivate.write_text(
+        """
+rules:
+  - domain_code: realtime
+    code: organic
+    name: 自然量
+    description: 补充备注
+    status: active
+""",
+        encoding="utf-8",
+    )
+    react_plan = await store.import_yaml(reactivate, actor="dave", dry_run=False)
+    assert [(s.item.asset_key, s.old_status, s.new_status) for s in react_plan.status_changes] == [
+        ("realtime|organic", "disabled", "active")
+    ]
+
+    # Atomic rollback: trigger real DB failure on the second INSERT inside the same transaction.
+    fail_yaml = tmp_path / "fail.yaml"
+    fail_yaml.write_text(
+        """
+rules:
+  - domain_code: realtime
+    code: rollback_r1
+    name: 回滚1
+    description: desc
+  - domain_code: realtime
+    code: rollback_r2
+    name: 回滚2
+    description: desc
+""",
+        encoding="utf-8",
+    )
+    async with pg_engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                CREATE OR REPLACE FUNCTION _test_fail_r2() RETURNS trigger AS $$
+                BEGIN
+                    IF NEW.asset_key = 'realtime|rollback_r2' THEN
+                        RAISE EXCEPTION 'simulated crash mid-import';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$ LANGUAGE plpgsql;
+                """
+            )
+        )
+        await conn.execute(
+            text(
+                """
+                CREATE TRIGGER _trg_test_fail_r2
+                BEFORE INSERT ON semantic_assets
+                FOR EACH ROW EXECUTE FUNCTION _test_fail_r2();
+                """
+            )
+        )
+    try:
+        with pytest.raises(Exception, match="simulated crash"):
+            await store.import_yaml(fail_yaml, actor="eve", dry_run=False)
+    finally:
+        async with pg_engine.begin() as conn:
+            await conn.execute(text("DROP TRIGGER IF EXISTS _trg_test_fail_r2 ON semantic_assets"))
+            await conn.execute(text("DROP FUNCTION IF EXISTS _test_fail_r2()"))
+
+    assert await store.get_asset(AssetType.RULE, "realtime|rollback_r1") is None
+    assert await store.get_asset(AssetType.RULE, "realtime|rollback_r2") is None
+
+    with pytest.raises(NotFoundError):
+        await store.export_domain_yaml("nonexistent")
+
+    # Disabled domain with default export yields empty YAML rather than orphan tables/metrics.
+    await store.disable_asset(AssetType.DOMAIN, "realtime", actor="eve")
+    disabled_export = await store.export_domain_yaml("realtime")
+    assert disabled_export.strip() == "{}"
 
 
 def test_store_rejects_blank_actor() -> None:
