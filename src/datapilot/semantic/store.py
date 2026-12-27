@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
@@ -25,10 +25,10 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from datapilot.core.errors import NotFoundError
+from datapilot.core.errors import ConfigurationError, NotFoundError
 from datapilot.data.adapters.base import PhysicalColumnInfo
 from datapilot.db.tables import (
     semantic_active_releases,
@@ -37,6 +37,7 @@ from datapilot.db.tables import (
     semantic_drift_issues,
     warehouse_table_states,
 )
+from datapilot.llm.embedding import EmbeddingClient, EmbeddingError
 from datapilot.semantic.assets import (
     AssetStatus,
     AssetType,
@@ -45,6 +46,11 @@ from datapilot.semantic.assets import (
     compute_asset_key,
     extract_scope_columns,
     validate_asset,
+)
+from datapilot.semantic.embeddings import (
+    EmbeddingSyncResult,
+    rebuild_all_embeddings,
+    sync_domain_embeddings,
 )
 from datapilot.semantic.errors import PublishError, YamlImportError
 from datapilot.semantic.impact import ImpactReport, analyze_impact_records
@@ -73,6 +79,7 @@ from datapilot.semantic.yaml_io import (
 )
 
 __all__ = [
+    "EmbeddingSyncResult",
     "ImpactReport",
     "ImportPlan",
     "LintReport",
@@ -112,6 +119,7 @@ class ReleaseSnapshot:
     published_by: str
     published_at: datetime
     package: ReleasePackage
+    embedding_sync: EmbeddingSyncResult | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,8 +442,42 @@ async def _reconcile_domain_release_drift_in_tx(
 class SemanticAssetStore:
     """Asynchronous SQLAlchemy Core repository for semantic assets and releases."""
 
-    def __init__(self, engine: AsyncEngine) -> None:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        *,
+        embedder: EmbeddingClient | None = None,
+    ) -> None:
         self._engine = engine
+        self._embedder = embedder
+
+    async def _sync_release_embeddings_post_commit(
+        self,
+        snapshot: ReleaseSnapshot,
+    ) -> ReleaseSnapshot:
+        """Run incremental embedding sync outside the publish/rollback DB transaction."""
+        if self._embedder is None:
+            sync_result = EmbeddingSyncResult(
+                domain_code=snapshot.domain_code,
+                status="skipped",
+            )
+            return replace(snapshot, embedding_sync=sync_result)
+        try:
+            sync_result = await sync_domain_embeddings(
+                self._engine,
+                snapshot.domain_code,
+                snapshot.package,
+                self._embedder,
+                expected_release_id=snapshot.release_id,
+            )
+        except (EmbeddingError, SQLAlchemyError) as exc:
+            sync_result = EmbeddingSyncResult(
+                domain_code=snapshot.domain_code,
+                status="failed",
+                model_name=self._embedder.model_name,
+                error=str(exc),
+            )
+        return replace(snapshot, embedding_sync=sync_result)
 
     async def upsert_asset(
         self,
@@ -983,7 +1025,8 @@ class SemanticAssetStore:
             if _is_concurrent_publish_conflict(exc):
                 raise PublishError("并发发布冲突，请重试") from exc
             raise
-        return _row_to_release_snapshot(release_row)
+        snapshot = _row_to_release_snapshot(release_row)
+        return await self._sync_release_embeddings_post_commit(snapshot)
 
     async def rollback(self, domain_code: str, version: int, *, actor: str) -> ReleaseSnapshot:
         """Switch a module's active release pointer to an existing historical version."""
@@ -1023,7 +1066,54 @@ class SemanticAssetStore:
                 prev_package=None,
                 resolve_type_changes=False,
             )
-        return snapshot
+        return await self._sync_release_embeddings_post_commit(snapshot)
+
+    async def sync_embeddings(
+        self,
+        domain_code: str,
+        *,
+        embedder: EmbeddingClient | None = None,
+    ) -> EmbeddingSyncResult:
+        """Incrementally sync semantic_embeddings for a module's active release."""
+        active_embedder = embedder if embedder is not None else self._embedder
+        if active_embedder is None:
+            raise ConfigurationError("未配置 EmbeddingClient，无法执行向量同步")
+        snapshot = await self.get_active_release(domain_code)
+        if snapshot is None:
+            raise NotFoundError(f"active release not found: {domain_code}")
+        return await sync_domain_embeddings(
+            self._engine,
+            domain_code,
+            snapshot.package,
+            active_embedder,
+            force_rebuild=False,
+            expected_release_id=snapshot.release_id,
+        )
+
+    async def rebuild_embeddings(
+        self,
+        domain_code: str | None = None,
+        *,
+        embedder: EmbeddingClient | None = None,
+    ) -> tuple[list[EmbeddingSyncResult], int]:
+        """Force-rebuild embeddings for one active module or all published modules."""
+        active_embedder = embedder if embedder is not None else self._embedder
+        if active_embedder is None:
+            raise ConfigurationError("未配置 EmbeddingClient，无法执行全量向量重建")
+        if domain_code is not None:
+            snapshot = await self.get_active_release(domain_code)
+            if snapshot is None:
+                raise NotFoundError(f"active release not found: {domain_code}")
+            res = await sync_domain_embeddings(
+                self._engine,
+                domain_code,
+                snapshot.package,
+                active_embedder,
+                force_rebuild=True,
+                expected_release_id=snapshot.release_id,
+            )
+            return ([res], 0)
+        return await rebuild_all_embeddings(self._engine, active_embedder)
 
     async def get_active_release(self, domain_code: str) -> ReleaseSnapshot | None:
         """Read the currently active snapshot for a module, or None if never published."""

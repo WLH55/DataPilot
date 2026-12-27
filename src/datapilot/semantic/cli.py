@@ -18,7 +18,9 @@ from datapilot.core.errors import DataPilotError
 from datapilot.core.security import generate_fernet_key
 from datapilot.data.adapters import DatasourceOptions
 from datapilot.db.tables import normalize_psycopg_url
+from datapilot.llm.embedding import EmbeddingClient, EmbeddingConfig, OpenAIEmbeddingClient
 from datapilot.semantic.assets import AssetType
+from datapilot.semantic.embeddings import EmbeddingSyncResult
 from datapilot.semantic.store import SemanticAssetStore
 from datapilot.semantic.warehouse_store import DatasourceInput, WarehouseSyncStore
 
@@ -77,6 +79,24 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_rollback.add_argument("--domain", required=True, help="Module domain_code")
     p_rollback.add_argument("--version", type=int, required=True, help="Target version number")
+
+    p_sync_emb = sub.add_parser(
+        "sync-embeddings",
+        help="Incrementally sync semantic_embeddings for a published module",
+        parents=[common],
+    )
+    p_sync_emb.add_argument("--domain", required=True, help="Module domain_code")
+
+    p_rebuild_emb = sub.add_parser(
+        "rebuild-embeddings",
+        help="Force-rebuild semantic_embeddings for one module or all published modules",
+        parents=[common],
+    )
+    p_rebuild_emb.add_argument(
+        "--domain",
+        default=None,
+        help="Optional module domain_code (omitted rebuilds all published modules)",
+    )
 
     sub.add_parser("generate-key", help="Generate a fresh Fernet master key")
 
@@ -231,6 +251,35 @@ def _resolve_datasource_password(args: argparse.Namespace) -> str:
     return getpass.getpass("请输入数据源只读密码: ")
 
 
+def _build_optional_embedder(*, required: bool) -> EmbeddingClient | None:
+    config = EmbeddingConfig.from_env(required=required)
+    if config is None:
+        return None
+    return OpenAIEmbeddingClient(config)
+
+
+def _print_embedding_sync(res: EmbeddingSyncResult) -> None:
+    if res.status == "skipped":
+        if res.stale_skipped:
+            print(f"  向量同步: 已跳过(模块 {res.domain_code} 已有更新版本生效)")
+        else:
+            print("  向量同步: 已跳过(未配置 Embedding 服务)")
+        return
+    if res.status == "failed":
+        model_part = f" ({res.model_name})" if res.model_name else ""
+        print(f"  [警告] 向量同步失败{model_part}: {res.error}")
+        print(
+            "  提示: 发布/回滚已生效，可稍后运行 "
+            f"python -m datapilot.semantic sync-embeddings --domain {res.domain_code} 补刷"
+        )
+        return
+    print(
+        f"  向量同步成功 ({res.model_name}): "
+        f"新算 {res.embedded_count} (调模型 {res.api_text_count} 条) / "
+        f"复用 {res.reused_count} / 未变跳过 {res.unchanged_count} / 清理 {res.deleted_count}"
+    )
+
+
 async def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "generate-key":
         print(generate_fernet_key())
@@ -248,10 +297,15 @@ async def _dispatch(args: argparse.Namespace) -> int:
     if needs_actor:
         actor = _resolve_actor(args)
 
+    embedder: EmbeddingClient | None = None
     engine = create_async_engine(db_url)
-    store = SemanticAssetStore(engine)
-    wh_store = WarehouseSyncStore(engine)
     try:
+        if args.command in ("publish", "rollback"):
+            embedder = _build_optional_embedder(required=False)
+        elif args.command in ("sync-embeddings", "rebuild-embeddings"):
+            embedder = _build_optional_embedder(required=True)
+        store = SemanticAssetStore(engine, embedder=embedder)
+        wh_store = WarehouseSyncStore(engine)
         if args.command == "import":
             plan = await store.import_yaml(args.path, actor=actor, dry_run=args.dry_run)
             mode = "预览(dry-run)" if args.dry_run else "已提交"
@@ -312,13 +366,37 @@ async def _dispatch(args: argparse.Namespace) -> int:
             assert actor is not None
             snap = await store.publish(args.domain, actor=actor)
             print(f"发布成功: {snap.domain_code} v{snap.version} (release_id={snap.release_id})")
+            if snap.embedding_sync is not None:
+                _print_embedding_sync(snap.embedding_sync)
             return 0
 
         if args.command == "rollback":
             assert actor is not None
             snap = await store.rollback(args.domain, args.version, actor=actor)
             print(f"回滚成功: {snap.domain_code} -> v{snap.version} (release_id={snap.release_id})")
+            if snap.embedding_sync is not None:
+                _print_embedding_sync(snap.embedding_sync)
             return 0
+
+        if args.command == "sync-embeddings":
+            sync_res = await store.sync_embeddings(args.domain)
+            print(f"增量向量同步 ({sync_res.domain_code}):")
+            _print_embedding_sync(sync_res)
+            return 1 if sync_res.stale_skipped else 0
+
+        if args.command == "rebuild-embeddings":
+            rebuild_results, orphan_deleted = await store.rebuild_embeddings(args.domain)
+            scope_label = args.domain if args.domain is not None else "全部已发布模块"
+            has_stale = any(item.stale_skipped for item in rebuild_results)
+            status_word = "部分跳过(存在并发发布)" if has_stale else "完成"
+            print(
+                f"全量向量重建{status_word} ({scope_label}): "
+                f"重建模块 {len(rebuild_results)} 个 / 清理孤立行 {orphan_deleted} 条"
+            )
+            for sync_res in rebuild_results:
+                print(f"  * {sync_res.domain_code}:")
+                _print_embedding_sync(sync_res)
+            return 1 if has_stale else 0
 
         if args.command == "datasource-set":
             assert actor is not None
@@ -490,6 +568,8 @@ async def _dispatch(args: argparse.Namespace) -> int:
 
         raise ValueError(f"未知命令: {args.command}")
     finally:
+        if embedder is not None:
+            await embedder.aclose()
         await engine.dispose()
 
 

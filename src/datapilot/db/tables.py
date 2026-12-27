@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pgvector.sqlalchemy import HALFVEC
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
@@ -21,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 
 metadata = MetaData()
+EMBEDDING_DIMENSIONS = 1024
 
 semantic_assets = Table(
     "semantic_assets",
@@ -142,6 +144,38 @@ semantic_drift_issues = Table(
         postgresql_where=text("status = 'incompatible'"),
     ),
     Index("ix_semantic_drift_issues_domain_status", "domain_code", "status"),
+)
+
+semantic_embeddings = Table(
+    "semantic_embeddings",
+    metadata,
+    Column("id", BigInteger, Identity(), primary_key=True),
+    Column("domain_code", Text, nullable=False),
+    Column("asset_type", Text, nullable=False),
+    Column("asset_key", Text, nullable=False),
+    Column("search_text", Text, nullable=False),
+    Column("content_hash", Text, nullable=False),
+    Column("model_name", Text, nullable=False),
+    Column("embedding", HALFVEC(EMBEDDING_DIMENSIONS), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint(
+        "domain_code",
+        "asset_type",
+        "asset_key",
+        name="uq_semantic_embeddings_domain_type_key",
+    ),
+    CheckConstraint(
+        "asset_type IN ('domain', 'table', 'column', 'metric', 'rule', 'verified_query')",
+        name="ck_semantic_embeddings_asset_type",
+    ),
+    Index("ix_semantic_embeddings_model_hash", "model_name", "content_hash"),
+    Index("ix_semantic_embeddings_domain_type", "domain_code", "asset_type"),
+    Index(
+        "ix_semantic_embeddings_hnsw",
+        "embedding",
+        postgresql_using="hnsw",
+        postgresql_ops={"embedding": "halfvec_cosine_ops"},
+    ),
 )
 
 
