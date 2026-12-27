@@ -44,6 +44,8 @@ _DANGEROUS_VIEW_FUNCS = frozenset(
     {
         "benchmark",
         "get_lock",
+        "is_free_lock",
+        "is_used_lock",
         "load_file",
         "pg_read_file",
         "pg_sleep",
@@ -194,6 +196,17 @@ def validate_table_filter(
     return tuple(clean_tables), tuple(clean_prefixes)
 
 
+def _is_dash_comment_start(sql: str, index: int) -> bool:
+    """Return True if '--' at index starts a MySQL/Doris line comment (followed by space/EOF)."""
+    n = len(sql)
+    if index + 1 >= n or sql[index] != "-" or sql[index + 1] != "-":
+        return False
+    if index + 2 >= n:
+        return True
+    nxt = sql[index + 2]
+    return nxt.isspace() or ord(nxt) < 0x20
+
+
 def has_executable_comment_or_hint(sql: str) -> bool:
     """Detect MySQL/Doris executable comments ('/*!') or hints ('/*+') outside string literals."""
     i = 0
@@ -202,7 +215,7 @@ def has_executable_comment_or_hint(sql: str) -> bool:
     while i < n:
         ch = sql[i]
         if quote is not None:
-            if ch == "\\" and i + 1 < n:
+            if quote in ("'", '"') and ch == "\\" and i + 1 < n:
                 i += 2
                 continue
             if ch == quote:
@@ -216,8 +229,8 @@ def has_executable_comment_or_hint(sql: str) -> bool:
             quote = ch
             i += 1
             continue
-        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
-            newline = sql.find("\n", i + 2)
+        if ch == "#" or _is_dash_comment_start(sql, i):
+            newline = sql.find("\n", i + 1)
             i = n if newline == -1 else newline + 1
             continue
         if ch == "/" and i + 2 < n and sql[i + 1] == "*" and sql[i + 2] in ("!", "+"):
@@ -230,11 +243,123 @@ def has_executable_comment_or_hint(sql: str) -> bool:
     return False
 
 
+def _normalize_percent_s_to_qmark(sql: str) -> str:
+    """Replace unquoted PyMySQL '%s' placeholders with '?' for sqlglot parsing."""
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    quote: str | None = None
+    while i < n:
+        ch = sql[i]
+        if quote is not None:
+            out.append(ch)
+            if quote in ("'", '"') and ch == "\\" and i + 1 < n:
+                out.append(sql[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                if i + 1 < n and sql[i + 1] == quote:
+                    out.append(sql[i + 1])
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#" or _is_dash_comment_start(sql, i):
+            newline = sql.find("\n", i)
+            end = n if newline == -1 else newline + 1
+            out.append(sql[i:end])
+            i = end
+            continue
+        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            end = sql.find("*/", i + 2)
+            stop = n if end == -1 else end + 2
+            out.append(sql[i:stop])
+            i = stop
+            continue
+        if (
+            ch == "%"
+            and i + 1 < n
+            and sql[i + 1] == "s"
+            and (i == 0 or sql[i - 1] != "%")
+            and (i + 2 == n or not (sql[i + 2].isalnum() or sql[i + 2] == "_"))
+        ):
+            out.append("?")
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _bind_qmark_to_pymysql(
+    safe_sql: str,
+    params: Sequence[Any] | None,
+) -> tuple[str, tuple[Any, ...] | None]:
+    """Validate placeholder count and convert unquoted '?' to PyMySQL '%s'."""
+    qmark_positions: list[int] = []
+    i = 0
+    n = len(safe_sql)
+    quote: str | None = None
+    while i < n:
+        ch = safe_sql[i]
+        if quote is not None:
+            if quote in ("'", '"') and ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                if i + 1 < n and safe_sql[i + 1] == quote:
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            i += 1
+            continue
+        if ch == "?":
+            qmark_positions.append(i)
+        i += 1
+
+    if params is None:
+        if qmark_positions:
+            raise ValueError("SQL 包含参数占位符但未提供 params")
+        return safe_sql, None
+
+    if isinstance(params, (str, bytes)):
+        raise TypeError("params 必须为序列，不能直接传字符串")
+    param_tuple = tuple(params)
+    if len(qmark_positions) != len(param_tuple):
+        raise ValueError(
+            f"SQL 参数数量不匹配: 需要 {len(qmark_positions)} 个，实际提供 {len(param_tuple)} 个"
+        )
+    if not qmark_positions:
+        return safe_sql, None
+
+    qmark_set = set(qmark_positions)
+    out: list[str] = []
+    for idx, ch in enumerate(safe_sql):
+        if idx in qmark_set:
+            out.append("%s")
+        elif ch == "%":
+            out.append("%%")
+        else:
+            out.append(ch)
+    return "".join(out), param_tuple
+
+
 def validate_readonly_view_sql(
     view_sql: str,
     *,
     forbid_external_catalog: bool,
     dialect: str = "doris",
+    allow_placeholders: bool = False,
 ) -> str:
     """Validate that a logical view SQL is a single read-only query without executable comments."""
     cleaned = view_sql.strip().rstrip(";").strip()
@@ -253,6 +378,8 @@ def validate_readonly_view_sql(
     for node in root.walk():
         if isinstance(node, _FORBIDDEN_VIEW_NODES):
             raise ValueError(f"view_sql 包含禁止语法: {type(node).__name__}")
+        if not allow_placeholders and isinstance(node, exp.Placeholder):
+            raise ValueError("view_sql 禁止包含参数占位符")
         if isinstance(node, exp.Table):
             if isinstance(node.this, (exp.Func, exp.Anonymous)):
                 raise ValueError(f"view_sql 禁止表值函数: {node.this.sql_name()}")
@@ -333,15 +460,16 @@ class WarehouseAdapter(ABC):
         configured = self._config.options.query_timeout_sec
         return self.default_query_timeout_sec if configured is None else configured
 
-    def _open_connection(self) -> Any:
+    def _open_connection(self, *, database: str | None = None) -> Any:
         opts = self._config.options
         timeout_sec = self.effective_query_timeout_sec
+        target_db = self._config.database_name if database is None else database
         conn = self._connect_fn(
             host=self._config.host,
             port=self._config.port,
             user=self._config.username,
             password=self._config.password,
-            database=self._config.database_name,
+            database=target_db,
             connect_timeout=opts.connect_timeout_sec,
             read_timeout=timeout_sec,
             write_timeout=timeout_sec,
@@ -350,7 +478,7 @@ class WarehouseAdapter(ABC):
             cursorclass=pymysql.cursors.DictCursor,
         )
         try:
-            self._configure_session(conn)
+            self._configure_session(conn, database=database)
         except Exception:
             conn.close()
             raise
@@ -417,7 +545,7 @@ class WarehouseAdapter(ABC):
         return matched_tables, cols_by_table
 
     @abstractmethod
-    def _configure_session(self, conn: Any) -> None:
+    def _configure_session(self, conn: Any, *, database: str | None = None) -> None:
         """Apply engine-specific read-only and resource guardrails on a new session."""
 
     @abstractmethod
@@ -479,7 +607,7 @@ class WarehouseAdapter(ABC):
             sql = f"SELECT MAX({q_col}) AS max_val FROM {q_db}.{q_tbl}"
 
         def _query() -> Any:
-            conn = self._open_connection()
+            conn = self._open_connection(database=target_db)
             try:
                 with conn.cursor() as cursor:
                     cursor.execute(sql)
@@ -487,6 +615,103 @@ class WarehouseAdapter(ABC):
                     if row is None:
                         return None
                     return _row_value(row, "max_val", 0)
+            finally:
+                conn.close()
+
+        return await self._run_sync(_query)
+
+    async def fetch_rows(
+        self,
+        sql: str,
+        params: Sequence[Any] | None = None,
+        *,
+        max_rows: int = 20,
+        database: str | None = None,
+        catalog: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Execute a validated read-only SELECT query with hard row truncation."""
+        if not 1 <= max_rows <= 1000:
+            raise ValueError("max_rows 必须在 1 到 1000 之间")
+        if isinstance(params, (str, bytes)):
+            raise TypeError("params 必须为序列，不能直接传字符串")
+        target_db = self._validate_catalog_and_db(database, catalog)
+        if has_executable_comment_or_hint(sql):
+            raise ValueError("只读查询禁止可执行注释或优化器 Hint")
+        normalized_sql = _normalize_percent_s_to_qmark(sql) if params is not None else sql
+        safe_sql = validate_readonly_view_sql(
+            normalized_sql,
+            forbid_external_catalog=(self.engine_type == "doris"),
+            dialect=self.engine_type,
+            allow_placeholders=True,
+        )
+        bound_sql, bound_params = _bind_qmark_to_pymysql(safe_sql, params)
+
+        def _query() -> list[dict[str, Any]]:
+            conn = self._open_connection(database=target_db)
+            try:
+                with conn.cursor() as cursor:
+                    if bound_params is None:
+                        cursor.execute(bound_sql)
+                    else:
+                        cursor.execute(bound_sql, bound_params)
+                    raw_rows = cursor.fetchmany(max_rows)
+                    if not raw_rows:
+                        return []
+                    desc_cols = [col[0] for col in (getattr(cursor, "description", None) or ())]
+                    rows: list[dict[str, Any]] = []
+                    for item in raw_rows:
+                        if isinstance(item, Mapping):
+                            rows.append(dict(item))
+                        else:
+                            rows.append(dict(zip(desc_cols, item, strict=False)))
+                    return rows
+            finally:
+                conn.close()
+
+        return await self._run_sync(_query)
+
+    async def fetch_table_column_signatures(
+        self,
+        *,
+        table_names: Sequence[str],
+        database: str | None = None,
+        catalog: str | None = None,
+    ) -> dict[str, tuple[tuple[str, str, str], ...]]:
+        """Batch-fetch ordered (column_name, data_type, raw_type) via INFORMATION_SCHEMA."""
+        target_db = self._validate_catalog_and_db(database, catalog)
+        clean_names: list[str] = []
+        seen: set[str] = set()
+        for raw in table_names:
+            name = validate_sql_identifier(raw, "table_name")
+            if name not in seen:
+                seen.add(name)
+                clean_names.append(name)
+        if not clean_names:
+            return {}
+
+        placeholders = ", ".join("%s" for _ in clean_names)
+        col_sql = (
+            "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE "
+            "FROM information_schema.columns "
+            f"WHERE TABLE_SCHEMA = %s AND TABLE_NAME IN ({placeholders}) "
+            "ORDER BY TABLE_NAME, ORDINAL_POSITION"
+        )
+
+        def _query() -> dict[str, tuple[tuple[str, str, str], ...]]:
+            conn = self._open_connection(database=target_db)
+            try:
+                with conn.cursor() as cursor:
+                    cursor.execute(col_sql, [target_db, *clean_names])
+                    grouped: dict[str, list[tuple[str, str, str]]] = {}
+                    for row in cursor.fetchall():
+                        t_name = str(_row_value(row, "TABLE_NAME", 0))
+                        col_name = str(_row_value(row, "COLUMN_NAME", 1))
+                        data_type = str(_row_value(row, "DATA_TYPE", 2) or "").casefold()
+                        raw_type = str(_row_value(row, "COLUMN_TYPE", 3) or "").casefold()
+                        grouped.setdefault(t_name, []).append(
+                            (col_name, data_type, raw_type or data_type)
+                        )
+                    return {t_name: tuple(cols) for t_name, cols in grouped.items()}
             finally:
                 conn.close()
 

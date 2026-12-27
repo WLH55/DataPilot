@@ -197,6 +197,8 @@ def parse_safe_expression(expr_sql: str) -> exp.Expression:
     for sub in inner.walk():
         if isinstance(sub, _ALLOWED_QUERY_ROOTS):
             raise ValueError(f"SQL expression must not contain subquery: {type(sub).__name__}")
+        if isinstance(sub, exp.Placeholder):
+            raise ValueError("SQL expression must not contain parameter placeholder")
     _check_safe_ast(inner)
     return inner
 

@@ -110,6 +110,40 @@ warehouse_table_states = Table(
     Column("watermark_checked_at", DateTime(timezone=True), nullable=True),
 )
 
+semantic_drift_issues = Table(
+    "semantic_drift_issues",
+    metadata,
+    Column("id", BigInteger, Identity(), primary_key=True),
+    Column("domain_code", Text, nullable=True),
+    Column("asset_type", Text, nullable=False),
+    Column("asset_key", Text, nullable=False),
+    Column("table_ref", Text, nullable=False),
+    Column("column_name", Text, nullable=True),
+    Column("drift_kind", Text, nullable=False),
+    Column("status", Text, nullable=False, server_default=text("'incompatible'")),
+    Column("detail", Text, nullable=False),
+    Column("detected_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("resolved_at", DateTime(timezone=True), nullable=True),
+    CheckConstraint(
+        "drift_kind IN ('table_missing', 'column_dropped', 'column_type_changed')",
+        name="ck_semantic_drift_issues_kind",
+    ),
+    CheckConstraint(
+        "status IN ('incompatible', 'resolved')",
+        name="ck_semantic_drift_issues_status",
+    ),
+    Index(
+        "uq_semantic_drift_issues_active",
+        "asset_type",
+        "asset_key",
+        "table_ref",
+        text("LOWER(COALESCE(column_name, ''))"),
+        unique=True,
+        postgresql_where=text("status = 'incompatible'"),
+    ),
+    Index("ix_semantic_drift_issues_domain_status", "domain_code", "status"),
+)
+
 
 def normalize_psycopg_url(url: str) -> str:
     """Normalize plain PostgreSQL URLs to use the psycopg3 SQLAlchemy dialect."""

@@ -44,7 +44,7 @@ class MySQLAdapter(WarehouseAdapter):
             raise ValueError(f"MySQL database_name 不允许包含点号: {target}")
         return validate_sql_identifier(target, "database_name")
 
-    def _configure_session(self, conn: Any) -> None:
+    def _configure_session(self, conn: Any, *, database: str | None = None) -> None:
         timeout_ms = int(self.effective_query_timeout_sec * 1000)
         with conn.cursor() as cursor:
             cursor.execute("SET SESSION TRANSACTION READ ONLY")

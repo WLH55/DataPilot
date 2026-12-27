@@ -118,10 +118,12 @@ class DorisAdapter(WarehouseAdapter):
             raise ValueError(f"Doris 禁止跨外部联邦 Catalog 查询: {target}")
         return validate_sql_identifier(target, "database_name")
 
-    def _configure_session(self, conn: Any) -> None:
+    def _configure_session(self, conn: Any, *, database: str | None = None) -> None:
         opts = self._config.options
         with conn.cursor() as cursor:
             cursor.execute("SWITCH internal")
+            if database is not None and database != self._config.database_name:
+                cursor.execute(f"USE {quote_backtick(database, 'database_name')}")
             cursor.execute(f"SET query_timeout = {int(self.effective_query_timeout_sec)}")
             cursor.execute(f"SET exec_mem_limit = {int(opts.exec_mem_limit)}")
             if opts.workload_group:

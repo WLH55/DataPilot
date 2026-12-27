@@ -44,6 +44,9 @@ class _FakeCursor:
     def fetchone(self) -> dict[str, Any] | None:
         return self._rows[0] if self._rows else None
 
+    def fetchmany(self, size: int = 1) -> list[dict[str, Any]]:
+        return list(self._rows[:size])
+
 
 class _FakeConnection:
     def __init__(self, handler: Any, log: list[tuple[str, Any]]) -> None:
@@ -377,6 +380,11 @@ def test_validate_readonly_view_sql_rejects_unsafe_queries() -> None:
         "SELECT dt FROM db.t /*!50000 UNION SELECT dt FROM mysql_catalog.db.secret */",
         "SELECT /*!50000 SLEEP(10), */ dt FROM db.t",
         "SELECT dt FROM db.t /*+ SET_VAR(query_timeout=999999) */",
+        "# '\nSELECT /*!50000 SLEEP(5), */ 1 FROM db.t",
+        "SELECT `a\\` /*!50000 , SLEEP(5) */ FROM db.t",
+        "SELECT 1--1 /*!50000 + SLEEP(5) */ FROM db.t",
+        "SELECT IS_FREE_LOCK('x') FROM db.t",
+        "SELECT dt FROM db.t WHERE dt = ?",
     ):
         with pytest.raises(ValueError):
             validate_readonly_view_sql(bad, forbid_external_catalog=True)
@@ -393,3 +401,139 @@ def test_validate_readonly_view_sql_rejects_unsafe_queries() -> None:
                 password="",
             )
         )
+
+
+async def test_fetch_rows_security_placeholders_and_truncation() -> None:
+    executed: list[tuple[str, Any]] = []
+    connections: list[_FakeConnection] = []
+
+    def handler(sql: str, params: Any) -> Sequence[dict[str, Any]]:
+        return [{"idx": i, "tag": "ok"} for i in range(15)]
+
+    def fake_connect(**kwargs: Any) -> _FakeConnection:
+        conn = _FakeConnection(handler, executed)
+        connections.append(conn)
+        return conn
+
+    cfg = DatasourceConnectionConfig(
+        engine="doris",
+        host="127.0.0.1",
+        port=19030,
+        database_name="tianji_bi",
+        username="dp_ro",
+        password="",
+    )
+    adapter = create_warehouse_adapter(cfg, connect_fn=fake_connect)
+
+    # Comment stripped, %s converted & literal % inside LIKE escaped to %%, truncated to max_rows=3.
+    rows = await adapter.fetch_rows(
+        "SELECT idx /* note */ FROM tianji_bi.ads_daily WHERE stat_date = %s AND tag LIKE '%vip%'",
+        params=("2026-12-26",),
+        max_rows=3,
+    )
+    assert len(rows) == 3
+    assert rows[0]["idx"] == 0
+    query_sql, query_params = executed[-1]
+    assert "note" not in query_sql
+    assert "%%vip%%" in query_sql
+    assert "%s" in query_sql
+    assert query_params == ("2026-12-26",)
+
+    # '?' placeholder also works and strips comments cleanly.
+    rows_q = await adapter.fetch_rows(
+        "SELECT idx FROM tianji_bi.ads_daily WHERE stat_date = ?",
+        params=["2026-12-26"],
+        max_rows=2,
+    )
+    assert len(rows_q) == 2
+    assert executed[-1][1] == ("2026-12-26",)
+
+    # Non-default database override must issue USE after SWITCH internal on Doris.
+    rows_other_db = await adapter.fetch_rows(
+        "SELECT idx FROM other_db.ads_daily WHERE stat_date = %s",
+        params=("2026-12-26",),
+        max_rows=1,
+        database="other_db",
+    )
+    assert len(rows_other_db) == 1
+    assert ("USE `other_db`", None) in executed
+
+    # Security and parameter-validation rejections happen Fail-Closed without opening connections.
+    conn_before = len(connections)
+    for bad_sql, bad_params in (
+        ("DELETE FROM tianji_bi.ads_daily", None),
+        ("SELECT 1 /*!50000 UNION SELECT 2 */", None),
+        ("SELECT /*+ SET_VAR(query_timeout=999) */ 1", None),
+        ("SELECT * FROM mysql_catalog.orders.t", None),
+        ("SELECT * FROM tianji_bi.ads_daily WHERE stat_date = ?", None),
+        ("SELECT * FROM tianji_bi.ads_daily WHERE stat_date = %s", ("2026-12-26", "extra")),
+    ):
+        with pytest.raises(ValueError):
+            await adapter.fetch_rows(bad_sql, params=bad_params)
+    with pytest.raises(ValueError, match="max_rows"):
+        await adapter.fetch_rows("SELECT 1", max_rows=0)
+    with pytest.raises(ValueError, match="max_rows"):
+        await adapter.fetch_rows("SELECT 1", max_rows=1001)
+    with pytest.raises(TypeError, match="序列"):
+        await adapter.fetch_rows("SELECT 1 WHERE a = %s", params="2026-12-26")
+    with pytest.raises(ValueError, match="internal"):
+        await adapter.fetch_rows("SELECT 1", catalog="mysql_catalog")
+    assert len(connections) == conn_before
+
+
+async def test_fetch_table_column_signatures_batch_and_missing_tables() -> None:
+    executed: list[tuple[str, Any]] = []
+    connections: list[_FakeConnection] = []
+
+    def handler(sql: str, params: Any) -> Sequence[dict[str, Any]]:
+        if "FROM information_schema.columns" in sql:
+            return [
+                {
+                    "TABLE_NAME": "ads_daily",
+                    "COLUMN_NAME": "stat_date",
+                    "DATA_TYPE": "DATE",
+                    "COLUMN_TYPE": "date",
+                },
+                {
+                    "TABLE_NAME": "ads_daily",
+                    "COLUMN_NAME": "clicks",
+                    "DATA_TYPE": "BIGINT",
+                    "COLUMN_TYPE": "bigint(20)",
+                },
+            ]
+        return []
+
+    def fake_connect(**kwargs: Any) -> _FakeConnection:
+        conn = _FakeConnection(handler, executed)
+        connections.append(conn)
+        return conn
+
+    cfg = DatasourceConnectionConfig(
+        engine="mysql",
+        host="10.0.15.20",
+        port=3306,
+        database_name="billing_db",
+        username="dp_ro",
+        password="",
+    )
+    adapter = create_warehouse_adapter(cfg, connect_fn=fake_connect)
+
+    # Empty list validates catalog/db Fail-Closed and skips DB connection.
+    assert await adapter.fetch_table_column_signatures(table_names=[]) == {}
+    assert len(connections) == 0
+    with pytest.raises(ValueError, match="Catalog"):
+        await adapter.fetch_table_column_signatures(table_names=[], catalog="ext")
+
+    sigs = await adapter.fetch_table_column_signatures(
+        table_names=["ads_daily", "deleted_tbl", "ads_daily"]
+    )
+    assert sigs == {
+        "ads_daily": (
+            ("stat_date", "date", "date"),
+            ("clicks", "bigint", "bigint(20)"),
+        )
+    }
+    assert "deleted_tbl" not in sigs
+    assert len(connections) == 1
+    assert executed[0] == ("SET SESSION TRANSACTION READ ONLY", None)
+    assert executed[2][1] == ["billing_db", "ads_daily", "deleted_tbl"]
