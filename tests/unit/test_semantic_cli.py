@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from datapilot.core.security import SECRET_KEYS_ENV, PasswordCipher, generate_fernet_key
+from datapilot.data.adapters import PhysicalColumnInfo, PhysicalTableSchema, WarehouseAdapter
 from datapilot.semantic.assets import AssetType, ColumnAsset, ValueAnchorAsset
 from datapilot.semantic.cli import main
 from datapilot.semantic.store import SemanticAssetStore
@@ -80,8 +84,6 @@ metrics:
     )
 
     # Invoke CLI main() directly in a worker thread to avoid nested event loops.
-    import asyncio
-
     rc_dry = await asyncio.to_thread(main, ["import", str(seed_yaml), "--dry-run"])
     assert rc_dry == 0
     assert "预览(dry-run)" in capsys.readouterr().out
@@ -142,3 +144,166 @@ metrics:
     rc_lint_err = await asyncio.to_thread(main, ["lint", "--domain", "realtime"])
     assert rc_lint_err == 1
     assert "[ERROR]" in capsys.readouterr().out
+
+
+def test_cli_generate_key_works_without_db_and_forbids_plaintext_password_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("DATAPILOT_DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATAPILOT_ACTOR", raising=False)
+
+    assert main(["generate-key"]) == 0
+    key_out = capsys.readouterr().out.strip()
+    assert PasswordCipher([key_out]).decrypt(PasswordCipher([key_out]).encrypt("ok")) == "ok"
+
+    # Plaintext --password CLI flag must not exist.
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "datasource-set",
+                "--code",
+                "d",
+                "--name",
+                "n",
+                "--engine",
+                "doris",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "9030",
+                "--database",
+                "db",
+                "--username",
+                "u",
+                "--password",
+                "leaked",
+            ]
+        )
+
+
+async def test_cli_datasource_sync_and_watermark_commands(
+    pg_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    db_url = os.environ.get("DATAPILOT_TEST_DATABASE_URL", "")
+    assert db_url
+    secret_pw = "cli-hidden-warehouse-secret"
+    monkeypatch.setenv("DATAPILOT_DATABASE_URL", db_url)
+    monkeypatch.setenv("DATAPILOT_ACTOR", "cli_admin")
+    monkeypatch.setenv(SECRET_KEYS_ENV, generate_fernet_key())
+    monkeypatch.setenv("TEST_DS_PW", secret_pw)
+
+    rc_set = await asyncio.to_thread(
+        main,
+        [
+            "datasource-set",
+            "--code",
+            "doris_main",
+            "--name",
+            "Doris主仓",
+            "--engine",
+            "doris",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "19030",
+            "--database",
+            "tianji_bi",
+            "--username",
+            "dp_ro",
+            "--password-env",
+            "TEST_DS_PW",
+            "--query-timeout",
+            "20",
+        ],
+    )
+    assert rc_set == 0
+    set_out = capsys.readouterr().out
+    assert "doris_main" in set_out
+    assert secret_pw not in set_out
+
+    rc_list = await asyncio.to_thread(main, ["datasource-list"])
+    assert rc_list == 0
+    list_out = capsys.readouterr().out
+    assert "doris_main" in list_out
+    assert secret_pw not in list_out
+
+    rc_dis = await asyncio.to_thread(main, ["datasource-disable", "--code", "doris_main"])
+    assert rc_dis == 0
+    assert "disabled" in capsys.readouterr().out
+
+    rc_en = await asyncio.to_thread(main, ["datasource-enable", "--code", "doris_main"])
+    assert rc_en == 0
+    assert "active" in capsys.readouterr().out
+
+    # sync without any table/prefix/all-tables filter must fail with exit code 1.
+    rc_bad_sync = await asyncio.to_thread(main, ["sync", "--datasource", "doris_main", "--dry-run"])
+    assert rc_bad_sync == 1
+    assert "all_tables" in capsys.readouterr().err
+
+    # Patch create_warehouse_adapter in store module for offline CLI sync & watermark test.
+    class _CliStubAdapter(WarehouseAdapter):
+        engine_type = "doris"
+
+        def _configure_session(self, conn: Any) -> None:
+            return None
+
+        def _validate_catalog_and_db(self, database: str | None, catalog: str | None) -> str:
+            return database or self._config.database_name
+
+        def _inspect_tables_sync(
+            self,
+            database: str,
+            tables: tuple[str, ...],
+            prefixes: tuple[str, ...],
+            all_tables: bool,
+        ) -> list[PhysicalTableSchema]:
+            return [
+                PhysicalTableSchema(
+                    database_name="tianji_bi",
+                    table_name="ads_cli",
+                    comment="CLI测试表",
+                    columns=(
+                        PhysicalColumnInfo("stat_date", "date", "date", False, True, "统计日期"),
+                    ),
+                    key_model="UNIQUE_KEY",
+                    key_columns=("stat_date",),
+                    partition_column="stat_date",
+                )
+            ]
+
+        async def probe_max_value(
+            self,
+            *,
+            partition_column: str,
+            database: str | None = None,
+            table_name: str | None = None,
+            view_sql: str | None = None,
+            catalog: str | None = None,
+        ) -> Any:
+            return "2026-12-26"
+
+    monkeypatch.setattr(
+        "datapilot.semantic.warehouse_store.create_warehouse_adapter",
+        lambda cfg: _CliStubAdapter(cfg),
+    )
+
+    rc_sync_dry = await asyncio.to_thread(
+        main, ["sync", "--datasource", "doris_main", "--prefix", "ads_", "--dry-run"]
+    )
+    assert rc_sync_dry == 0
+    assert "预览(dry-run)" in capsys.readouterr().out
+    store = SemanticAssetStore(pg_engine)
+    assert await store.get_asset(AssetType.TABLE, "doris_main:tianji_bi.ads_cli") is None
+
+    rc_sync = await asyncio.to_thread(
+        main, ["sync", "--datasource", "doris_main", "--prefix", "ads_"]
+    )
+    assert rc_sync == 0
+    assert "已提交" in capsys.readouterr().out
+
+    rc_wm = await asyncio.to_thread(main, ["watermark", "--table", "doris_main:tianji_bi.ads_cli"])
+    assert rc_wm == 0
+    assert "2026-12-26" in capsys.readouterr().out

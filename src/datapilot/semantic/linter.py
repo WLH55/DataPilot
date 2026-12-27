@@ -11,6 +11,7 @@ import sqlglot
 from sqlglot import expressions as exp
 from sqlglot.errors import SqlglotError
 
+from datapilot.data.adapters.base import has_executable_comment_or_hint
 from datapilot.semantic.assets import (
     AssetType,
     ColumnAsset,
@@ -155,6 +156,8 @@ def _check_safe_ast(root: exp.Expression) -> None:
 
 def parse_safe_query(sql: str) -> exp.Expression:
     """Parse and validate a single read-only SQL query using Doris dialect."""
+    if has_executable_comment_or_hint(sql):
+        raise ValueError("forbidden SQL executable comment or optimizer hint")
     try:
         statements = [stmt for stmt in sqlglot.parse(sql, read=_SQL_DIALECT) if stmt is not None]
     except SqlglotError as exc:
@@ -171,6 +174,8 @@ def parse_safe_query(sql: str) -> exp.Expression:
 
 def parse_safe_expression(expr_sql: str) -> exp.Expression:
     """Parse and validate a standalone SQL expression safely wrapped in SELECT (...)."""
+    if has_executable_comment_or_hint(expr_sql):
+        raise ValueError("forbidden SQL executable comment or optimizer hint")
     wrapped = f"SELECT (\n{expr_sql}\n)"
     try:
         statements = [

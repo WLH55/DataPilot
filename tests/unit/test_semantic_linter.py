@@ -417,3 +417,37 @@ def test_unit_and_partition_gaps_are_warnings_only() -> None:
         "missing_column_unit",
         "missing_metric_unit",
     }
+
+
+def test_linter_blocks_executable_comments_and_trailing_hints() -> None:
+    assert parse_safe_query("SELECT '/*! safe literal */' AS tag FROM tianji_bi.ads_daily")
+
+    for bad_query in (
+        "SELECT stat_date FROM tianji_bi.ads_daily /*!50000 UNION SELECT 1 */",
+        "SELECT stat_date FROM tianji_bi.ads_daily /*+ SET_VAR(query_timeout=999999) */",
+    ):
+        with pytest.raises(ValueError, match="executable comment"):
+            parse_safe_query(bad_query)
+
+    for bad_expr in (
+        "SUM(cost_micros) /*!50000 + SLEEP(5) */",
+        "cost_micros > 0 /*+ SET_VAR(exec_mem_limit=1) */",
+    ):
+        with pytest.raises(ValueError, match="executable comment"):
+            parse_safe_expression(bad_expr)
+
+    records = _healthy_records()
+    records.append(
+        AssetRecord(
+            VerifiedQueryAsset(
+                domain_code="realtime",
+                code="bad_hint_vq",
+                question="绕过超时测试",
+                sql="SELECT stat_date FROM tianji_bi.ads_daily /*+ SET_VAR(query_timeout=999) */",
+            )
+        )
+    )
+    report = lint_domain_records("realtime", records)
+    assert any(
+        i.category == "sql_safety" and i.asset_key == "realtime|bad_hint_vq" for i in report.errors
+    )
