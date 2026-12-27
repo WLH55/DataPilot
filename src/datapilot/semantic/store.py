@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import psycopg
 from sqlalchemy import (
@@ -29,10 +29,13 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from datapilot.core.errors import NotFoundError
+from datapilot.data.adapters.base import PhysicalColumnInfo
 from datapilot.db.tables import (
     semantic_active_releases,
     semantic_assets,
     semantic_domain_releases,
+    semantic_drift_issues,
+    warehouse_table_states,
 )
 from datapilot.semantic.assets import (
     AssetStatus,
@@ -46,6 +49,15 @@ from datapilot.semantic.assets import (
 from datapilot.semantic.errors import PublishError, YamlImportError
 from datapilot.semantic.impact import ImpactReport, analyze_impact_records
 from datapilot.semantic.linter import LintReport, lint_domain_records
+from datapilot.semantic.probes import (
+    DriftedAssetImpact,
+    DriftKind,
+    DriftStatus,
+    PhysicalColumnDrift,
+    asset_definition_changed,
+    detect_missing_release_columns,
+    find_drifted_release_assets,
+)
 from datapilot.semantic.release import (
     AssetRecord,
     ReleasePackage,
@@ -70,6 +82,7 @@ __all__ = [
     "ReleaseSummary",
     "SemanticAssetStore",
     "StoredAsset",
+    "StoredDriftIssue",
     "YamlImportError",
 ]
 
@@ -111,6 +124,23 @@ class ReleaseSummary:
     published_by: str
     published_at: datetime
     is_active: bool
+
+
+@dataclass(frozen=True, slots=True)
+class StoredDriftIssue:
+    """Persisted column-level schema drift record in semantic_drift_issues."""
+
+    id: int
+    domain_code: str | None
+    asset_type: AssetType
+    asset_key: str
+    table_ref: str
+    column_name: str | None
+    drift_kind: DriftKind
+    status: DriftStatus
+    detail: str
+    detected_at: datetime
+    resolved_at: datetime | None
 
 
 _JOIN_TYPE_PREDICATE = text("asset_type = 'join'")
@@ -159,6 +189,246 @@ def _row_to_release_snapshot(row: RowMapping) -> ReleaseSnapshot:
 def _is_concurrent_publish_conflict(exc: BaseException) -> bool:
     orig = getattr(exc, "orig", None)
     return isinstance(orig, (psycopg.errors.UniqueViolation, psycopg.errors.SerializationFailure))
+
+
+def _row_to_drift_issue(row: RowMapping) -> StoredDriftIssue:
+    raw_kind = row["drift_kind"]
+    if raw_kind not in ("table_missing", "column_dropped", "column_type_changed"):
+        raise ValueError(f"invalid semantic_drift_issues.drift_kind: {raw_kind!r}")
+    raw_status = row["status"]
+    if raw_status not in ("incompatible", "resolved"):
+        raise ValueError(f"invalid semantic_drift_issues.status: {raw_status!r}")
+    return StoredDriftIssue(
+        id=int(row["id"]),
+        domain_code=row["domain_code"],
+        asset_type=AssetType(row["asset_type"]),
+        asset_key=str(row["asset_key"]),
+        table_ref=str(row["table_ref"]),
+        column_name=row["column_name"],
+        drift_kind=cast(DriftKind, raw_kind),
+        status=cast(DriftStatus, raw_status),
+        detail=str(row["detail"]),
+        detected_at=row["detected_at"],
+        resolved_at=row["resolved_at"],
+    )
+
+
+async def _upsert_drift_impacts_in_tx(
+    conn: AsyncConnection,
+    impacts: Sequence[DriftedAssetImpact],
+) -> list[StoredDriftIssue]:
+    """Upsert active incompatible drift rows idempotently using the partial unique index."""
+    persisted: list[StoredDriftIssue] = []
+    for impact in impacts:
+        stmt = (
+            pg_insert(semantic_drift_issues)
+            .values(
+                domain_code=impact.domain_code,
+                asset_type=impact.asset_type.value,
+                asset_key=impact.asset_key,
+                table_ref=impact.table_ref,
+                column_name=impact.column_name.casefold() if impact.column_name else None,
+                drift_kind=impact.drift_kind,
+                status="incompatible",
+                detail=impact.detail,
+                detected_at=func.now(),
+                resolved_at=None,
+            )
+            .on_conflict_do_update(
+                index_elements=[
+                    semantic_drift_issues.c.asset_type,
+                    semantic_drift_issues.c.asset_key,
+                    semantic_drift_issues.c.table_ref,
+                    text("LOWER(COALESCE(column_name, ''))"),
+                ],
+                index_where=text("status = 'incompatible'"),
+                set_={
+                    "domain_code": impact.domain_code,
+                    "drift_kind": impact.drift_kind,
+                    "detail": impact.detail,
+                },
+            )
+            .returning(semantic_drift_issues)
+        )
+        row = (await conn.execute(stmt)).mappings().one()
+        persisted.append(_row_to_drift_issue(row))
+    return persisted
+
+
+async def _load_all_active_releases_in_tx(conn: AsyncConnection) -> list[ReleaseSnapshot]:
+    stmt = (
+        select(semantic_domain_releases)
+        .join(
+            semantic_active_releases,
+            and_(
+                semantic_active_releases.c.domain_code == semantic_domain_releases.c.domain_code,
+                semantic_active_releases.c.release_id == semantic_domain_releases.c.id,
+            ),
+        )
+        .order_by(semantic_domain_releases.c.domain_code)
+    )
+    rows = (await conn.execute(stmt)).mappings().all()
+    return [_row_to_release_snapshot(row) for row in rows]
+
+
+async def _load_tracked_table_columns_in_tx(
+    conn: AsyncConnection,
+    table_refs: Sequence[str] | None = None,
+) -> dict[str, tuple[PhysicalColumnInfo, ...] | None]:
+    stmt = select(warehouse_table_states)
+    if table_refs is not None:
+        if not table_refs:
+            return {}
+        stmt = stmt.where(warehouse_table_states.c.table_ref.in_(table_refs))
+    rows = (await conn.execute(stmt)).mappings().all()
+    tracked: dict[str, tuple[PhysicalColumnInfo, ...] | None] = {}
+    for row in rows:
+        fp = str(row["schema_fingerprint"])
+        if fp == "uninitialized":
+            continue
+        raw_cols = row["columns_snapshot"] or []
+        if fp == "missing" or not raw_cols:
+            tracked[str(row["table_ref"])] = None
+        else:
+            tracked[str(row["table_ref"])] = tuple(
+                PhysicalColumnInfo.from_dict(item) for item in raw_cols
+            )
+    return tracked
+
+
+def _impact_identity(
+    asset_type: AssetType,
+    asset_key: str,
+    table_ref: str,
+    column_name: str | None,
+) -> tuple[AssetType, str, str, str]:
+    return (asset_type, asset_key, table_ref, (column_name or "").casefold())
+
+
+async def _reconcile_domain_release_drift_in_tx(
+    conn: AsyncConnection,
+    domain_code: str,
+    package: ReleasePackage,
+    *,
+    prev_package: ReleasePackage | None,
+    resolve_type_changes: bool,
+) -> tuple[int, int]:
+    """Reconcile active drift issues in-tx after publish() or rollback() updates active_release."""
+    physical_refs = [table.table_ref for table in package.tables if table.view_sql is None]
+    tracked_cols = await _load_tracked_table_columns_in_tx(conn, physical_refs)
+
+    missing_events = detect_missing_release_columns(package, tracked_cols)
+    missing_impacts = find_drifted_release_assets(package, missing_events)
+    if missing_impacts:
+        await _upsert_drift_impacts_in_tx(conn, missing_impacts)
+    still_missing_ids = {
+        _impact_identity(imp.asset_type, imp.asset_key, imp.table_ref, imp.column_name)
+        for imp in missing_impacts
+    }
+
+    domain_rows = (
+        (
+            await conn.execute(
+                select(semantic_drift_issues).where(
+                    semantic_drift_issues.c.status == "incompatible",
+                    semantic_drift_issues.c.domain_code == domain_code,
+                )
+            )
+        )
+        .mappings()
+        .all()
+    )
+    resolve_ids: list[int] = []
+    for row in domain_rows:
+        issue = _row_to_drift_issue(row)
+        ident = _impact_identity(
+            issue.asset_type, issue.asset_key, issue.table_ref, issue.column_name
+        )
+        if issue.drift_kind in ("table_missing", "column_dropped"):
+            if ident not in still_missing_ids:
+                resolve_ids.append(issue.id)
+        else:
+            synthetic = PhysicalColumnDrift(
+                table_ref=issue.table_ref,
+                drift_kind="column_type_changed",
+                column_name=issue.column_name,
+            )
+            still_hits = {
+                _impact_identity(imp.asset_type, imp.asset_key, imp.table_ref, imp.column_name)
+                for imp in find_drifted_release_assets(package, [synthetic])
+            }
+            if ident not in still_hits:
+                resolve_ids.append(issue.id)
+            elif resolve_type_changes and asset_definition_changed(
+                issue.asset_type, issue.asset_key, prev_package, package
+            ):
+                resolve_ids.append(issue.id)
+
+    # Check global (domain_code IS NULL) active issues to resolve any no longer hit or adapted.
+    global_rows = (
+        (
+            await conn.execute(
+                select(semantic_drift_issues).where(
+                    semantic_drift_issues.c.status == "incompatible",
+                    semantic_drift_issues.c.domain_code.is_(None),
+                )
+            )
+        )
+        .mappings()
+        .all()
+    )
+    if global_rows:
+        all_releases = await _load_all_active_releases_in_tx(conn)
+        all_tracked = await _load_tracked_table_columns_in_tx(conn)
+        global_missing_hits: set[tuple[AssetType, str, str, str]] = set()
+        for snap in all_releases:
+            ev = detect_missing_release_columns(snap.package, all_tracked)
+            for imp in find_drifted_release_assets(snap.package, ev):
+                if imp.domain_code is None:
+                    global_missing_hits.add(
+                        _impact_identity(
+                            imp.asset_type, imp.asset_key, imp.table_ref, imp.column_name
+                        )
+                    )
+        for row in global_rows:
+            issue = _row_to_drift_issue(row)
+            ident = _impact_identity(
+                issue.asset_type, issue.asset_key, issue.table_ref, issue.column_name
+            )
+            if issue.drift_kind in ("table_missing", "column_dropped"):
+                if ident not in global_missing_hits:
+                    resolve_ids.append(issue.id)
+            else:
+                if resolve_type_changes and asset_definition_changed(
+                    issue.asset_type, issue.asset_key, prev_package, package
+                ):
+                    resolve_ids.append(issue.id)
+                    continue
+                synthetic = PhysicalColumnDrift(
+                    table_ref=issue.table_ref,
+                    drift_kind="column_type_changed",
+                    column_name=issue.column_name,
+                )
+                any_hit = any(
+                    ident
+                    in {
+                        _impact_identity(
+                            imp.asset_type, imp.asset_key, imp.table_ref, imp.column_name
+                        )
+                        for imp in find_drifted_release_assets(snap.package, [synthetic])
+                    }
+                    for snap in all_releases
+                )
+                if not any_hit:
+                    resolve_ids.append(issue.id)
+
+    if resolve_ids:
+        await conn.execute(
+            update(semantic_drift_issues)
+            .where(semantic_drift_issues.c.id.in_(resolve_ids))
+            .values(status="resolved", resolved_at=func.now())
+        )
+    return len(missing_impacts), len(resolve_ids)
 
 
 class SemanticAssetStore:
@@ -641,6 +911,31 @@ class SemanticAssetStore:
                             issues=[issue.message for issue in lint_report.errors],
                         )
                     package = build_release_package(domain_code, records)
+                    prev_rel_row = (
+                        (
+                            await conn.execute(
+                                select(semantic_domain_releases.c.package)
+                                .join(
+                                    semantic_active_releases,
+                                    and_(
+                                        semantic_active_releases.c.domain_code
+                                        == semantic_domain_releases.c.domain_code,
+                                        semantic_active_releases.c.release_id
+                                        == semantic_domain_releases.c.id,
+                                    ),
+                                )
+                                .where(semantic_active_releases.c.domain_code == domain_code)
+                            )
+                        )
+                        .mappings()
+                        .one_or_none()
+                    )
+                    prev_package = (
+                        parse_release_package(prev_rel_row["package"])
+                        if prev_rel_row is not None
+                        else None
+                    )
+
                     max_ver_stmt = select(
                         func.coalesce(func.max(semantic_domain_releases.c.version), 0)
                     ).where(semantic_domain_releases.c.domain_code == domain_code)
@@ -677,6 +972,13 @@ class SemanticAssetStore:
                         )
                     )
                     await conn.execute(upsert_pointer)
+                    await _reconcile_domain_release_drift_in_tx(
+                        conn,
+                        domain_code,
+                        package,
+                        prev_package=prev_package,
+                        resolve_type_changes=True,
+                    )
         except (IntegrityError, DBAPIError) as exc:
             if _is_concurrent_publish_conflict(exc):
                 raise PublishError("并发发布冲突，请重试") from exc
@@ -713,7 +1015,15 @@ class SemanticAssetStore:
                 )
             )
             await conn.execute(upsert_pointer)
-        return _row_to_release_snapshot(release_row)
+            snapshot = _row_to_release_snapshot(release_row)
+            await _reconcile_domain_release_drift_in_tx(
+                conn,
+                domain_code,
+                snapshot.package,
+                prev_package=None,
+                resolve_type_changes=False,
+            )
+        return snapshot
 
     async def get_active_release(self, domain_code: str) -> ReleaseSnapshot | None:
         """Read the currently active snapshot for a module, or None if never published."""

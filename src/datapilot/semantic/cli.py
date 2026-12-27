@@ -10,6 +10,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+import pymysql
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from datapilot.core.errors import DataPilotError
@@ -159,6 +161,46 @@ def _build_parser() -> argparse.ArgumentParser:
         action="append",
         default=None,
         help="Target table_ref (repeatable)",
+    )
+
+    p_probe_join = sub.add_parser(
+        "probe-join",
+        help="Probe live JOIN key uniqueness and fan-out risk",
+        parents=[common],
+    )
+    p_probe_join.add_argument("--join-key", required=True, help="JoinAsset asset_key")
+
+    p_smoke = sub.add_parser(
+        "smoke",
+        help="Run 1-day partition smoke preview for changed metrics before publishing",
+        parents=[common],
+    )
+    p_smoke.add_argument("--domain", required=True, help="Module domain_code")
+
+    p_drift_check = sub.add_parser(
+        "drift-check",
+        help="Run lightweight INFORMATION_SCHEMA drift patrol",
+        parents=[common],
+    )
+    p_drift_check.add_argument("--datasource", default=None, help="Filter by datasource code")
+    p_drift_check.add_argument(
+        "--table",
+        dest="table_refs",
+        action="append",
+        default=None,
+        help="Filter by specific table_ref (repeatable)",
+    )
+
+    p_drift_list = sub.add_parser(
+        "drift-list",
+        help="List column-level schema drift issues",
+        parents=[common],
+    )
+    p_drift_list.add_argument("--domain", default=None, help="Filter by module domain_code")
+    p_drift_list.add_argument(
+        "--include-resolved",
+        action="store_true",
+        help="Include historically resolved drift issues",
     )
 
     return parser
@@ -369,6 +411,83 @@ async def _dispatch(args: argparse.Namespace) -> int:
                     )
             return 0
 
+        if args.command == "probe-join":
+            probe = await wh_store.probe_join(args.join_key)
+            status_tag = "OK" if probe.matches_declared else "CONFLICT"
+            print(
+                f"关联边测通 [{status_tag}] ({probe.probe_mode}): "
+                f"{probe.left_table_ref} -> {probe.right_table_ref} "
+                f"[声明={probe.declared_cardinality}]"
+            )
+            print(f"  结论: {probe.message}")
+            for sample in probe.duplicate_samples:
+                print(f"  重复键样例: {sample.key_values} (重复 {sample.duplicate_count} 行)")
+            return 0 if probe.matches_declared else 1
+
+        if args.command == "smoke":
+            smoke = await wh_store.smoke_preview_domain(args.domain)
+            base_label = (
+                f"v{smoke.compared_against_version}"
+                if smoke.compared_against_version is not None
+                else "首次发布"
+            )
+            print(
+                f"发布前冒烟预览 ({smoke.domain_code}, 对比基线={base_label}): "
+                f"试算/跳过 {len(smoke.items)} 项, 未改动跳过 {smoke.skipped_unchanged_count} 项"
+            )
+            for smoke_item in smoke.items:
+                tag = {"ok": "OK  ", "skipped": "SKIP", "error": "ERR "}[smoke_item.status]
+                unit_suffix = f" {smoke_item.unit}" if smoke_item.unit else ""
+                if smoke_item.status == "ok":
+                    date_info = (
+                        f" 分区={smoke_item.partition_date}" if smoke_item.partition_date else ""
+                    )
+                    print(
+                        f"  [{tag}] ({smoke_item.change_type}) {smoke_item.metric_code} = "
+                        f"{smoke_item.value}{unit_suffix} "
+                        f"(命中 {smoke_item.row_count} 行{date_info})"
+                    )
+                else:
+                    print(
+                        f"  [{tag}] ({smoke_item.change_type}) {smoke_item.metric_code}: "
+                        f"{smoke_item.message}"
+                    )
+            return 0
+
+        if args.command == "drift-check":
+            patrol = await wh_store.patrol_schema_drift(
+                datasource_code=args.datasource,
+                table_refs=args.table_refs,
+            )
+            print(
+                f"结构漂移巡检完成: 检查 {patrol.checked_tables} 张表 / "
+                f"结构变更 {len(patrol.changed_tables)} / 缺失 {len(patrol.missing_tables)} / "
+                f"受影响资产 {len(patrol.opened_issues)} / 自动消解 {patrol.resolved_count}"
+            )
+            for drift_issue in patrol.opened_issues:
+                col_part = f".{drift_issue.column_name}" if drift_issue.column_name else ""
+                print(
+                    f"  [INCOMPATIBLE] {drift_issue.asset_type.value}|{drift_issue.asset_key} "
+                    f"({drift_issue.table_ref}{col_part}): {drift_issue.detail}"
+                )
+            return 0
+
+        if args.command == "drift-list":
+            drift_rows = await wh_store.list_drift_issues(
+                domain_code=args.domain,
+                include_resolved=args.include_resolved,
+            )
+            print(f"漂移告警清单: 共 {len(drift_rows)} 条")
+            for drift_issue in drift_rows:
+                tag = "INCOMPATIBLE" if drift_issue.status == "incompatible" else "RESOLVED"
+                col_part = f".{drift_issue.column_name}" if drift_issue.column_name else ""
+                print(
+                    f"  [{tag}] {drift_issue.asset_type.value}|{drift_issue.asset_key} "
+                    f"({drift_issue.table_ref}{col_part}, {drift_issue.drift_kind}): "
+                    f"{drift_issue.detail}"
+                )
+            return 0
+
         raise ValueError(f"未知命令: {args.command}")
     finally:
         await engine.dispose()
@@ -388,6 +507,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         for issue in issues:
             print(f"  - {issue}", file=sys.stderr)
         return 1
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, pymysql.MySQLError, SQLAlchemyError) as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 1

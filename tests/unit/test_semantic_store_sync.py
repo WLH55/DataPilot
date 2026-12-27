@@ -47,7 +47,7 @@ class _StubAdapter(WarehouseAdapter):
         self._max_values = dict(max_values)
         self.received_password = config.password
 
-    def _configure_session(self, conn: Any) -> None:
+    def _configure_session(self, conn: Any, *, database: str | None = None) -> None:
         return None
 
     def _validate_catalog_and_db(self, database: str | None, catalog: str | None) -> str:
