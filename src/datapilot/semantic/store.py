@@ -23,6 +23,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from datapilot.core.errors import NotFoundError
 from datapilot.db.tables import (
     semantic_active_releases,
     semantic_assets,
@@ -37,7 +38,7 @@ from datapilot.semantic.assets import (
     extract_scope_columns,
     validate_asset,
 )
-from datapilot.semantic.errors import NotFoundError, PublishError
+from datapilot.semantic.errors import PublishError
 from datapilot.semantic.release import (
     AssetRecord,
     ReleasePackage,
@@ -155,7 +156,7 @@ class SemanticAssetStore:
         *,
         actor: str,
     ) -> StoredAsset:
-        """Validate and upsert one asset by identity, restoring active status."""
+        """Validate and upsert one asset by identity, preserving existing status on update."""
         cleaned_actor = _require_actor(actor)
         asset = validate_asset(asset_type, payload, ignore_extra=False)
         asset_key = compute_asset_key(asset)
@@ -180,7 +181,6 @@ class SemanticAssetStore:
                     "domain_code": domain_code,
                     "table_ref": table_ref,
                     "content": content,
-                    "status": "active",
                     "updated_by": cleaned_actor,
                     "updated_at": func.now(),
                 },
@@ -241,6 +241,30 @@ class SemanticAssetStore:
             rows = (await conn.execute(stmt)).mappings().all()
         return [_row_to_stored_asset(row) for row in rows]
 
+    async def _set_asset_status(
+        self,
+        asset_type: AssetType,
+        asset_key: str,
+        *,
+        status: AssetStatus,
+        actor: str,
+    ) -> StoredAsset:
+        cleaned_actor = _require_actor(actor)
+        stmt = (
+            update(semantic_assets)
+            .where(
+                semantic_assets.c.asset_type == asset_type.value,
+                semantic_assets.c.asset_key == asset_key,
+            )
+            .values(status=status, updated_by=cleaned_actor, updated_at=func.now())
+            .returning(semantic_assets)
+        )
+        async with self._engine.begin() as conn:
+            row = (await conn.execute(stmt)).mappings().one_or_none()
+        if row is None:
+            raise NotFoundError(f"asset not found: {asset_type.value}|{asset_key}")
+        return _row_to_stored_asset(row)
+
     async def disable_asset(
         self,
         asset_type: AssetType,
@@ -249,21 +273,17 @@ class SemanticAssetStore:
         actor: str,
     ) -> StoredAsset:
         """Mark an existing asset disabled; idempotent if already disabled."""
-        cleaned_actor = _require_actor(actor)
-        stmt = (
-            update(semantic_assets)
-            .where(
-                semantic_assets.c.asset_type == asset_type.value,
-                semantic_assets.c.asset_key == asset_key,
-            )
-            .values(status="disabled", updated_by=cleaned_actor, updated_at=func.now())
-            .returning(semantic_assets)
-        )
-        async with self._engine.begin() as conn:
-            row = (await conn.execute(stmt)).mappings().one_or_none()
-        if row is None:
-            raise NotFoundError(f"asset not found: {asset_type.value}|{asset_key}")
-        return _row_to_stored_asset(row)
+        return await self._set_asset_status(asset_type, asset_key, status="disabled", actor=actor)
+
+    async def enable_asset(
+        self,
+        asset_type: AssetType,
+        asset_key: str,
+        *,
+        actor: str,
+    ) -> StoredAsset:
+        """Mark an existing asset active; idempotent if already active."""
+        return await self._set_asset_status(asset_type, asset_key, status="active", actor=actor)
 
     async def _load_domain_records(
         self,

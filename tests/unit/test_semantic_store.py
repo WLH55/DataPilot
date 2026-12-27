@@ -9,6 +9,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from datapilot.core.errors import NotFoundError
 from datapilot.db.tables import (
     semantic_active_releases,
     semantic_assets,
@@ -28,7 +29,7 @@ from datapilot.semantic.assets import (
     VerifiedQueryAsset,
     compute_asset_key,
 )
-from datapilot.semantic.errors import NotFoundError, PublishError
+from datapilot.semantic.errors import PublishError
 from datapilot.semantic.release import AssetRecord
 from datapilot.semantic.store import SemanticAssetStore
 
@@ -250,6 +251,8 @@ async def test_disable_idempotency_missing_error_and_re_enable(pg_engine: AsyncE
 
     with pytest.raises(NotFoundError):
         await store.disable_asset(AssetType.RULE, key, actor="alice")
+    with pytest.raises(NotFoundError):
+        await store.enable_asset(AssetType.RULE, key, actor="alice")
 
     await store.upsert_asset(AssetType.RULE, rule, actor="alice")
     disabled_1 = await store.disable_asset(AssetType.RULE, key, actor="bob")
@@ -267,11 +270,26 @@ async def test_disable_idempotency_missing_error_and_re_enable(pg_engine: AsyncE
     )
     assert len(with_disabled) == 1
 
-    # Re-saving restores active status.
-    restored = await store.upsert_asset(AssetType.RULE, rule, actor="dave")
+    # Editing a disabled asset updates content without reactivating it.
+    edited = await store.upsert_asset(
+        AssetType.RULE,
+        rule.model_copy(update={"description": "补充备注"}),
+        actor="dave",
+    )
+    assert edited.status == "disabled"
+    assert edited.updated_by == "dave"
+    assert edited.asset.description == "补充备注"  # type: ignore[union-attr]
+    assert await store.list_assets(AssetType.RULE, domain_code="realtime") == []
+
+    # Explicit enable_asset restores active status and is idempotent.
+    restored = await store.enable_asset(AssetType.RULE, key, actor="eve")
     assert restored.status == "active"
-    assert restored.updated_by == "dave"
+    assert restored.updated_by == "eve"
     assert len(await store.list_assets(AssetType.RULE, domain_code="realtime")) == 1
+
+    enabled_again = await store.enable_asset(AssetType.RULE, key, actor="frank")
+    assert enabled_again.status == "active"
+    assert enabled_again.updated_by == "frank"
 
 
 async def test_publish_isolation_versioning_and_rollback(pg_engine: AsyncEngine) -> None:

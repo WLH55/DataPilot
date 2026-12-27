@@ -1,17 +1,15 @@
-"""Shared exception types for the DataPilot semantic layer."""
+"""Semantic-layer specific exception types."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
+from datapilot.core.errors import DataPilotError
 
-class PublishError(Exception):
+
+class PublishError(DataPilotError):
     """Raised when a domain cannot be published due to missing assets or conflicts."""
 
     def __init__(self, message: str, *, issues: Sequence[str] = ()) -> None:
         super().__init__(message)
         self.issues: tuple[str, ...] = tuple(issues)
-
-
-class NotFoundError(Exception):
-    """Raised when disabling a missing asset or rolling back to a missing release."""
