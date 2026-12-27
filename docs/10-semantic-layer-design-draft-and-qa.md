@@ -2,7 +2,7 @@
 
 > **文档定位**：承接四大项目源码核验结果与多轮第一性原理架构对齐（`/grill-me`），完整沉淀 DataPilot **语义层（Layer 1）总体架构设计、核心运行机制、31 个关键设计 Q&A（Q1–Q31）及 5 阶段 OpenSpec 拆分路线图**。  
 > **状态**：总体设计定稿（已达成架构共识；本版已完成“面向更强 AI + 规模可扩展 + 反过度工程化”二轮升级，并完成第三轮过度设计审查（见 Q23）；具体物理表字段细节将在 **Spec 1** 实施设计时专项审查敲定）  
-> **关联文档**：[06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md) · [08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md) · [09-semantic-layer-four-projects-source-analysis.md](./09-semantic-layer-four-projects-source-analysis.md)
+> **关联文档**：[06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md) · [08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md) · [09-semantic-layer-four-projects-source-analysis.md](./references/09-semantic-layer-four-projects-source-analysis.md)
 
 ---
 
@@ -361,7 +361,7 @@ flowchart TB
 
 ### Q18：单表指标的 `routes[]` 是借鉴谁的、用来干嘛？它是“严格多选一”吗？冷热分表怎么办？
 
-- **来源与用途**：直接借鉴自小红书的 DWA 指标语义层实战（详见仓库 [小红书实践文档](./小红书数据开发AI化实践-借助知识工程与本体语义层让AI读懂数据开发.md)）。在分层数仓里，同一个口径常同时存在快表（如按天预汇总的 `ads_google_ads_realtime_daily`）和慢表（如按小时记的广告组明细表）里，把它们挂在同一个指标的 `routes[]` 下；平时只有 1 张表能算时，`routes[]` 就只写 1 条。
+- **来源与用途**：直接借鉴自小红书的 DWA 指标语义层实战（详见仓库 [小红书实践文档](./references/小红书数据开发AI化实践-借助知识工程与本体语义层让AI读懂数据开发.md)）。在分层数仓里，同一个口径常同时存在快表（如按天预汇总的 `ads_google_ads_realtime_daily`）和慢表（如按小时记的广告组明细表）里，把它们挂在同一个指标的 `routes[]` 下；平时只有 1 张表能算时，`routes[]` 就只写 1 条。
 - **严格“多选一（OR）”，由 AI 自选**：每次查询只用其中 **1 条路线（1 张表）**，绝不混算导致翻倍。各路线附支持维度与快慢说明一并交给 AI，问“每小时”自然会选明细表；护栏只校验所选表属于该指标的 `routes[]`（见 5.1 节第 3 步）。
 - **为什么不写后端“择优器”**（按维度覆盖 + 优先级打分自动选表）：识别“问题需要哪些维度”本就是 AI 擅长的事，后端再写一遍等于造一个更笨、还可能与 AI 理解不一致的 AI；另外第一节“同一个广告消耗对应三张表”的例子分属三个模块，模块隔离后同一模块内真有多条路线的指标并不多。
 - **遇“冷热分表”（历史表 + 今日实时表必须 `UNION ALL`）怎么办？** 不要把“必须拼接”硬塞进 `routes[]`；正确做法是用语义层资产 2 的**「逻辑视图」**先把两张表 `UNION ALL` 封成 1 张统一逻辑表，再作为 `routes[]` 里的 1 条路线。

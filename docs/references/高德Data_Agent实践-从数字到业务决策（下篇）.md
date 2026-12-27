@@ -5,7 +5,7 @@
 > - **原文链接**：https://mp.weixin.qq.com/s/VEqScV_gXl5ZoOczul6nwA
 
 ---
-![配图 1](assets/amap-data-agent-part2/img_01.png)
+![配图 1](../assets/amap-data-agent-part2/img_01.png)
 
 这是2026年的第 75 篇文章
 
@@ -43,7 +43,7 @@
 
 我的想法是把通用的方法 + 具体业务定制的分析思路，一件件包装起来，每件都写清楚它能判什么、什么时候能用，然后交给 AI 自己挑。这里我特意选了让 AI 自主决定，而不是提前写死规则：AI 读了知识库里的业务背景，再结合手上这道题的判断，自己选方法。AI 在纯数理这块的底子相当扎实。当然，这只是我的一个判断与试验，各位可以根据自己的场景决定。
 
-![配图 2](assets/amap-data-agent-part2/img_02.jpg)
+![配图 2](../assets/amap-data-agent-part2/img_02.jpg)
 
 ### 4.4 Agent 需要建设什么？
 
@@ -53,7 +53,7 @@
 
 注意：大多数固化报告场景，建议稳定写死对应的判断方式，不需要自由探索。
 
-![配图 3](assets/amap-data-agent-part2/img_03.jpg)
+![配图 3](../assets/amap-data-agent-part2/img_03.jpg)
 
 ### 4.5 产出目标
 
@@ -98,7 +98,7 @@
 - 异步场景 → 假设-验证循环 ：提假设 → 取数验证 → 排除混淆 → 留证据 → 再迭代，直到找到站得住追问的因果，适合深度 归因 。分析本身就是一个发散到收敛的过程。
 - 即时问答 → 常规套路：引用 指标关系 → 公式拆解 → 维度贡献分解 ，快速定位大头即可。
 
-![配图 4](assets/amap-data-agent-part2/img_04.jpg)
+![配图 4](../assets/amap-data-agent-part2/img_04.jpg)
 
 ### 5.4 Agent 需要建设什么？
 
@@ -114,7 +114,7 @@ Agent 能联网搜，可每次搜的结果都不稳定，没法当分析证据�
 
 再就是内部信息，真正难的就在这里。「这段时间到底发生了什么」，其实也困扰着人类分析师们，难在两处：
 
-![配图 5](assets/amap-data-agent-part2/img_05.jpg)
+![配图 5](../assets/amap-data-agent-part2/img_05.jpg)
 
 ① 系统割裂：活动系统、算法变更、产品发版，各躺在各自领域里，系统割裂，彼此不通气，AI 根本看不见这些内部动作。在过去人类怎么解决？一大杀招就是开会！什么日会、周会、同步会、讨论会，其实最大的作用在于交换与对齐信息。
 
@@ -124,7 +124,7 @@ Agent 能联网搜，可每次搜的结果都不稳定，没法当分析证据�
 
 - 卡校验（Harness · 心里有尺）
 
-![配图 6](assets/amap-data-agent-part2/img_06.jpg)
+![配图 6](../assets/amap-data-agent-part2/img_06.jpg)
 
 这里比较好约束，让 AI 留下推断证据、走完 check list 就行。不要硬做成模板和代码实现，一来很难维护，二来 Agent 会变笨。实测在上下文不爆炸的情况下，90% 以上会执行，能很有效地防止无中生有的幻觉。
 
@@ -166,7 +166,7 @@ AI 是没有责任感的。它可以给出一份看着很专业的建议，但�
 
 所以我们对 AI 的定位是：**识别信号，提供建议，作参考和辅助，不替人拍板**。
 
-![配图 7](assets/amap-data-agent-part2/img_07.jpg)
+![配图 7](../assets/amap-data-agent-part2/img_07.jpg)
 
 在这条边界内，AI 能补的其实不少：
 
@@ -195,7 +195,7 @@ AI 是没有责任感的。它可以给出一份看着很专业的建议，但�
 
 到这里，升维三步走完。当初电梯里那句「美食行业最近怎么样、目标有没有风险」，才算被完整回答了一次。
 
-![配图 8](assets/amap-data-agent-part2/img_08.jpg)
+![配图 8](../assets/amap-data-agent-part2/img_08.jpg)
 
 六步 × CFHL 总览：每一步各要补什么知识、做什么动作、卡什么校验、谁来兜底。
 
