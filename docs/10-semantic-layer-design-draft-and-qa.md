@@ -1,6 +1,6 @@
 # DataPilot 语义层总体设计定稿与核心 Q&A
 
-> **文档定位**：承接四大项目源码核验结果与多轮第一性原理架构对齐（`/grill-me`），完整沉淀 DataPilot **语义层（Layer 1）总体架构设计、核心运行机制、23 个关键设计 Q&A（Q1–Q23）及 5 阶段 OpenSpec 拆分路线图**。  
+> **文档定位**：承接四大项目源码核验结果与多轮第一性原理架构对齐（`/grill-me`），完整沉淀 DataPilot **语义层（Layer 1）总体架构设计、核心运行机制、30 个关键设计 Q&A（Q1–Q30）及 5 阶段 OpenSpec 拆分路线图**。  
 > **状态**：总体设计定稿（已达成架构共识；本版已完成“面向更强 AI + 规模可扩展 + 反过度工程化”二轮升级，并完成第三轮过度设计审查（见 Q23）；具体物理表字段细节将在 **Spec 1** 实施设计时专项审查敲定）  
 > **关联文档**：[06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md) · [08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md) · [09-semantic-layer-four-projects-source-analysis.md](./09-semantic-layer-four-projects-source-analysis.md)
 
@@ -254,7 +254,7 @@ flowchart TB
 
 ---
 
-## 八、核心设计 Q&A（问答记录，Q1–Q23）
+## 八、核心设计 Q&A（问答记录，Q1–Q30）
 
 > 本节按提问顺序记录设计过程中的关键问答，**只记录“为什么这么选、放弃了什么”**；机制细节以正文为准（各问末尾标注正文位置），避免同一机制多处重复描述、改一处漏一处。
 
@@ -410,3 +410,45 @@ flowchart TB
   7. **PG 为语义资产唯一真相源**：3,000+ 张表的结构由机器自动同步写入 PG，YAML 仅作冷启动导入、备份导出与评测种子（第一节边界 4）；
   8. **事件日历 Phase 1 不建、`currency_column` 待出现真实多币种表再加**；列级漂移隔离保留（表多后改表频繁，整表停用会株连大量健康指标，见 3.3 节）；
   9. **多跳候选路径设上限**：默认最多返回最短 5 条（附中文备注），AI 可凭“翻书权”请求更多，冷门但正确的路径不会被永久截掉（5.1 节、Q19）。
+
+### Q24：为什么编辑区不单独建“模块表”，而是 8 种资产合存一张 `semantic_assets` 表？`join` 关联边的 `table_ref` 为什么留空？
+
+- **为什么不单独建编辑区模块表**：模块本身就是 `semantic_assets` 里 `asset_type = 'domain'` 的一行；8 种资产共用同一套增改查、停用和审计逻辑，避免建 8 张专表。线上已发布模块则单独由 `semantic_active_releases`（主键 `domain_code`）维护生效指针；编辑区不靠数据库外键锁死录入顺序，统一在发布时校验模块存在且启用。
+- **为什么 `join` 的 `table_ref` 留空**：`join` 连接两张表，不属于其中某一张表。把 `join` 行的 `table_ref` 设为 `NULL`（让 `table_ref` 列只归表、字段、编码翻译等单表资产使用），左右表 `left_table_ref` 与 `right_table_ref` 对称放进 `content` JSONB，并为 `asset_type = 'join'` 建两条局部表达式索引，兼顾语义对称、零冗余空列与按表/打包索引查询。
+
+### Q25：“唯一身份证（`asset_key`）”和自增 `id` 有何区别？字段身份证为何不另加 `datasource`？为何表/字段不带 `domain` 而指标/规则要带？
+
+- **自增 `id` vs 唯一身份证**：自增 `id` 是数据库流水号；`asset_key` 是业务认人编号，确保修改中文名或重导配置时原地更新同一条而不是重复插入（例如 `realtime|ad_spend`）。数据库层靠 `UNIQUE (asset_type, asset_key)` 硬约束，加上禁止 `|` 与空白防分隔符错位，保证全局唯一。
+- **字段身份证为何不另加 `datasource`**：`table_ref` 本身格式就是 `{datasource}:{table_fqn}`（如 `doris_main:tianji_bi.ads_daily`），已携带数据源；拼成 `{table_ref}|{column_name}` 后天然能区分 Doris 与 MySQL 里的同名库表列。
+- **为何表/字段不带 `domain` 而指标/规则要带**：物理表和字段是跨模块共享的（如 `projects` 字典表全库只存 1 份，各模块通过 `table_refs` 勾选绑定）；指标、规则、黄金案例则按模块强隔离（同样叫 `ad_spend`，实时看板和经营月报口径不同），因此必须带 `domain_code`。
+
+### Q26：`synonyms`、`partition_column`、`timezone`、`lookback_days`、`week_start` 这几个字段分别有什么用？
+
+- **`synonyms`（别名）**：业务口语俗称（如 `广告消耗` → `花费/烧钱`，`'US'` → `美区`），帮助检索听懂大白话。
+- **`partition_column`（分区列，如 `stat_date`）**：护栏据此强制大表查询带分区过滤，防止全表扫描打爆数仓。
+- **`timezone`（时区，如 `UTC` / `Asia/Shanghai`）**：防止按 UTC 或美西记账的表在北京时间查“昨天”时算错一天。
+- **`lookback_days`（回溯稳定天数，如 `7`）**：广告归因延迟/无效点击扣减期内，前端自动挂提醒角标，避免把未稳定的数据误判为暴跌。
+- **`week_start`（周起始日，`1`=周一、`7`=周日）**：保证“按周汇总”口径与公司 BI 看板一致。
+
+### Q27：字段隐私等级 `normal` / `masked` / `pii` / `confidential` 有什么区别？`masked` 能保证 AI 查不到真实值吗？`rls_dimension` 是干嘛的？
+
+- **四档隐私等级区别**：
+  - `normal`（正常）：正常查询与展示；
+  - `masked`（脱敏）：允许进 SQL 查询，但结果返回前端和喂给 AI 总结之前由后端统一打码（如 `138****5678`）；
+  - `pii`（个人隐私）与 `confidential`（机密）：在 SQL 生成前从 AI 视野抹除，且执行前 AST 护栏封锁 `SELECT/WHERE/GROUP BY/ORDER BY/HAVING` 全部子句。
+- **`masked` 的真实安全边界**：它保证**明文绝不发给 AI 或展示在前端**；但因为允许出现在 SQL 条件里，防不住恶意通过 `WHERE phone LIKE '138123%'` 旁路试探猜值。需要“彻底查不到、猜不到”的敏感列必须标为 `pii` 或 `confidential`。
+- **`rls_dimension`（行权限维度，如 `country`）**：管“横着砍行”（例如张三只能看美区、李四只能看日本）。语义层只标注“这张表哪一列代表国家/项目”，具体员工可见范围由 RBAC 权限后台配置，查询时由护栏自动包裹安全 `WHERE` 过滤。
+
+### Q28：业务规则的 `bound_table_refs` 和 `bound_metric_codes` 都能跨数据源、跨模块绑定吗？
+
+- **`bound_table_refs`（绑定表）**：填完整 `table_ref`（`数据源:库.表`），天然支持指定任意数据源（如 Doris 或 MySQL）。
+- **`bound_metric_codes`（绑定指标）**：仅限绑定该规则所属模块（`domain_code`）内的指标，遵循报表模块强隔离原则，不能跨模块绑定指标。
+
+### Q29：这 8 种语义资产 AI 都能看得到吗？
+
+- 8 种资产整体构成业务知识库，但 AI 并非全量直读，必须经过 **4 道筛子**：① 只看已发布的生效快照（看不到编辑区草稿和已停用资产）；② 只看当前锁定的单个模块；③ 剔除当前员工无权表以及 `pii`/`confidential` 列；④ 按问题检索精选，并允许 AI 按需翻书补查。
+
+### Q30：本地开发库已可直接用于测试，为什么 GitHub CI 还要临时起一个 PostgreSQL？
+
+- **本地开发与测试**共用 1 套本地 Docker PostgreSQL，不拆双库；
+- **GitHub CI** 运行在全新的云端空白虚拟机上，连不到开发者本机数据库，因此必须启动用完即毁的临时 PostgreSQL 服务容器，才能在合入前真实跑通存储与迁移测试（防止 CI 静默跳过）。

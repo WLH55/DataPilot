@@ -8,12 +8,19 @@ version = "0.1.0"
 description = "DataPilot - Intelligent Data Analysis Agent"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "alembic>=1.14.0",
+    "psycopg[binary,pool]>=3.2.0",
+    "pydantic>=2.11.0",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "tzdata>=2024.2; sys_platform == 'win32'",
+]
 
 [dependency-groups]
 dev = [
     "mypy>=1.15.0",
     "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
     "pytest-cov>=6.0.0",
     "ruff>=0.11.0",
 ]
@@ -40,6 +47,8 @@ check_untyped_defs = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "eval: LLM golden-dataset and ablation evaluation tests (Phase 2, excluded from offline CI)",
     "integration: live warehouse or external service integration tests (excluded from offline CI)",

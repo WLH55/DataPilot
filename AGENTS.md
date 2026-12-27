@@ -39,6 +39,9 @@ DataPilot 是面向企业级只读数仓（**Apache Doris + MySQL**）的智能�
 涉及架构边界、模块职责或技术选型时，必须先查阅以下单一事实源文档（不凭空猜测）：
 - 整体七层架构：[docs/06-datapilot-architecture-design.md](docs/06-datapilot-architecture-design.md)
 - 项目结构框架与技术选型：[docs/08-datapilot-project-structure-and-tech-stack.md](docs/08-datapilot-project-structure-and-tech-stack.md)
+- 语义层总体设计与 Q&A：[docs/10-semantic-layer-design-draft-and-qa.md](docs/10-semantic-layer-design-draft-and-qa.md)
+
+- **设计 Q&A 沉淀**：在架构或方案讨论中，遇到值得日后查阅的设计问答（如方案取舍、字段作用、安全与职责边界），主动提议或按用户要求以大白话精简补充到对应专题设计文档的 Q&A 章节（语义层相关统一记入 [docs/10-semantic-layer-design-draft-and-qa.md](docs/10-semantic-layer-design-draft-and-qa.md)），方便后续查阅。
 
 ---
 
