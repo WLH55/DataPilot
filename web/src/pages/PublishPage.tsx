@@ -612,7 +612,7 @@ export function PublishPage() {
             </div>
 
             {retrieveRes && (
-              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone={retrieveRes.status === "ok" ? "emerald" : "amber"}>
                     状态：{retrieveRes.status}
@@ -625,7 +625,36 @@ export function PublishPage() {
                     </Badge>
                   )}
                 </div>
-                <div className="grid gap-2 pt-1 sm:grid-cols-3">
+
+                {retrieveRes.warnings.length > 0 && (
+                  <AlertBanner tone="amber" title="检索提示" issues={retrieveRes.warnings} />
+                )}
+
+                {retrieveRes.blocked_assets.length > 0 && (
+                  <AlertBanner
+                    tone="rose"
+                    title="已隔离漂移资产"
+                    issues={retrieveRes.blocked_assets.map(
+                      (b) =>
+                        `[${String(b.asset_type)}] ${String(b.asset_key)}：${String(b.detail ?? b.drift_kind ?? "")}`,
+                    )}
+                  />
+                )}
+
+                {retrieveRes.clarification_candidates.length > 0 && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5">
+                    <div className="font-semibold text-amber-900">候选模块（请先明确归属模块）</div>
+                    <ul className="mt-1 space-y-0.5 text-amber-800">
+                      {retrieveRes.clarification_candidates.map((c) => (
+                        <li key={c.domain_code}>
+                          · {c.name} ({c.domain_code}) · 相关度 {c.score.toFixed(3)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="grid gap-3 pt-1 sm:grid-cols-2 lg:grid-cols-3">
                   <div>
                     <div className="font-semibold text-slate-700">命中指标 ({retrieveRes.metrics.length})</div>
                     <ul className="mt-1 space-y-0.5 text-slate-600">
@@ -638,19 +667,63 @@ export function PublishPage() {
                     <div className="font-semibold text-slate-700">命中数据表 ({retrieveRes.tables.length})</div>
                     <ul className="mt-1 space-y-0.5 text-slate-600">
                       {retrieveRes.tables.map((t, i) => (
-                        <li key={i}>· {String(t.table.name)}</li>
+                        <li key={i}>
+                          · {String(t.table.name)}
+                          {t.table.table_fqn ? ` (${String(t.table.table_fqn)})` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <div className="font-semibold text-slate-700">命中规则 ({retrieveRes.rules.length})</div>
+                    <ul className="mt-1 space-y-1 text-slate-600">
+                      {retrieveRes.rules.map((r, i) => (
+                        <li key={i}>
+                          <div>· {String(r.name)} ({String(r.code)})</div>
+                          {r.description ? (
+                            <div className="line-clamp-2 pl-2 text-[11px] text-slate-500">
+                              {String(r.description)}
+                            </div>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <div className="font-semibold text-slate-700">局部关联边 ({retrieveRes.joins.length})</div>
+                    <ul className="mt-1 space-y-1 text-slate-600">
+                      {retrieveRes.joins.map((j, i) => (
+                        <li key={i}>
+                          <div className="break-all">
+                            · {String(j.left_table_ref)} → {String(j.right_table_ref)} (
+                            {String(j.cardinality)})
+                          </div>
+                          {j.note ? (
+                            <div className="pl-2 text-[11px] text-slate-500">{String(j.note)}</div>
+                          ) : null}
+                        </li>
                       ))}
                     </ul>
                   </div>
                   <div>
                     <div className="font-semibold text-slate-700">
-                      局部关联边 ({retrieveRes.joins.length}) / 编码 ({retrieveRes.value_anchors.length})
+                      命中编码字典 ({retrieveRes.value_anchors.length})
                     </div>
                     <ul className="mt-1 space-y-0.5 text-slate-600">
                       {retrieveRes.value_anchors.map((a, i) => (
                         <li key={i}>
                           · {String(a.label)} → {String(a.column_name)}={String(a.raw_value)}
                         </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <div className="font-semibold text-slate-700">
+                      命中黄金案例 ({retrieveRes.verified_queries.length})
+                    </div>
+                    <ul className="mt-1 space-y-0.5 text-slate-600">
+                      {retrieveRes.verified_queries.map((q, i) => (
+                        <li key={i}>· {String(q.question)} ({String(q.code)})</li>
                       ))}
                     </ul>
                   </div>

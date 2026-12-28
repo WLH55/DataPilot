@@ -282,14 +282,16 @@ class OpenAIEmbeddingClient:
         ordered: list[Any | None] = [None] * len(batch)
         for item in data:
             raw_idx = getattr(item, "index", None)
+            # Proto3 JSON gateways (e.g. Google Gemini OpenAI-compat) omit default index=0.
+            idx = 0 if raw_idx is None else raw_idx
             if (
-                isinstance(raw_idx, bool)
-                or not isinstance(raw_idx, int)
-                or not (0 <= raw_idx < len(batch))
-                or ordered[raw_idx] is not None
+                isinstance(idx, bool)
+                or not isinstance(idx, int)
+                or not (0 <= idx < len(batch))
+                or ordered[idx] is not None
             ):
                 raise EmbeddingError(f"Embedding 返回索引异常: {raw_idx!r}")
-            ordered[raw_idx] = item
+            ordered[idx] = item
 
         vectors: list[list[float]] = []
         for item in ordered:

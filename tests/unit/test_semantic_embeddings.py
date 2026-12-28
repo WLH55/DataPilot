@@ -501,7 +501,7 @@ async def test_openai_embedding_client_batching_ordering_and_validation() -> Non
     assert "sk+secret/key" not in str(html_exc.value)
     assert "sk%2Bsecret%2Fkey" not in str(html_exc.value)
 
-    # Reject string data, None index, and bool index without raising TypeError.
+    # Reject string data and bool index without raising TypeError.
     class _MalformedResponseAPI:
         def __init__(self, payload: Any) -> None:
             self._payload = payload
@@ -511,12 +511,6 @@ async def test_openai_embedding_client_batching_ordering_and_validation() -> Non
 
     for bad_payload in (
         SimpleNamespace(data="<html>200</html>"),
-        SimpleNamespace(
-            data=[
-                SimpleNamespace(index=None, embedding=_deterministic_vector("a")),
-                SimpleNamespace(index=None, embedding=_deterministic_vector("b")),
-            ]
-        ),
         SimpleNamespace(
             data=[
                 SimpleNamespace(index=False, embedding=_deterministic_vector("a")),
@@ -530,6 +524,71 @@ async def test_openai_embedding_client_batching_ordering_and_validation() -> Non
         )
         with pytest.raises(EmbeddingError):
             await malformed_client.embed_texts(["a", "b"])
+
+
+async def test_openai_embedding_client_accepts_omitted_zero_index_proto3() -> None:
+    cfg = EmbeddingConfig(
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        api_key="sk-test-key",
+        model="gemini-embedding-001",
+        dimensions=1024,
+    )
+
+    class _PayloadAPI:
+        def __init__(self, payload: Any) -> None:
+            self._payload = payload
+
+        async def create(self, **_kwargs: Any) -> Any:
+            return self._payload
+
+    vec_a = _deterministic_vector("a", salt="gemini")
+    vec_b = _deterministic_vector("b", salt="gemini")
+
+    single = OpenAIEmbeddingClient(
+        cfg,
+        client=SimpleNamespace(
+            embeddings=_PayloadAPI(
+                SimpleNamespace(data=[SimpleNamespace(index=None, embedding=vec_a)])
+            )
+        ),
+    )
+    assert await single.embed_texts(["a"]) == [vec_a]
+
+    multi = OpenAIEmbeddingClient(
+        cfg,
+        client=SimpleNamespace(
+            embeddings=_PayloadAPI(
+                SimpleNamespace(
+                    data=[
+                        SimpleNamespace(index=None, embedding=vec_a),
+                        SimpleNamespace(index=1, embedding=vec_b),
+                    ]
+                )
+            )
+        ),
+    )
+    assert await multi.embed_texts(["a", "b"]) == [vec_a, vec_b]
+
+    for dup_payload in (
+        SimpleNamespace(
+            data=[
+                SimpleNamespace(index=0, embedding=vec_a),
+                SimpleNamespace(index=None, embedding=vec_b),
+            ]
+        ),
+        SimpleNamespace(
+            data=[
+                SimpleNamespace(index=None, embedding=vec_a),
+                SimpleNamespace(index=None, embedding=vec_b),
+            ]
+        ),
+    ):
+        dup_client = OpenAIEmbeddingClient(
+            cfg,
+            client=SimpleNamespace(embeddings=_PayloadAPI(dup_payload)),
+        )
+        with pytest.raises(EmbeddingError, match="索引异常"):
+            await dup_client.embed_texts(["a", "b"])
 
 
 # ---------------------------------------------------------------------------
