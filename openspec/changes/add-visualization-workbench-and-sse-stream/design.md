@@ -81,6 +81,7 @@ Stage 2 (Integration & End-to-End Verification)
   - `count` / `integer` / `int`: integer with thousands separator (`8900 -> "8,900"`).
   - Any other custom unit (e.g., `multiplier`, `micro_usd`, `null`): plain formatted number, with unit displayed in table header / axis title parentheses.
 - Clean `evals/semantic_packs/investment_analysis.yaml` from Chinese units (`美元`, `次`, `人`, `倍率`, `微元`, `次/人`) to canonical codes (`USD`, `count`, `multiplier`, `micro_usd`, `count_per_user`) and verify all pack/translator/eval tests stay green.
+- To lower authoring friction for business analysts without adding Chinese unit aliases to formatting code, governance forms (`TablesPage` and `MetricsPage`) use a shared Chinese-labeled `UnitSelector` with live formatted previews (saving canonical English codes) and preserve `ColumnAsset.data_type` on column edits; pre-publish linting (`linter.py`) emits a non-blocking `nonstandard_unit_label` warning whenever a column or metric contains Chinese unit text.
 
 ### Decision 3: Pure-Data `ChartSpec` / `ReportBlock` & Batch `render_report_block`
 - Defined in `src/datapilot/core/visualization.py` (re-exported from `datapilot.core`, Pydantic v2 `ConfigDict(extra="forbid")`, zero JS, no `template_id`):

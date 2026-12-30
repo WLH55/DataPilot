@@ -513,3 +513,64 @@ def test_verified_query_unbound_table_emits_warning_only() -> None:
         i.code == "verified_query_table_out_of_domain" and i.asset_key == "realtime|vq_unsafe"
         for i in unsafe_report.warnings
     )
+
+
+def test_nonstandard_chinese_unit_labels_warn_without_blocking() -> None:
+    records = _healthy_records()
+    records.extend(
+        [
+            AssetRecord(
+                ColumnAsset(table_ref=T_ADS, column_name="c_usd", name="美元列", unit="美元")
+            ),
+            AssetRecord(
+                ColumnAsset(table_ref=T_ADS, column_name="c_micro", name="微元列", unit="微元")
+            ),
+            AssetRecord(
+                ColumnAsset(table_ref=T_ADS, column_name="c_mult", name="倍率列", unit="multiplier")
+            ),
+            AssetRecord(
+                SingleMetricAsset(
+                    domain_code="realtime",
+                    code="m_cny",
+                    name="人民币花费",
+                    unit="人民币",
+                    additivity="additive",
+                    routes=[MetricRoute(table_ref=T_ADS, expression="SUM(cost_micros)")],
+                )
+            ),
+            AssetRecord(
+                SingleMetricAsset(
+                    domain_code="realtime",
+                    code="m_pct",
+                    name="中文百分比指标",
+                    unit="百分比",
+                    additivity="non_additive",
+                    routes=[MetricRoute(table_ref=T_ADS, expression="SUM(cost_micros)")],
+                )
+            ),
+            AssetRecord(
+                SingleMetricAsset(
+                    domain_code="realtime",
+                    code="m_cnt",
+                    name="中文计数指标",
+                    unit="次",
+                    additivity="additive",
+                    routes=[MetricRoute(table_ref=T_ADS, expression="COUNT(1)")],
+                )
+            ),
+        ]
+    )
+    report = lint_domain_records("realtime", records)
+    assert report.ok
+    assert not report.has_errors
+    unit_warnings = [i for i in report.warnings if i.code == "nonstandard_unit_label"]
+    assert len(unit_warnings) == 5
+    assert all(i.category == "privacy_and_unit" for i in unit_warnings)
+    warn_by_key = {i.asset_key: i.message for i in unit_warnings}
+    assert "USD" in warn_by_key[f"{T_ADS}|c_usd"]
+    assert "英文国际标准码" in warn_by_key[f"{T_ADS}|c_micro"]
+    assert "CNY" in warn_by_key["realtime|m_cny"]
+    assert "ratio_0_1" in warn_by_key["realtime|m_pct"]
+    assert "count" in warn_by_key["realtime|m_cnt"]
+    assert f"{T_ADS}|c_mult" not in warn_by_key
+    assert "realtime|ad_spend" not in warn_by_key

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, DownloadCloud, Link2, Plus, RefreshCw } from "lucide-react";
 import { ImpactModal } from "@/components/ImpactModal";
 import { useGovernance } from "@/components/Layout";
+import { UnitSelector } from "@/components/UnitSelector";
 import {
   Badge,
   Button,
@@ -215,6 +216,7 @@ export function TablesPage() {
         additivity: cAdditivity || null,
         privacy: cPrivacy,
         rls_dimension: cRls.trim() || null,
+        data_type: editingCol.content.data_type ?? null,
       });
     },
     onSuccess: () => {
@@ -711,8 +713,8 @@ export function TablesPage() {
             <FieldLabel label="中文业务名 *">
               <Input value={cName} onChange={(e) => setCName(e.target.value)} />
             </FieldLabel>
-            <FieldLabel label="单位 unit" hint="USD / % / ratio_0_1 / count">
-              <Input value={cUnit} onChange={(e) => setCUnit(e.target.value)} />
+            <FieldLabel label="单位 unit" hint="界面选中文，底层存国际标准码">
+              <UnitSelector value={cUnit} onChange={setCUnit} />
             </FieldLabel>
             <FieldLabel label="汇总可加性">
               <Select value={cAdditivity} onChange={(e) => setCAdditivity(e.target.value)}>

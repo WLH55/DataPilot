@@ -177,6 +177,55 @@ function formatCompactMagnitude(absVal: number): string {
   return formatNumberTrimmed(absVal, 2);
 }
 
+export interface UnitPreset {
+  value: string;
+  label: string;
+  sample: number;
+  note: string;
+}
+
+export const UNIT_PRESETS: readonly UnitPreset[] = [
+  { value: "", label: "无 / 留空", sample: 1234.56, note: "普通数值" },
+  { value: "USD", label: "美元 ($ · USD)", sample: 12345.67, note: "美元货币格式" },
+  { value: "CNY", label: "人民币 (¥ · CNY)", sample: 88.5, note: "人民币货币格式" },
+  { value: "EUR", label: "欧元 (€ · EUR)", sample: 100, note: "欧元货币格式" },
+  { value: "GBP", label: "英镑 (£ · GBP)", sample: 100, note: "英镑货币格式" },
+  { value: "JPY", label: "日元 (¥ · JPY)", sample: 1000, note: "日元货币格式" },
+  {
+    value: "%",
+    label: "百分比·原值已乘100 (%)",
+    sample: 44.68,
+    note: "原值直接加 %，不再 ×100",
+  },
+  {
+    value: "ratio_0_1",
+    label: "小数比率·自动×100 (ratio_0_1)",
+    sample: 0.4468,
+    note: "原值自动 ×100 再加 %",
+  },
+  {
+    value: "count",
+    label: "计数·整数千分位 (count)",
+    sample: 8900,
+    note: "千分位整数",
+  },
+];
+
+export function isPresetUnit(unit: string): boolean {
+  const cleaned = unit.trim();
+  return UNIT_PRESETS.some((preset) => preset.value === cleaned);
+}
+
+export function resolveUnitPreview(unit: string): string {
+  const cleaned = unit.trim();
+  const preset = UNIT_PRESETS.find((item) => item.value === cleaned);
+  if (preset) {
+    return `显示预览：${preset.sample} → ${formatValue(preset.sample, preset.value)}（${preset.note}）`;
+  }
+  const formatted = formatValue(1.35, cleaned);
+  return `显示预览：1.35 → ${formatted}（单位 "${cleaned}" 自动挂到表头/坐标轴括号）`;
+}
+
 export function formatCompactAxisValue(value: unknown, unit?: string | null): string {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return "";

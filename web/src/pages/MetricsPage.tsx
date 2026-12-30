@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Flame, Plus, Trash2 } from "lucide-react";
 import { ImpactModal } from "@/components/ImpactModal";
 import { useGovernance } from "@/components/Layout";
+import { UnitSelector } from "@/components/UnitSelector";
 import {
   Badge,
   Button,
@@ -382,8 +383,8 @@ export function MetricsPage() {
                 <option value="non_additive">比率/均值/UV 不可直接累加 (non_additive)</option>
               </Select>
             </FieldLabel>
-            <FieldLabel label="单位 unit" hint="USD / % / ratio_0_1 / count">
-              <Input value={unit} onChange={(e) => setUnit(e.target.value)} />
+            <FieldLabel label="单位 unit" hint="界面选中文，底层存国际标准码">
+              <UnitSelector value={unit} onChange={setUnit} />
             </FieldLabel>
             <FieldLabel label="同义词（逗号分隔）">
               <Input value={synonyms} onChange={(e) => setSynonyms(e.target.value)} placeholder="花费, 买量成本" />

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { formatCompactAxisValue, formatHeaderLabel, formatValue, lookupValueLabel } from "./format";
+import {
+  formatCompactAxisValue,
+  formatHeaderLabel,
+  formatValue,
+  isPresetUnit,
+  lookupValueLabel,
+  resolveUnitPreview,
+} from "./format";
 
 describe("formatValue (canonical English international units)", () => {
   it("prioritizes value_labels lookup before numeric formatting including integer-normalized floats", () => {
@@ -63,5 +70,25 @@ describe("formatValue (canonical English international units)", () => {
     expect(formatCompactAxisValue(0.4468, "ratio_0_1")).toBe("44.7%");
     expect(formatCompactAxisValue(8900, "count")).toBe("8.9K");
     expect(formatCompactAxisValue(850, "count")).toBe("850");
+  });
+
+  it("identifies preset units and renders live Chinese previews", () => {
+    expect(isPresetUnit("")).toBe(true);
+    expect(isPresetUnit("USD")).toBe(true);
+    expect(isPresetUnit("CNY")).toBe(true);
+    expect(isPresetUnit("%")).toBe(true);
+    expect(isPresetUnit("ratio_0_1")).toBe(true);
+    expect(isPresetUnit("count")).toBe(true);
+    expect(isPresetUnit("multiplier")).toBe(false);
+
+    expect(resolveUnitPreview("")).toBe("显示预览：1234.56 → 1,234.56（普通数值）");
+    expect(resolveUnitPreview("USD")).toContain("12345.67 → $12,345.67");
+    expect(resolveUnitPreview("CNY")).toContain("88.5 → ¥88.50");
+    expect(resolveUnitPreview("%")).toContain("44.68 → 44.68%");
+    expect(resolveUnitPreview("ratio_0_1")).toContain("0.4468 → 44.68%");
+    expect(resolveUnitPreview("count")).toContain("8900 → 8,900");
+    expect(resolveUnitPreview("multiplier")).toBe(
+      '显示预览：1.35 → 1.35（单位 "multiplier" 自动挂到表头/坐标轴括号）',
+    );
   });
 });

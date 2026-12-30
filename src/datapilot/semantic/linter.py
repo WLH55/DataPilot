@@ -72,6 +72,26 @@ _DANGEROUS_FUNCTIONS = frozenset(
     }
 )
 _RESTRICTED_PRIVACY = frozenset({"pii", "confidential"})
+_NONSTANDARD_UNIT_SUGGESTIONS: dict[str, str] = {
+    "美元": "'USD'",
+    "美金": "'USD'",
+    "刀": "'USD'",
+    "人民币": "'CNY'",
+    "元": "'CNY'",
+    "块": "'CNY'",
+    "欧元": "'EUR'",
+    "英镑": "'GBP'",
+    "日元": "'JPY'",
+    "百分比": "'%'（若原值已乘100）或 'ratio_0_1'（若原值为0~1小数）",
+    "百分数": "'%'（若原值已乘100）或 'ratio_0_1'（若原值为0~1小数）",
+    "百分率": "'%'（若原值已乘100）或 'ratio_0_1'（若原值为0~1小数）",
+    "次": "'count'",
+    "人": "'count'",
+    "个": "'count'",
+    "条": "'count'",
+    "单": "'count'",
+    "笔": "'count'",
+}
 _DISALLOWED_EXPR_CLAUSES = (
     "with_",
     "from_",
@@ -128,6 +148,53 @@ class LintReport:
 
 def _normalize_term(value: str) -> str:
     return " ".join(value.strip().split()).casefold()
+
+
+def _has_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def _check_nonstandard_unit(
+    asset_type: AssetType,
+    asset_key: str,
+    asset_label: str,
+    unit: str | None,
+    issues: list[LintIssue],
+) -> None:
+    if unit is None:
+        return
+    cleaned = unit.strip()
+    if not cleaned:
+        return
+    suggestion = _NONSTANDARD_UNIT_SUGGESTIONS.get(cleaned)
+    if suggestion is not None:
+        issues.append(
+            LintIssue(
+                severity="warning",
+                category="privacy_and_unit",
+                code="nonstandard_unit_label",
+                asset_type=asset_type,
+                asset_key=asset_key,
+                message=(
+                    f"{asset_label} {asset_key} 的 unit='{cleaned}' 不是国际标准码，"
+                    f"无法自动套用货币/百分比/千分位格式，建议改为 {suggestion}"
+                ),
+            )
+        )
+    elif _has_cjk(cleaned):
+        issues.append(
+            LintIssue(
+                severity="warning",
+                category="privacy_and_unit",
+                code="nonstandard_unit_label",
+                asset_type=asset_type,
+                asset_key=asset_key,
+                message=(
+                    f"{asset_label} {asset_key} 的 unit='{cleaned}' 含中文字符，"
+                    "建议改用英文国际标准码（如 USD / CNY / % / ratio_0_1 / count / multiplier）"
+                ),
+            )
+        )
 
 
 def _split_table_ref(table_ref: str) -> tuple[str | None, str]:
@@ -578,11 +645,11 @@ def lint_domain_records(domain_code: str, records: Sequence[AssetRecord]) -> Lin
         )
         _check_privacy_refs(AssetType.TABLE, t_ref, "default_filter", t_ref, default_filter_ast)
 
-    # Unit warning for conversion_hint columns
+    # Unit warnings for columns
     for col in columns:
+        col_key = compute_asset_key(col)
         if col.conversion_hint and col.conversion_hint.strip():
             if col.unit is None or not col.unit.strip():
-                col_key = compute_asset_key(col)
                 issues.append(
                     LintIssue(
                         severity="warning",
@@ -593,6 +660,7 @@ def lint_domain_records(domain_code: str, records: Sequence[AssetRecord]) -> Lin
                         message=f"字段 {col_key} 配置了 conversion_hint 但未填写 unit",
                     )
                 )
+        _check_nonstandard_unit(AssetType.COLUMN, col_key, "字段", col.unit, issues)
 
     # Reference & privacy checks for value anchors
     for va in value_anchors:
@@ -675,6 +743,8 @@ def lint_domain_records(domain_code: str, records: Sequence[AssetRecord]) -> Lin
                     message=f"指标 {m_key} 未填写 unit",
                 )
             )
+        else:
+            _check_nonstandard_unit(AssetType.METRIC, m_key, "指标", metric.unit, issues)
         if isinstance(metric, SingleMetricAsset):
             seen_route_tables: set[str] = set()
             for idx, route in enumerate(metric.routes):
