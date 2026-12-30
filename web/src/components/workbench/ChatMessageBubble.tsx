@@ -53,8 +53,17 @@ export function ChatMessageBubble({
         downloadCsv(`${objId}.csv`, frozen.columns, frozen.rows, frozen.value_labels);
         return;
       }
-      const resp = await api.getObjectRows(sessionId, objId, { offset: 0, limit: 1000 });
-      downloadCsv(`${objId}.csv`, resp.columns, resp.rows, resp.value_labels);
+      const PAGE_LIMIT = 500;
+      const first = await api.getObjectRows(sessionId, objId, { offset: 0, limit: PAGE_LIMIT });
+      const allRows = [...first.rows];
+      let offset = first.rows.length;
+      while (offset > 0 && allRows.length < first.total_rows) {
+        const next = await api.getObjectRows(sessionId, objId, { offset, limit: PAGE_LIMIT });
+        if (next.rows.length === 0) break;
+        allRows.push(...next.rows);
+        offset += next.rows.length;
+      }
+      downloadCsv(`${objId}.csv`, first.columns, allRows, first.value_labels);
     } catch (err) {
       if (err instanceof ApiError && (err.status === 410 || err.code === "DATA_OBJECT_EXPIRED")) {
         setExportError("该临时数据缓存已过期（DATA_OBJECT_EXPIRED），请重新查询。");
