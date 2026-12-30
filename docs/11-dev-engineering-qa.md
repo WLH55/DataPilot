@@ -384,5 +384,41 @@ WHERE status = 'incompatible';
   1. **预检 SQL 与拉数 SQL 分离**（[sql_guardrail.py](../src/datapilot/data/guardrails/sql_guardrail.py)、[executor.py](../src/datapilot/data/executor.py)）：在补人造 `LIMIT max_rows + 1` **之前**先把 RLS 改写后的“素颜 SQL”保存为 `GuardrailDecision.cost_check_sql` 喂给 `adapter.check_cost()`；通过成本预检后，`adapter.fetch_rows()` 才执行带 `LIMIT max_rows + 1` 的 `rewritten_sql`（用户/AI 自己写的较小 `LIMIT <= max_rows` 两条 SQL 均原样保留）。
   2. **无 `GROUP BY` 的纯聚合跳过多余 `LIMIT+1`**：如 `SELECT SUM(cost), COUNT(*) FROM ...` 不管底表多大，天生最多返回 **1 行**，永远不会撞 10,000 行天花板；加 `LIMIT 10001` 零防爆收益，反而会在真执行拉数时诱发 MySQL 8.2 选错索引变慢。代码识别单条 `SELECT` 无顶层 `GROUP BY` 且含非窗口、非子查询的顶层聚合函数时，两边均跳过人造 `LIMIT+1`（窗口函数 `SUM(...) OVER (...)` 和标量子查询仍正常加 `LIMIT+1`）；回归测试见 [test_safe_query_executor.py](../tests/unit/test_safe_query_executor.py)。
 
+---
+
+### Q31：流式推送有几种实现方式？SSE 的底层原理是什么？和 WebSocket 有什么区别？为什么 DataPilot 用 `fetch` + `ReadableStream` 而不是原生 `EventSource` 或 WebSocket？
+
+- **先看具体场景**：用户问“查 6 月美区每天花费和 6 日 ROI”，后端需执行 12 秒（`检索语义 1s → 查 MySQL 3s → 生成报告块 2s → 写结论并过 0-Token 核查 6s`）。普通 HTTP 请求只能让浏览器干转圈 12 秒；要让服务端“边算边播报”，常见有 **3 种实现路线**：
+  1. **短轮询（Short Polling）**：前端发请求拿到 `task_id` 后，定时器每隔 1 秒反复问 `GET /tasks/{id}`；缺点是大量空请求、状态有延迟，服务端还需维护额外任务进度表。
+  2. **HTTP 分块流式推送（SSE / NDJSON）**：客户端发**一条普通 HTTP 请求**，服务端回 HTTP `200` 但**不写 `Content-Length`**，开启 HTTP 原生分块传输（`Transfer-Encoding: chunked`）保持响应流不断开；后端每完成一步就往管道里写一段文本并立刻 `flush`，浏览器边收边渲染，全部结束后关闭连接。
+     - **SSE（`text/event-stream`）** 按固定事件文本帧分隔（如 `event: tool_result\ndata: {"rows": 7}\n\n`），支持 `event:` 分类与心跳注释 `: ping\n\n`；NDJSON（`application/x-ndjson`）则是每行一个裸 JSON，底层原理完全一致。
+  3. **WebSocket（`ws://` / `wss://`）**：先发一次带 `Upgrade: websocket` 的 HTTP 握手，把协议**永久升级**为独立的 TCP 全双工长连接，连接后双方随时可以双向并发互发文本或二进制帧。
+
+```text
+SSE (POST + ReadableStream，纯 HTTP 单向流):
+  Browser ---[1次 POST 提问 + Bearer Token]---> Server
+  Browser <--[event: tool_result 查出 7 行]----- Server   (单向持续往回推)
+  Browser <--[event: report_block 推图表块]----- Server
+  Browser <--[event: final 过核查后交付结论]---- Server
+  Browser <--[流关闭，本次 HTTP 结束]----------- Server
+
+WebSocket (ws:// 独立协议，全双工常驻连接):
+  Browser <==[HTTP Upgrade 升级专线]==========> Server
+  Browser ===[随时发消息/音频/协同编辑]========> Server
+  Browser <==[随时推消息/广播/状态]============ Server
+```
+
+| 对比维度 | SSE（`fetch` + `ReadableStream`） | WebSocket |
+| :--- | :--- | :--- |
+| **通信方向** | **单向**（一次请求发问题，服务端一路往回推） | **双向全双工**（双方随时并发互发） |
+| **协议与网关** | **纯 HTTP**，天然兼容现有 FastAPI 鉴权（`Authorization: Bearer`）、Nginx 与 `X-Request-ID` 追踪 | 独立协议，过网关/防火墙常需单独配升级头，心跳、断线重连、鉴权刷新与多机连接粘性均需自建 |
+| **适用场景** | AI 问数播报进度、流式响应、实时日志 | 实时聊天室、多人协同编辑、语音通话、高频撮合 |
+
+- **为什么 DataPilot 选 FastAPI 原生 `StreamingResponse` + 前端 `fetch` / `ReadableStream`，而不用原生 `EventSource` 或 WebSocket**：
+  1. 问数交互本质上是“1 次提问 → 单向播报进度与图表块 → 交付结论结束”（即便未来做 HITL 大纲确认，也是本轮流正常结束、用户点确认后再发下一条 `POST`），完全用不到 WebSocket 的双向全双工复杂度；
+  2. 浏览器原生 `new EventSource(url)` **只支持 `GET` 且不能带 `Authorization: Bearer` / `X-Actor` 自定义请求头**，因此前端统一用标准 `fetch()` 发 `POST /api/v1/agent/ask/stream` 并读 `response.body` 流解析 SSE，配合 `AbortController` 实现主动「停止」；
+  3. 后端直接用 FastAPI 原生 `StreamingResponse(media_type="text/event-stream")`（零新依赖，响应头固定 `Cache-Control: no-cache, no-transform` 与 `X-Accel-Buffering: no`，配 15 秒 `: ping\n\n` 心跳防代理断连；纯 ASGI 的 `RequestIdMiddleware` 不会缓冲流式响应）。
+
+
 
 

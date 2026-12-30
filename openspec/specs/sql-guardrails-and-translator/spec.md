@@ -18,7 +18,7 @@ Enforces engine-agnostic Gate 2 five-gate SQL AST hard guardrails (read-only/no-
 - **THEN** `rls_filters` 默认为空映射、`rls_bypass` 默认为 `False`，现有检索行为不受影响
 
 ### Requirement: Gate 2.1 — Read-only SQL syntax and star-projection prohibition
-系统 SHALL 使用 `sqlglot` 按目标方言解析待执行 SQL，仅放行单条只读 `SELECT` 或 `UNION` 查询；系统 MUST 拦截空 SQL、语法错误、多语句拼接、任意 DDL/DML 写操作、可执行注释（`/*!...*/`）、优化器 Hint（`/*+...*/`）、危险系统函数（如 `SLEEP`、`BENCHMARK`、`LOAD_FILE`、`SYS_EXEC` 等）、表值函数、未授权外部联邦 Catalog（默认开启拦截）以及任意 `SELECT *` / `SELECT alias.*` 投影（保留 `COUNT(*)` 等聚合星号），并返回明确可读的拦截原因。
+系统 SHALL 使用 `sqlglot` 按目标方言解析待执行 SQL，仅放行单条只读 `SELECT` 或 `UNION` 查询；系统 MUST 拦截空 SQL、语法错误、多语句拼接、任意 DDL/DML、可执行注释、优化器 Hint、危险系统函数、表值函数、未授权外部 Catalog、任意 `SELECT *`/`alias.*`（保留 `COUNT(*)`），以及零业务表或零业务列读取的纯常量/`SELECT NULL` 伪造查询（外层投影至少引用一个真实物理列或 `COUNT(*)`）。
 
 #### Scenario: 拦截写操作、多语句与危险函数
 - **WHEN** 输入包含 `DELETE FROM ...`、`SELECT 1; DROP TABLE ...`、可执行注释 `/*!50000 ...*/` 或 `SELECT SLEEP(10)`
@@ -27,6 +27,10 @@ Enforces engine-agnostic Gate 2 five-gate SQL AST hard guardrails (read-only/no-
 #### Scenario: 禁止 SELECT * 但放行 COUNT(*)
 - **WHEN** 分别提交 `SELECT * FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26'`、`SELECT a.* FROM tianji_bi.ads_daily a WHERE a.stat_date = '2026-12-26'` 与 `SELECT COUNT(*) AS cnt FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26'`
 - **THEN** 前两条因包含通配列投影被拦截并提示显式写出列名，第三条 `COUNT(*)` 正常通过第 1 闸
+
+#### Scenario: 拦截零业务列读取的 SELECT NULL 或纯常量伪造查询
+- **WHEN** 提交 `SELECT NULL AS total_cost`、`SELECT 9999999 AS profit` 或 `SELECT 0 AS total_cost FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' LIMIT 1`
+- **THEN** 护栏直接拦截并提示数仓查询必须真实读取业务表物理列或 `COUNT(*)`，防止伪造合法数据对象
 
 ### Requirement: Gate 2.2 — View whitelist, column blocklist, logical view expansion, and Fail-Closed RLS wrapping
 系统 SHALL 强制所有查询引用的物理表或逻辑视图均存在于当前 `GuardrailContext` 视野白名单内且未被漂移阻断（`Not-in-View`）；严禁 `pii` 列、未授权 `confidential` 列、未授权 `masked` 列、漂移阻断列以及未在允许列清单内的列出现在 `SELECT`/`WHERE`/`GROUP BY`/`HAVING`/`ORDER BY`/`ON`/子查询等任意位置。对配置了 `rls_dimension` 列的表，系统 MUST 严格执行 **Fail-Closed**：当 `rls_bypass=False` 且 `rls_filters` 中缺失该维度或对应取值列表为空时直接拦截报错；授权有效时，系统 MUST 将 AST 中每一处物理表或逻辑视图（`view_sql`）整节点替换为纯净安全内联子查询 `(SELECT <允许列> FROM <原表或(view_sql)> WHERE <裸列RLS条件>) AS <alias>`，从根源上免疫 `OR 1=1`、CTE、`UNION ALL` 与 `LEFT JOIN` 行权限绕过。
@@ -104,13 +108,7 @@ Enforces engine-agnostic Gate 2 five-gate SQL AST hard guardrails (read-only/no-
 - **THEN** `src/datapilot/data/guardrails/` 零违规通过全部导入白名单与引擎分支检查
 
 ### Requirement: Gate 3 — Post-execution masking, deterministic Chinese front-of-house translator, freshness notices, and empty-result suggestions
-系统 SHALL 对数仓返回的查询结果执行确定性后置处理并输出结构化 `GuardedQueryResult`：
-- **脱敏列原地打码**：所有血缘涉及 `privacy == "masked"` 列的输出值（即使经过别名重命名或字符串函数包装）MUST 在进入结果前原地打码（手机号/长数字保留前 3 后 4 如 `138****5678`、邮箱保留首字符与域名如 `a***@xx.com`、普通短文本保留首尾打星），`rows` 与 `display_rows` 均严禁出现原始明文；
-- **双轨输出与三层列说明书**：同时产出 `rows`（脱敏后原始精确值，供图表与二次计算）与 `display_rows`（结合极简编码字典与 `unit` 规则的中文格式化展示值，供表格与 AI 直接引用），并按「① 官方指标代号 → ② AST 原物理列回溯 → ③ 临时探索衍生列」三层顺序为每列产出 `ColumnDisplayMeta`（中文展示名、单位、来源、单列绿/黄标、`additivity` 三态可加性）；通用行业英文缩写（如 `ROAS`、`CTR`、`CPI`、`CPC`、`LTV`、`CPM`）作为探索衍生列时 MUST 直接放行并打黄标，严禁报错拦截；
-- **`additivity` 四层确定性透传**：`ColumnDisplayMeta.additivity` MUST 按「① 官方指标 `metric.additivity` → ② 物理列 `col_asset.additivity` → ③ SQL AST 表达式静态推断（除法 `/`、`AVG()`、`COUNT(DISTINCT)` 标 `non_additive`；纯 `SUM(additive)` 或 `COUNT(*)` 标 `additive`；穿透 `ROUND`/`COALESCE`/CTE/`UNION` 保守合并）→ ④ 无法静态判定的复杂表达式保守标 `None`」顺序填充，严禁靠猜测列名决定可加性；
-- **全局绿/黄双标**：无探索连表且无探索衍生列时整体 `lane = "green"`，否则整体 `lane = "yellow"` 并汇总 `yellow_reasons`；
-- **水位线与回溯稳定期提醒**：依据 SQL 查询日期范围对照涉及表的 `watermark_date` 与 `lookback_days`，自动生成 `freshness_notices`（查询超水位线或落入回溯稳定期）；
-- **0 行结果拼写建议**：当 `rows` 为空时，基于 SQL `WHERE` 中的字符串字面量条件与对应列的 `ValueAnchorAsset` 编码/俗称字典，使用标准库 `difflib` 输出 `empty_result_suggestions`。
+系统 SHALL 对数仓返回结果执行后置处理并输出 `GuardedQueryResult`：所有血缘涉 `masked` 列原地打码，严禁在 `rows`、`display_rows` 或落盘数据中出现明文；按三层顺序产出 `ColumnDisplayMeta` 及四层确定性 `additivity`；懒格式化前 N 行 `display_rows` 预览（默认 40 行）；生成水位线/回溯期提醒；当结果为空行或**无 `GROUP BY` 的纯聚合全空（单行全 `NULL`/`COUNT=0`）**时，基于离线 `ValueAnchorAsset` 输出 `difflib` 建议，且保持 `status="ok"` 不强制重试。
 
 #### Scenario: masked 列即使重命名或包裹函数也绝不泄露明文
 - **WHEN** SQL 查询 `contact_phone AS tel` 与 `LOWER(contact_email) AS email_l`，底层原始值为 `"13812345678"` 与 `"Alice@Example.com"`
@@ -132,8 +130,12 @@ Enforces engine-agnostic Gate 2 five-gate SQL AST hard guardrails (read-only/no-
 - **WHEN** 查询条件写 `WHERE country_code = 'USA'` 且返回 0 行，`country_code` 已登记编码 `raw_value='US', label='美国', synonyms=['美区']`
 - **THEN** `empty_result_suggestions` 提示相近已登记编码 `'US'`（美国）
 
+#### Scenario: 纯聚合单行全 NULL 结果触发离线编码词典拼写建议
+- **WHEN** 查询条件写 `WHERE country_code = 'USA'` 并执行 `SELECT SUM(cost) AS total_cost FROM ...`（无 `GROUP BY`，返回 1 行 `[{"total_cost": None}]`），且 `country_code` 已登记 `'US'`（美国）
+- **THEN** 返回 `status = "ok"` 且 `empty_result_suggestions` 提示相近已登记编码 `'US'`（美国），不强制扣重试次数
+
 ### Requirement: End-to-end SafeQueryExecutor orchestration and schema-drift signaling
-系统 SHALL 在 `src/datapilot/data/executor.py` 提供 `SafeQueryExecutor`，串行编排「关口 2 AST 4 闸 → `adapter.check_cost()` 第 5 闸 → `adapter.fetch_rows()` 只读执行 → 关口 3 脱敏与前厅翻译」，完整输出包含 `original_sql`、`rewritten_sql`、拦截或成本详情、结果数据与翻译元信息的 `GuardedQueryResult`。若任一前置护栏拦截，MUST 零次访问数仓；若实库执行抛出 `Unknown column` / `Table doesn't exist` 等结构漂移类数据库错误，MUST 返回失败结果并置 `schema_drift_suspected = True` 及受影响表列表，便于上层联动 Spec 2-B 即时漂移复核。
+系统 SHALL 在 `SafeQueryExecutor` 中编排「关口 2 AST → `adapter.check_cost()` → 只读拉数 → 关口 3 脱敏与翻译」。单次拉数上限默认可配至 `10,000` 行（`DATAPILOT_MAX_QUERY_ROWS`）：若顶层 SQL 无 `LIMIT` 或 `LIMIT > max_rows`，AST 自动改写为 `LIMIT max_rows + 1` 试探并在拿到第 `max_rows + 1` 行时丢弃该行并置 `is_truncated = True`（`status="ok"`）；若原 SQL 写了 `LIMIT <= max_rows`，原样保留且 `is_truncated = False`。同时，传给 `adapter.check_cost()` 的 `cost_check_sql` MUST 在注入人造 `LIMIT max_rows + 1` 之前生成，且对无顶层 `GROUP BY`、含顶层非窗口/非子查询聚合函数的单条纯聚合 `SELECT` 查询，MUST 在 `cost_check_sql` 与 `rewritten_sql` 两边均跳过多余的人造 `LIMIT max_rows + 1`。护栏拦截时零查库；遇结构漂移报错置 `schema_drift_suspected = True`。
 
 #### Scenario: 护栏拦截时零数仓调用
 - **WHEN** 向 `SafeQueryExecutor.execute()` 提交违反只读、权限、分区或防翻倍规则的 SQL
@@ -142,3 +144,11 @@ Enforces engine-agnostic Gate 2 five-gate SQL AST hard guardrails (read-only/no-
 #### Scenario: 实库撞到 Unknown column 时标注结构漂移信号
 - **WHEN** 护栏通过但实库执行抛出 MySQL/Doris 错误码 `1054`（Unknown column）
 - **THEN** 返回 `status = "execution_error"`、`schema_drift_suspected = True` 与本次引用的 `table_refs`，且不崩溃吞异常
+
+#### Scenario: 超上限结果通过 LIMIT max_rows+1 精准标记截断而小 LIMIT 保持完整
+- **WHEN** 配置 `max_rows = 100`，分别执行（1）无 `LIMIT` 且实际匹配 150 行的 SQL；（2）显式带 `LIMIT 20` 且实际匹配 150 行的 SQL
+- **THEN** （1）在数据库侧按 `LIMIT 101` 执行，最终返回 100 行且 `is_truncated = True`、`status = "ok"`；（2）按原 `LIMIT 20` 执行，返回 20 行且 `is_truncated = False`
+
+#### Scenario: EXPLAIN 成本预检隔离人造 LIMIT+1 且无 GROUP BY 纯聚合跳过多余 LIMIT+1
+- **WHEN** 配置 `max_rows = 100`，分别执行（1）无 `LIMIT` 的普通明细查询；（2）无 `GROUP BY` 的纯聚合查询 `SELECT SUM(cost_micros) AS total_cost FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26'`
+- **THEN** （1）`adapter.check_cost()` 收到不含人造 `LIMIT 101` 的 `cost_check_sql`，`adapter.fetch_rows()` 收到带 `LIMIT 101` 的 `rewritten_sql`；（2）`adapter.check_cost()` 与 `adapter.fetch_rows()` 均不附加多余的 `LIMIT 101`，避免触发数据库 `LIMIT` 优化器误选低效索引

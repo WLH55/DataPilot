@@ -1,6 +1,6 @@
 # DataPilot Agent 问数与分析层总体设计定稿与核心 Q&A
 
-> **文档定位**：承接 [06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md)、[08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md)、[10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md) 与多轮第一性原理架构对齐（`/opsx-explore grill-me`），完整沉淀 DataPilot **Agent 问数与分析层（Layer 3）与实库评测执行器（Layer 5）的 4 阶段总体设计、8 项核心架构拍板（D1–D8）、核心设计 Q&A（Q1–Q27）及分步 OpenSpec 实施路线图**。  
+> **文档定位**：承接 [06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md)、[08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md)、[10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md) 与多轮第一性原理架构对齐（`/opsx-explore grill-me`），完整沉淀 DataPilot **Agent 问数与分析层（Layer 3）与实库评测执行器（Layer 5）的 4 阶段总体设计、8 项核心架构拍板（D1–D8）、核心设计 Q&A（Q1–Q30）及分步 OpenSpec 实施路线图**。  
 > **状态**：总体设计定稿（D1–D8 已全部达成共识，后续按 **Spec A -> Spec D** 递增实施；涉及数据库/代码语法的补充问答见 [11-dev-engineering-qa.md](./11-dev-engineering-qa.md)）。  
 > **关联文档**：[06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md) · [08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md) · [10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md) · [11-dev-engineering-qa.md](./11-dev-engineering-qa.md)
 
@@ -28,7 +28,7 @@
 
 | 编号 | 决策主题 | 已拍板结论 |
 | :---: | :--- | :--- |
-| **D1** | **总节奏与分期** | 拆 4 个递增 Spec 顺序落地：**Spec A**（Fast Path 最小问数闭环 + 44 题评测器）-> **Spec B**（Parquet 外置 + 瞬时 `:memory:` DuckDB + 空结果三级探针 + PG 多轮与血缘）-> **Spec C**（纯数据 `ChartSpec` + `skills/` 图表/分析模板 + Web 双栏工作台 SSE & 0ms 切图）-> **Spec D**（`DeepPolicy` 深度报告 + HITL 大纲确认 + 独立 `Self-Judge` + 可插拔 `IntentRouter`/Jev + 问数审计与反馈回流） |
+| **D1** | **总节奏与分期** | 拆 4 个递增 Spec 顺序落地：**Spec A**（Fast Path 最小问数闭环 + 44 题评测器）-> **Spec B**（Parquet 外置 + 瞬时 `:memory:` DuckDB + PG 多轮与血缘）-> **Spec C**（纯数据 `ChartSpec`/`ReportBlock` + Layer 1 物理列类型透传与国际标准单位 + 按需展开 Web 问数工作台、SSE 步骤流式、全量报告定格与 0ms 切图；`skills/` 暂缓待真实复用场景）-> **Spec D**（`DeepPolicy` 深度报告 + HITL 大纲确认 + 独立 `Self-Judge` + 可插拔 `IntentRouter`/Jev + 问数审计与反馈回流） |
 | **D2** | **编排内核** | 全程**极简自研异步循环**（不引入 LangGraph），透明 PG 状态表承载多轮与长时暂停恢复，内置 `reconcile_dangling_tool_calls()` 悬挂工具 `interrupted` 归一防 HTTP 400 |
 | **D3** | **对话模型网关** | 统一 OpenAI 兼容薄网关（复用 `AsyncOpenAI`）+ 环境变量驱动 `ModelRouter`；日常只需配一套主模型（默认承担 `reasoning`），未单配 `FAST` / `JUDGE` 时自动回落主模型；内置 429/5xx 指数退避重试、Key 脱敏与厂商小差异清洗 |
 | **D4** | **检索与工具箱** | **纯工具驱动 Agentic RAG**（主大脑自主决定检索时机与搜索词）；Spec A 首批 4 个只读原子工具（`retrieve_context` / `expand_table` / `find_join_paths` / `run_warehouse_sql`），视野白名单（`GuardrailContext`）增量合并；Spec D 预留可插拔 `IntentRouter` 接口（可零改动挂接 Jev 等决策模型） |
@@ -285,12 +285,12 @@ uv run python -m datapilot.evals run --split heldout_golden
 | :--- | :--- | :--- | :--- |
 | **Spec A（第一刀）** | Fast Path 最小问数闭环 + 44 题实库跑分器 | • `core/`：`DataObjectMeta`、`AgentEvent`、`SessionStore` 协议<br>• `llm/`：OpenAI 兼容对话客户端 + `ModelRouter`<br>• `data/guardrails/`：`ColumnDisplayMeta.additivity` 4 层透传<br>• `agent/`：极简异步循环、`reconcile_dangling_tool_calls()`、5 类硬刹车、~60% 旧工具输出折叠、首批 4 工具、0-Token `answer_numbers`<br>• 入口：`uv run datapilot ask` + 薄同步 API `POST /api/v1/agent/ask`<br>• `evals/`：CLI 评测器 + `pytest -m eval` + `.eval_runs/` 账本与 5% 门禁 | `verify.py` 全绿；44 题评测跑出真实基线；L2/Retrieval/0-Token 100%；`dev_tuning >= 85%~90%`、`heldout_golden >= 80%` |
 | **Spec B** | Parquet 外置 + 瞬时 DuckDB + 多轮血缘 | • 数仓拉数可配上限（默认 `10,000` 行）+ 顶层 AST `LIMIT+1` 截断探测 + 懒格式化前 40 行预览<br>• Gate 2.1 反 `SELECT NULL`/纯常量拦截 + Gate 3 无 `GROUP BY` 纯聚合空结果（全 `NULL`/`COUNT=0`）离线字典提示<br>• 可插拔 `ParquetStore`（本地不可变 Zstd Parquet + 原子 `.tmp` 落盘 + 路径防穿越 + 24h TTL / 自然日 / 水位线直接失效清理）<br>• 瞬时 `:memory:` DuckDB 沙箱（`run_duckdb_sql`）+ 4 道专属护栏 + `columns` 三层血缘继承（含第 2 层别名防绿标洗白）<br>• PG 3 表 `SessionStore`（`rev_0006`，乐观锁 + `actor` 归属 + `AccessScope` 指纹 + 历史 Parquet 按需懒加载）+ ~80% 第 2 级 `Fast` 滚动总结压缩 + 只读会话查询接口 `GET /api/v1/agent/sessions/{session_id}` | 跨源/双事实表 DuckDB 二次计算全通；多轮追问免重查数仓复用上游 Parquet；`dev_tuning` 24 题回归 `broke == 0` |
-| **Spec C** | 可视化技能库 + Web 双栏问数工作台 | • 纯数据 `ChartSpec` 契约 + `skills/` 出厂图表模板与分析 SOP（含 PG 热叠加）<br>• `load_skill` / `render_report_block` 工具<br>• `POST /api/v1/agent/ask/stream` SSE 流式推送<br>• Web 双栏工作台 + Apache ECharts 安全渲染器 + 图表资格矩阵 + 0ms 切图<br>• 动态活跃 `DataObject` 清单从 `messages[0]` 迁至尾部轮次消息，配合大规模 Skills 提示词最大化 Prompt Cache 命中率 | 零 JS formatter/XSS 风险；不可加列自动禁切饼图/堆叠面积图；切图零 LLM 往返 |
+| **Spec C** | 可视化报告契约 + Web 问数工作台（SSE & 0ms 切图） | • 纯数据 `ChartSpec` / `ReportBlock`（零 JS、KPI 强制绑定 `obj_id+column_key`、批量原子 `render_report_block` + 开开关未出块兜底表格）<br>• Layer 1 物理列 SQL 类型透传至发布包与 `GuardrailContext` + 全链路英文国际标准单位码统一 + 10 种常规图型图表资格矩阵与 0ms 秒切<br>• 前端默认关闭的显式「生成可视化报告」开关（按需展开右侧画布，不强行画图）+ 产出报告块的轮次按 `obj_id` 去重全量定格存 PG + 左侧 `[全部对话 \| 历史报告]` 双 Tab<br>• `POST /api/v1/agent/ask/stream`（FastAPI 原生步骤/工具/报告块 SSE + 正文过 0-Token 后一次交付）、分页取数 `/objects/{obj_id}/rows`（含 `410`）与会话/历史报告管理接口<br>• 动态活跃 `DataObject` 清单从 `messages[0]` 迁至尾部轮次消息（更新 `_is_real_user_turn()`）保 Prompt Cache<br>• `/` 默认进 `/workbench`（顶部切治理台 6 页）、折叠 Pre-SSO 权限/基准日期条、`vitest` 单测接入 `verify.py`/CI<br>• *（遵循最小代码原则，`skills/` 技能库与 `load_skill` 暂缓，待真实复用场景出现时按需补齐）* | 零 JS formatter/XSS 风险；不可加列自动禁切饼图/堆叠图；切图零 LLM 往返；历史报告永久完整定格；44 题 `dev_tuning` 零退化；`verify.py`（含 `vitest`）全绿 |
 | **Spec D** | 深度分析报告 + HITL + 审计进化闭环 | • `DeepPolicy`（25 步）+ `ask_user` / `propose_memory` 工具 + `waiting_user` 长时暂停恢复<br>• 独立上下文 `Self-Judge`（异构裁判可配）<br>• 可插拔 `IntentRouter` 接口（支持挂接 Jev）<br>• PG 问数审计表 + 业务事件日历 + L3 报告评测 + 点踩一键回流提案箱 | 长时重启恢复可用；深度归因标注待核实线索；点踩用例可脱敏入评测集 |
 
 ---
 
-## 七、核心设计 Q&A（问答记录，Q1–Q27）
+## 七、核心设计 Q&A（问答记录，Q1–Q30）
 
 > 本节按设计讨论脉络记录关键问答，**只用大白话讲清“为什么这么选、放弃了什么、边界在哪里”**；机制细节以正文为准。
 
@@ -505,5 +505,32 @@ uv run python -m datapilot.evals run --split heldout_golden
   - **Spec B 修复方式（只展示本轮所有非空最终成果表）**：跳过 0 行空表，也跳过已经被本轮 DuckDB 当成原材料吃掉的半成品（即出现在本轮其他对象 `parent_obj_ids` 中的父对象）——
     - 上面独立查两表的例子里，`obj_1` 和 `obj_2` 都没被吃掉 → 屏幕把 `obj_1` 明细表和 `obj_2` 总计表**全部展示出来**；
     - DuckDB 拼表场景里，`obj_1`（投放中间表）和 `obj_2`（财务中间表）已合成最终成果 `obj_3` → 屏幕**只展示最终成品 `obj_3`**，不拿半成品刷屏。
+
+### Q28：问数工作台一定要常驻双栏、每次查数都画图吗？为什么要加默认关闭的「生成可视化报告」显式开关？为什么本期暂缓 `skills/` 技能库？
+
+- **绝不强行常驻双栏，也不必每次查数都画图**：
+  - 闲聊（“你好”）、单值查数（“6 月项目 1 总花费是多少？”→ `$125,430.50`）或护栏拒答场景下，常驻半屏右栏只会出现难看的空白框或“一根孤零零的柱子”。改为 **按需展开画布**：无可视化报告时保持清爽居中单栏对话，仅在产出可视化报告块时滑出右侧画布，且交互表格是一等公民（不强行把明细清单画成丑图）。
+- **显式「生成可视化报告」开关（默认关闭，`enable_visualization=False`）一石三鸟**：
+  1. **快问快答零拖沓**：关闭时后端压根不挂载 `render_report_block`，AI 绝不会画蛇添足多绕一轮调画图工具；若查出数据，聊天气泡下方带折叠表、CSV 导出及「一键转可视化报告」按钮（点击直接复用当前会话已有 `obj_*` 零重查数仓出图）；
+  2. **44 题评测 100% 零干扰**：评测默认 `enable_visualization=False`，工具清单与 Spec B 保持一致，避免新增画图工具导致步数超限或回归波动；
+  3. **开启开关后有兜底**：开启开关但 AI 忘调画图工具或触发硬刹车降级时，自动把本轮末端非空数据对象包装成交互表格展到右侧，避免空画布；开启时 `render_report_block` 校验报错不扣 `max_sql_retries=3`，步数上限微调至 `14` 步防临门一脚被硬刹车。
+- **为什么本期暂缓 `skills/` 技能库与 `load_skill`**：遵循 `AGENTS.md` “只写解决当前问题的最小代码、不为推测场景预留空壳”，当前尚无需要沉淀复杂图表/SOP 热更新的真实业务痛点，Spec C 先用 10 种内置标准 ECharts 图型 + 资格矩阵把主干跑透，连 `ChartSpec.template_id` 空壳也不预留，等真有模板复用需求时再向后兼容叠加。
+
+### Q29：历史可视化报告如何“定格保留”？为什么不做“Parquet 过期后原地重查数仓”？历史报告放在哪里找？
+
+- **为什么不做“过期后原地重查数仓刷回旧图”**（真实反例）：运营同学 **6 月 15 日** 查“6 月 8~14 日花费与 6 日 ROI”，当时 6 月 14 日队列尚未成熟，D6 ROI 显示 `12.5%`、左侧文字也写着 `12.5%`。若 **6 月 20 日** Parquet 过期后原地重跑 SQL 查数仓，6 月 14 日的 D6 ROI 已成熟变成 `44.68%`——**旧图突然变成新数，与当年文字结论自相矛盾**，且 DuckDB 多级血缘重跑极其脆弱。
+- **极简定稿方案（全量定格可视化报告，普通对话保持轻量）**：
+  - **未开可视化报告的普通文字对话**：不往 PG 存数据行，保持 Spec B 24 小时本地 Parquet；
+  - **一旦开启可视化报告并产出了 `report_blocks`**：在 `agent_turns`（`rev_0007` 新增 `report_blocks` 与 `frozen_objects` JSONB）中按 `obj_id` 去重，把报告块绑定的全部数据对象（原始数值行 + `value_labels` + 列元信息 + 定格时间戳，沿用 Spec B 本身 10,000 行查询上限）**全量定格存 PG**。前端表格按 50 行/页分页浏览不卡浏览器，**任何历史可视化报告永久完整可看、可翻页、可 0ms 切图、可导 CSV**，彻底消灭“半截过期”复杂状态。
+- **历史报告放哪里找**：工作台左侧边栏提供 **`[全部对话 | 历史报告]` 双 Tab 切换**；后端新增极薄接口 `GET /api/v1/agent/reports` 直接查 `agent_turns` 中 `report_blocks` 非空的轮次（零重复建表），点任意一条历史报告即载入原会话并定位右侧画布到该份定格报告，同一会话产出多份报告时也可点聊天气泡里的报告小卡片秒切。
+
+### Q30：为什么 SSE 选“步骤/工具/图表块实时推 + 正文过 0-Token 核查后一次交付”而非逐字打字机？为什么跨端单位必须统一英文国际标准码并透传 Layer 1 物理列类型？
+
+- **SSE 推送粒度取舍**：
+  - 若开启大模型逐字打字机推送，AI 写正文时若误算不可加比率（如把两渠道 ROI 平均成 `50%`），2 秒后 0-Token 核查打回重写会导致**用户屏幕已读文字突然闪现假数再被整段擦除**；同时不同 OpenAI 兼容网关在 `stream=True` 分片拼接 `tool_calls` 与厂商扩展字段（如 Gemini `thought_signature`）上存在高兼容风险。
+  - 改为**步骤 / 工具 / 报告块实时流式推送 + 最终正文过 0-Token 后一次性（`final`）交付**，用户既能实时看到检索、查数与右侧图表秒出，又 100% 杜绝假数闪现；意外刷新页面时后台继续跑完落 PG，前端同时提供显式「停止」按钮（底层 SSE vs WebSocket 原理见 [11-dev-engineering-qa.md](./11-dev-engineering-qa.md) Q31）。
+- **为什么跨端单位必须统一英文国际标准码**：真实投放包曾混用中文 `美元`/`次`/`人` 与 `%`，而 `translator.py` 按英文 `usd`/`cny`/`ratio_0_1` 识别，若在代码里到处堆中文别名分支既丑陋又易漏。Spec C 统一采用**英文国际标准码**（ISO 4217 货币码 `USD`/`CNY` 等、`%`/`percent` 直接拼 `%`、`ratio_0_1` 先 ×100 再拼 `%`、`count` 千分位整数，其余自定义单位放表头/轴标题），并同步清洗 `investment_analysis.yaml`，前后端共享同一组格式化样例锁死一致。
+- **为什么改动 Layer 1 透传物理 SQL 列类型**：`project_id = 1, 2, 3` 与 `slot = 2, 3` 在运行时都是整数，光靠运行时值类型在 0 行结果或衍生列时容易误判。通过 `ColumnAsset.data_type` 在数仓同步与 `publish()`（从 `warehouse_table_states.columns_snapshot` 补齐）透传物理 SQL 类型进不可变发布包与 `GuardrailContext`（旧快照向后兼容回退运行时类型），再结合语义线索确定性算出 `ColumnDisplayMeta.value_type` 与 `semantic_role`，让前后端 10 种常规图型 0ms 秒切与 5 条资格矩阵红线零猜测、零误差。
+
 
 
