@@ -13,3 +13,11 @@ class NotFoundError(DataPilotError):
 
 class ConfigurationError(DataPilotError):
     """Raised when required security or runtime configuration is missing or invalid."""
+
+
+class ConflictError(DataPilotError):
+    """Raised when optimistic locking or concurrent resource state conflicts occur."""
+
+
+class ForbiddenError(DataPilotError):
+    """Raised when a caller is not authorized to access or mutate a resource."""

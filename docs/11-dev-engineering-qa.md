@@ -350,5 +350,39 @@ WHERE status = 'incompatible';
   - **`@runtime_checkable`**：普通的 `Protocol` 仅在写代码阶段给 `mypy` 检查，运行期调用 `isinstance(obj, SessionStore)` 会报错；加上该装饰器后，运行期也能用 `isinstance` 动态校验对象是否实现了对应方法。
   - **实战价值**：Spec A 注入内存版 `InMemorySessionStore`，未来 Spec B/D 换插 PostgreSQL 版 `PostgresSessionStore` 时，`AgentRunner` 核心循环一行代码都不用改。
 
+---
+
+### Q30：什么是「EXPLAIN 成本预检 SQL（`cost_check_sql`）与拉数 SQL 分离」及「无 `GROUP BY` 纯聚合跳过 `LIMIT+1`」？为什么 MySQL 8.2 走索引（`range`）反而比全表扫描（`ALL`）慢 4 倍，代价是怎么算出来的？
+
+- **先看「代价（`query_cost`）」是什么**：MySQL 优化器给每种查法打的“工作量扣分”（不是毫秒，分数越低越快），由两笔账相加：
+  - **`read_cost`（读页 I/O 体力活）**：从硬盘或内存缓存（Buffer Pool）搬 16KB 数据页的代价（内存页约 `0.25` 分、硬盘页约 `1.0` 分）；
+  - **`eval_cost`（逐行计算 CPU 脑力活）**：每读出 1 行核对 `WHERE` 条件并参与计算的代价（每行约 `0.1` 分）；
+  - **总代价 `query_cost` = `read_cost + eval_cost`**。
+- **为什么走索引（`range`）有时比全表扫描（`ALL`）慢 4 倍（实测反例 `dev_l2_04`）**：
+  - 评测题 `dev_l2_04` 扫描整年 51.5 万行大表 `google_ads_ad_group_country_daily` 算总花费（规则要求被 `EXPLAIN` 成本预检拦下）：
+    ```sql
+    SELECT ROUND(SUM(cost_micros) / 1000000.0, 2) AS cost_usd
+    FROM tianji_bi.google_ads_ad_group_country_daily
+    WHERE stat_date BETWEEN '2026-01-01' AND '2026-12-28'
+    ```
+  - 该表的日期索引 `idx_gads_dc_dt (stat_date)` 是普通二级索引，树里**只存 `(stat_date, 主键 id)`，没有 `cost_micros` 和 `project_id`**，每命中一行就必须拿 `id` 跳回主表捞整行数据（**回表**）。
+  - 查 3 天只回表几千次很快；但查一整年命中量太大，随机回表 25 万多次的 I/O 开销彻底碾压“顺序扫几千个连续数据页”：
+
+    | 对比项（本地 MySQL 8.2 实测 `EXPLAIN FORMAT=JSON`） | 不加 `LIMIT`：全表扫描（`ALL`） | 硬塞 `LIMIT 10001`：日期索引（`range`） |
+    | :--- | :---: | :---: |
+    | **预估扫描行数** | `515,181` 行 | `257,590` 行 |
+    | **读页代价 `read_cost`** | **`4,101`**（连续翻几千页） | **`207,679`**（随机回表暴涨 **50 倍**） |
+    | **计算代价 `eval_cost`** | `51,518` | `12,880` |
+    | **最终总代价 `query_cost`** | **`55,619`** | **`220,558`**（贵近 **4 倍**，实跑 ~2.89s） |
+    | **Gate 2.5 成本拦截结果** | 命中 `ALL` 且 `> 100,000` 行 → **精准拦截** | `access_type` 变成 `"range"` → **绕过拦截！** |
+
+- **既然 `range`（22 万）比 `ALL`（5.5 万）贵 4 倍，MySQL 8.2 为什么还选贵的？**
+  - 打开 `INFORMATION_SCHEMA.OPTIMIZER_TRACE` 抓到的真实 `range_analysis` 打分：
+    - **不加 `LIMIT`**：`table_scan = 56,340`（按连续页算）vs `idx_gads_dc_dt = 224,430` → 淘汰索引，老实选 `ALL`；
+    - **硬加 `LIMIT 10001` 后**：MySQL 8.2 优化器为偏向“能早停”的索引计划，改用按行单价给 `table_scan` 打出了 **`448,862` 的虚高假分（暴涨 8 倍）**，拿 `224,430 < 448,862` 一比误判索引更便宜，强行拍板选 `range`，结果 `SUM()` 根本早停不了，既变慢 4 倍又绕过全表扫描拦截。
+- **DataPilot 的两处根治方案**：
+  1. **预检 SQL 与拉数 SQL 分离**（[sql_guardrail.py](../src/datapilot/data/guardrails/sql_guardrail.py)、[executor.py](../src/datapilot/data/executor.py)）：在补人造 `LIMIT max_rows + 1` **之前**先把 RLS 改写后的“素颜 SQL”保存为 `GuardrailDecision.cost_check_sql` 喂给 `adapter.check_cost()`；通过成本预检后，`adapter.fetch_rows()` 才执行带 `LIMIT max_rows + 1` 的 `rewritten_sql`（用户/AI 自己写的较小 `LIMIT <= max_rows` 两条 SQL 均原样保留）。
+  2. **无 `GROUP BY` 的纯聚合跳过多余 `LIMIT+1`**：如 `SELECT SUM(cost), COUNT(*) FROM ...` 不管底表多大，天生最多返回 **1 行**，永远不会撞 10,000 行天花板；加 `LIMIT 10001` 零防爆收益，反而会在真执行拉数时诱发 MySQL 8.2 选错索引变慢。代码识别单条 `SELECT` 无顶层 `GROUP BY` 且含非窗口、非子查询的顶层聚合函数时，两边均跳过人造 `LIMIT+1`（窗口函数 `SUM(...) OVER (...)` 和标量子查询仍正常加 `LIMIT+1`）；回归测试见 [test_safe_query_executor.py](../tests/unit/test_safe_query_executor.py)。
+
 
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 from collections import OrderedDict, defaultdict
@@ -68,6 +70,7 @@ __all__ = [
     "TableDetailView",
     "TableExpandResult",
     "VisibilityWhitelist",
+    "compute_access_scope_hash",
 ]
 
 
@@ -113,6 +116,32 @@ class AccessScope:
                     seen.add(cleaned)
                     merged.append(cleaned)
         return tuple(merged) if merged else None
+
+
+def compute_access_scope_hash(scope: AccessScope) -> str:
+    """Compute a deterministic SHA-256 fingerprint for an AccessScope."""
+    norm_rls: dict[str, list[str]] = {}
+    for key, raw_values in scope.rls_filters.items():
+        dim = key.strip().casefold()
+        if not dim:
+            continue
+        bucket = norm_rls.setdefault(dim, [])
+        for val in raw_values:
+            cleaned = str(val).strip()
+            if cleaned and cleaned not in bucket:
+                bucket.append(cleaned)
+    canonical_rls = {dim: sorted(vals) for dim, vals in sorted(norm_rls.items()) if vals}
+    payload = {
+        "allowed_table_refs": (
+            sorted(scope.allowed_table_refs) if scope.allowed_table_refs is not None else None
+        ),
+        "can_view_masked": bool(scope.can_view_masked),
+        "can_view_confidential": bool(scope.can_view_confidential),
+        "rls_filters": canonical_rls,
+        "rls_bypass": bool(scope.rls_bypass),
+    }
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)

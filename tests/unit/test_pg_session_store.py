@@ -1,0 +1,202 @@
+"""Unit and PostgreSQL storage tests for PgSessionStore and compute_access_scope_hash."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from datapilot.core.contracts import (
+    ChatMessage,
+    ChatToolCall,
+    ColumnDisplayMeta,
+    DataObjectMeta,
+    SessionState,
+    SessionTurnRecord,
+)
+from datapilot.core.errors import ConflictError, ForbiddenError, NotFoundError
+from datapilot.db.tables import agent_sessions
+from datapilot.memory import PgSessionStore, compute_access_scope_hash
+from datapilot.semantic.retriever import AccessScope
+
+
+def test_compute_access_scope_hash_canonical_and_sensitive() -> None:
+    s1 = AccessScope(
+        allowed_table_refs=frozenset({"b", "a"}),
+        can_view_masked=True,
+        can_view_confidential=False,
+        rls_filters={"Project_ID": ("2", "1"), "project_id": ("1", "3")},
+        rls_bypass=False,
+    )
+    s2 = AccessScope(
+        allowed_table_refs=frozenset({"a", "b"}),
+        can_view_masked=True,
+        can_view_confidential=False,
+        rls_filters={"project_id": ("3", "2", "1")},
+        rls_bypass=False,
+    )
+    s_narrow = AccessScope(
+        allowed_table_refs=frozenset({"a", "b"}),
+        can_view_masked=True,
+        can_view_confidential=False,
+        rls_filters={"project_id": ("1",)},
+        rls_bypass=False,
+    )
+    assert compute_access_scope_hash(s1) == compute_access_scope_hash(s2)
+    assert compute_access_scope_hash(s1) != compute_access_scope_hash(s_narrow)
+
+
+async def test_pg_session_store_roundtrip_optimistic_lock_and_ownership(
+    pg_engine: AsyncEngine,
+) -> None:
+    store = PgSessionStore(pg_engine)
+    now = datetime(2026, 6, 15, 10, 0, tzinfo=UTC)
+    scope_hash = compute_access_scope_hash(AccessScope(rls_filters={"project_id": ("1",)}))
+
+    assert await store.load("missing_session") is None
+
+    # Turn 1 save (version 0 -> 1)
+    col = ColumnDisplayMeta(
+        key="cost",
+        display_name="花费 (USD)",
+        source_kind="metric",
+        lane="green",
+        unit="USD",
+        metric_code="cost",
+        additivity="additive",
+    )
+    obj1 = DataObjectMeta(
+        obj_id="obj_1",
+        sql="SELECT SUM(cost) AS cost FROM t",
+        columns=(col,),
+        row_count=1,
+        lane="green",
+        parquet_uri="sess_pg_1/obj_1.parquet",
+        referenced_tables=("mysql_main:tianji_bi.ads_daily",),
+        domain_code="investment_analysis",
+        source_kind="warehouse",
+        is_truncated=False,
+        datasource_code="mysql_main",
+        watermark_snapshot={"mysql_main:tianji_bi.ads_daily": "2026-06-14"},
+        access_scope_hash=scope_hash,
+        created_at=now,
+        expires_at=now + timedelta(hours=24),
+    )
+    state = SessionState(
+        session_id="sess_pg_1",
+        actor="alice",
+        domain_code="investment_analysis",
+        status="completed",
+        version=0,
+        access_scope_hash=scope_hash,
+        visible_table_refs=["mysql_main:tianji_bi.ads_daily"],
+        messages=[
+            ChatMessage(role="system", content="sys"),
+            ChatMessage(role="user", content="Q1"),
+            ChatMessage(
+                role="assistant",
+                content=None,
+                tool_calls=(
+                    ChatToolCall(
+                        id="tc1",
+                        name="run_warehouse_sql",
+                        arguments='{"sql":"SELECT 1"}',
+                        extra_content={"thought_signature": "sig_abc"},
+                    ),
+                ),
+                reasoning_content="thinking",
+            ),
+            ChatMessage(
+                role="tool", content='{"status":"ok"}', tool_call_id="tc1", name="run_warehouse_sql"
+            ),
+            ChatMessage(role="assistant", content="A1"),
+        ],
+        data_objects=[obj1],
+        pending_turn=SessionTurnRecord(
+            turn_index=1,
+            user_question="Q1",
+            assistant_answer="A1",
+            grounding_severity="pass",
+            produced_obj_ids=("obj_1",),
+            tool_trace=({"step": 1, "tool": "run_warehouse_sql", "status": "ok"},),
+            token_usage={"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+            created_at=now,
+        ),
+    )
+    await store.save(state)
+    assert state.version == 1
+    assert state.turn_count == 1
+    assert state.pending_turn is None
+
+    # Concurrent insert with version=0 raises ConflictError
+    dup_create = SessionState(session_id="sess_pg_1", actor="alice", version=0)
+    with pytest.raises(ConflictError):
+        await store.save(dup_create)
+
+    # Load by 2 concurrent readers -> writer A succeeds (v1->v2), writer B gets ConflictError
+    loaded_a = await store.load("sess_pg_1")
+    loaded_b = await store.load("sess_pg_1")
+    assert loaded_a is not None and loaded_b is not None
+    assert loaded_a.version == 1
+    assert loaded_a.messages[2].tool_calls[0].extra_content == {"thought_signature": "sig_abc"}
+    assert loaded_a.data_objects[0].watermark_snapshot == {
+        "mysql_main:tianji_bi.ads_daily": "2026-06-14"
+    }
+
+    obj2 = DataObjectMeta(
+        obj_id="obj_2",
+        sql="SELECT cost FROM obj_1",
+        columns=(col,),
+        row_count=1,
+        lane="yellow",
+        yellow_reasons=("DuckDB 衍生",),
+        parquet_uri="sess_pg_1/obj_2.parquet",
+        parent_obj_ids=("obj_1",),
+        referenced_tables=("mysql_main:tianji_bi.ads_daily",),
+        domain_code="investment_analysis",
+        source_kind="duckdb",
+        access_scope_hash=scope_hash,
+        created_at=now + timedelta(minutes=5),
+        expires_at=now - timedelta(minutes=1),  # expired for list_expired_objects check
+    )
+    loaded_a.data_objects.append(obj2)
+    loaded_a.pending_turn = SessionTurnRecord(
+        turn_index=2,
+        user_question="Q2",
+        assistant_answer="A2",
+        produced_obj_ids=("obj_2",),
+        created_at=now + timedelta(minutes=5),
+    )
+    await store.save(loaded_a)
+    assert loaded_a.version == 2
+    assert loaded_a.turn_count == 2
+
+    with pytest.raises(ConflictError):
+        await store.save(loaded_b)
+
+    # Read-only session detail enforces actor ownership and returns lossless turns + objects
+    detail = await store.get_session_detail("sess_pg_1", actor="alice")
+    assert detail.version == 2
+    assert len(detail.turns) == 2
+    assert [t.user_question for t in detail.turns] == ["Q1", "Q2"]
+    assert [o.obj_id for o in detail.data_objects] == ["obj_1", "obj_2"]
+    assert detail.data_objects[1].parent_obj_ids == ("obj_1",)
+
+    with pytest.raises(ForbiddenError):
+        await store.get_session_detail("sess_pg_1", actor="bob")
+    with pytest.raises(NotFoundError):
+        await store.get_session_detail("does_not_exist", actor="alice")
+
+    # list_expired_objects & mark_objects_invalidated
+    expired = await store.list_expired_objects(now_utc=now)
+    assert ("sess_pg_1", "obj_2") in expired
+    marked = await store.mark_objects_invalidated("sess_pg_1", ["obj_2"], invalidated_at=now)
+    assert marked == 1
+    assert await store.list_expired_objects(now_utc=now) == []
+
+    # Deleting agent_sessions cascades cleanly to turns & objects
+    async with pg_engine.begin() as conn:
+        await conn.execute(delete(agent_sessions).where(agent_sessions.c.session_id == "sess_pg_1"))
+    assert await store.load("sess_pg_1") is None

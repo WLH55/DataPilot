@@ -1,32 +1,46 @@
-"""Context budget accounting, tool output truncation, and Level-1 ~60% pruning."""
+"""Context budget accounting, tool truncation, Level-1 ~60% folding & Level-2 ~80% summary."""
 
 from __future__ import annotations
 
 import json
+import logging
 import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from datapilot.core.contracts import ChatMessage
+from datapilot.core.contracts import ChatMessage, DataObjectMeta
+from datapilot.llm.chat import ModelRouter
+
+logger = logging.getLogger(__name__)
 
 EFFECTIVE_CONTEXT_CAP = 128_000
 LEVEL1_PRUNE_RATIO = 0.60
+LEVEL2_COMPRESS_RATIO = 0.80
 MAX_TOOL_PREVIEW_ROWS = 40
 MAX_TOOL_CELL_CHARS = 200
 MAX_TOOL_OUTPUT_CHARS = 20_000
 _MIN_FOLDABLE_TOOL_CHARS = 200
+ROLLING_SUMMARY_PREFIX = "[早期对话滚动摘要]"
+_MANIFEST_START = "<!-- DATAPILOT_ACTIVE_OBJECTS_START -->"
+_MANIFEST_END = "<!-- DATAPILOT_ACTIVE_OBJECTS_END -->"
 
 __all__ = [
     "EFFECTIVE_CONTEXT_CAP",
     "LEVEL1_PRUNE_RATIO",
+    "LEVEL2_COMPRESS_RATIO",
     "MAX_TOOL_CELL_CHARS",
     "MAX_TOOL_OUTPUT_CHARS",
     "MAX_TOOL_PREVIEW_ROWS",
+    "ROLLING_SUMMARY_PREFIX",
     "current_prompt_tokens",
     "effective_context_limit",
     "estimate_messages_tokens",
     "estimate_text_tokens",
+    "format_active_objects_manifest",
+    "maybe_compress_context_level2",
     "prune_old_tool_outputs",
+    "refresh_system_manifest",
+    "split_messages_for_level2_compression",
     "truncate_cell_value",
     "truncate_rows_preview",
     "truncate_tool_payload",
@@ -219,7 +233,7 @@ def prune_old_tool_outputs(
             latest_retrieve_idx = idx
         elif msg.name == "expand_table":
             latest_expand_idx = idx
-        elif msg.name == "run_warehouse_sql":
+        elif msg.name in ("run_warehouse_sql", "run_duckdb_sql"):
             latest_sql_idx = idx
     if latest_retrieve_idx is not None:
         protected_indices.add(latest_retrieve_idx)
@@ -271,3 +285,206 @@ def prune_old_tool_outputs(
         pruned = True
 
     return result, pruned
+
+
+def format_active_objects_manifest(
+    active_objects: Sequence[DataObjectMeta],
+    *,
+    scope_drifted: bool = False,
+) -> str:
+    """Render a compact deterministic manifest of active DataObjects for the system prompt."""
+    lines: list[str] = []
+    if scope_drifted:
+        lines.append(
+            "- 注意：当前请求权限范围（AccessScope）与此前会话不一致，"
+            "历史产出的旧 DataObject 已禁止复用，请按当前权限重新调用 `run_warehouse_sql` 查询。"
+        )
+    if active_objects:
+        for obj in active_objects:
+            cols_preview = ", ".join(
+                f"{c.key}({c.display_name}" + (f",{c.additivity}" if c.additivity else "") + ")"
+                for c in obj.columns[:12]
+            )
+            if len(obj.columns) > 12:
+                cols_preview += f" 等共{len(obj.columns)}列"
+            parents = f", parents={','.join(obj.parent_obj_ids)}" if obj.parent_obj_ids else ""
+            trunc = ", 已截断(禁DuckDB)" if obj.is_truncated else ""
+            lines.append(
+                f"- `{obj.obj_id}` [{obj.source_kind}, {obj.row_count}行, {obj.lane}标"
+                f"{trunc}{parents}]: {cols_preview}"
+            )
+    if not lines:
+        return ""
+    return "## 当前会话有效数据对象清单（可直接供 `run_duckdb_sql` 复用）\n" + "\n".join(lines)
+
+
+def refresh_system_manifest(
+    messages: Sequence[ChatMessage],
+    active_objects: Sequence[DataObjectMeta],
+    *,
+    scope_drifted: bool = False,
+) -> list[ChatMessage]:
+    """Deterministically inject or refresh the active DataObject manifest inside messages[0]."""
+    out = list(messages)
+    if not out or out[0].role != "system":
+        return out
+    base = out[0].content or ""
+    if _MANIFEST_START in base and _MANIFEST_END in base:
+        pre, _, rest = base.partition(_MANIFEST_START)
+        _, _, post = rest.partition(_MANIFEST_END)
+        base = (pre.rstrip() + ("\n\n" + post.lstrip() if post.strip() else "")).rstrip()
+
+    manifest = format_active_objects_manifest(active_objects, scope_drifted=scope_drifted)
+    if manifest:
+        updated = f"{base}\n\n{_MANIFEST_START}\n{manifest}\n{_MANIFEST_END}"
+    else:
+        updated = base
+    out[0] = ChatMessage(role="system", content=updated)
+    return out
+
+
+def _is_real_user_turn(msg: ChatMessage) -> bool:
+    if msg.role != "user":
+        return False
+    content = (msg.content or "").lstrip()
+    if content.startswith(ROLLING_SUMMARY_PREFIX):
+        return False
+    if content.startswith("数字溯源核查未通过："):
+        return False
+    return True
+
+
+def split_messages_for_level2_compression(
+    messages: Sequence[ChatMessage],
+    *,
+    keep_recent_turns: int = 2,
+) -> tuple[ChatMessage, list[ChatMessage], list[ChatMessage]] | None:
+    """Split messages into (system_head, middle_to_summarize, tail_recent_turns).
+
+    Never splits an assistant(tool_calls) / role='tool' pair because tail always starts on
+    a real role='user' turn boundary. Returns None if <= keep_recent_turns real turns exist.
+    """
+    if len(messages) < 4 or messages[0].role != "system":
+        return None
+    user_starts = [idx for idx in range(1, len(messages)) if _is_real_user_turn(messages[idx])]
+    if len(user_starts) <= keep_recent_turns:
+        return None
+
+    tail_start = user_starts[-keep_recent_turns]
+    middle: list[ChatMessage] = []
+    idx = 1
+    while idx < tail_start:
+        msg = messages[idx]
+        if msg.role == "user" and (msg.content or "").lstrip().startswith(ROLLING_SUMMARY_PREFIX):
+            # Skip prior rolling summary block + its short assistant ack (passed via prior_summary).
+            idx += 1
+            if (
+                idx < tail_start
+                and messages[idx].role == "assistant"
+                and not messages[idx].tool_calls
+            ):
+                idx += 1
+            continue
+        middle.append(msg)
+        idx += 1
+
+    if not middle:
+        return None
+    return messages[0], middle, list(messages[tail_start:])
+
+
+def _render_turns_for_summarizer(messages: Sequence[ChatMessage]) -> str:
+    lines: list[str] = []
+    for msg in messages:
+        if msg.role == "user":
+            lines.append(f"[用户] {(msg.content or '').strip()}")
+        elif msg.role == "assistant":
+            if msg.tool_calls:
+                calls = ", ".join(f"{tc.name}({tc.arguments[:160]})" for tc in msg.tool_calls)
+                lines.append(f"[助手调用工具] {calls}")
+            if msg.content:
+                lines.append(f"[助手回复] {msg.content.strip()[:600]}")
+        elif msg.role == "tool":
+            snippet = (msg.content or "").strip()[:400]
+            lines.append(f"[工具回执:{msg.name or 'tool'}] {snippet}")
+    return "\n".join(lines)
+
+
+async def maybe_compress_context_level2(
+    messages: Sequence[ChatMessage],
+    *,
+    router: ModelRouter,
+    effective_limit: int,
+    estimated_tokens: int,
+    prior_summary: str | None = None,
+    active_objects: Sequence[DataObjectMeta] = (),
+    scope_drifted: bool = False,
+    compress_ratio: float = LEVEL2_COMPRESS_RATIO,
+    keep_recent_turns: int = 2,
+) -> tuple[list[ChatMessage], str | None, bool]:
+    """Level-2 (~80%) Fast rolling context summarization with strict fail-open guarantee."""
+    threshold = int(effective_limit * compress_ratio)
+    if estimated_tokens < threshold:
+        return list(messages), prior_summary, False
+
+    split = split_messages_for_level2_compression(messages, keep_recent_turns=keep_recent_turns)
+    if split is None:
+        return list(messages), prior_summary, False
+
+    head_system, middle, tail = split
+    transcript = _render_turns_for_summarizer(middle)
+    prior_block = (
+        f"## 既有滚动摘要\n{prior_summary.strip()}\n\n"
+        if prior_summary and prior_summary.strip()
+        else ""
+    )
+    prompt = (
+        "请将以下历史多轮问数对话合并压缩为结构化滚动摘要（总字数不超过 800 字）。\n"
+        "硬性约束：\n"
+        "1. 严禁编造任何未出现过的业务数字、表名、列名或指标值。\n"
+        "2. 保留确切的 obj_id、table_ref、指标代号、已确认口径与踩坑原因。\n"
+        "3. 严格按以下 5 个固定标题输出：\n"
+        "### 用户核心目标与偏好\n"
+        "### 已确认业务口径与表/字段\n"
+        "### 已产出数据对象引用\n"
+        "### 已验证结论与踩过的坑\n"
+        "### 待续事项\n\n"
+        f"{prior_block}## 待压缩历史回合\n{transcript}"
+    )
+
+    try:
+        resp = await router.complete(
+            "fast",
+            [
+                ChatMessage(
+                    role="system",
+                    content="你是严谨的数据分析会话摘要器，只提炼客观事实，严禁编造数字。",
+                ),
+                ChatMessage(role="user", content=prompt),
+            ],
+            temperature=0.0,
+            max_tokens=1500,
+        )
+        summary_text = (resp.message.content or "").strip()
+        if not summary_text:
+            logger.warning("Level-2 fast summarizer returned empty content; skipping compression")
+            return list(messages), prior_summary, False
+    except Exception as exc:
+        logger.warning("Level-2 fast summarization failed (fail-open skip): %s", exc)
+        return list(messages), prior_summary, False
+
+    refreshed_head = refresh_system_manifest(
+        [head_system],
+        active_objects,
+        scope_drifted=scope_drifted,
+    )[0]
+    compressed = [
+        refreshed_head,
+        ChatMessage(role="user", content=f"{ROLLING_SUMMARY_PREFIX}\n{summary_text}"),
+        ChatMessage(
+            role="assistant",
+            content="收到，我已同步早期对话摘要与当前有效数据对象清单。",
+        ),
+        *tail,
+    ]
+    return compressed, summary_text, True

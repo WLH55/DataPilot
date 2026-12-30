@@ -1,10 +1,11 @@
-"""Four read-only atomic Agent tools, port protocols, and incremental GuardrailContext."""
+"""Five read-only atomic Agent tools, port protocols, and incremental GuardrailContext."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
 
 from datapilot.agent.budget import (
@@ -16,7 +17,7 @@ from datapilot.agent.budget import (
 )
 from datapilot.agent.grounding import MaterializedDataObject
 from datapilot.agent.prompts import DomainSummary
-from datapilot.core.contracts import DataObjectMeta
+from datapilot.core.contracts import ColumnDisplayMeta, DataObjectMeta
 from datapilot.core.errors import DataPilotError
 from datapilot.data.guardrails.models import GuardedQueryResult, GuardrailContext
 from datapilot.llm.chat import ToolDefinition
@@ -126,7 +127,7 @@ TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         name="run_warehouse_sql",
         description=(
             "在只读数仓上经五道 AST 护栏、RLS 自动注入、EXPLAIN 成本预检与中文翻译安全执行 "
-            "SELECT 查询；全量结果存入 DataObject，回传前 40 行预览与列元数据。"
+            "SELECT 查询；全量结果落盘为不可变 Parquet DataObject，回传前 40 行预览与列元数据。"
         ),
         parameters={
             "type": "object",
@@ -139,6 +140,33 @@ TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 },
             },
             "required": ["sql", "domain_code"],
+        },
+    ),
+    ToolDefinition(
+        name="run_duckdb_sql",
+        description=(
+            "在瞬时只读 DuckDB 物理沙箱中对当前会话已产出且未截断的有效 DataObject"
+            "（如 obj_1、obj_2）执行跨表关联、排序、透视、占比或衍生指标二次计算，"
+            "结果落盘为新的不可变 Parquet DataObject。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "sql": {
+                    "type": "string",
+                    "description": (
+                        "单条只读 DuckDB SELECT / WITH / UNION 查询，FROM/JOIN 仅引用有效 obj_id"
+                    ),
+                },
+                "column_labels": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": (
+                        "可选，仅为新造衍生列补充中文表头名（键为 SQL 输出列名，值为中文名）"
+                    ),
+                },
+            },
+            "required": ["sql"],
         },
     ),
 )
@@ -193,9 +221,61 @@ class AgentPorts(Protocol):
         domain_code: str,
         datasource_code: str | None = None,
         context: GuardrailContext,
-        max_rows: int = 500,
+        max_rows: int = 10_000,
     ) -> GuardedQueryResult:
         """Run SQL strictly through SafeQueryExecutor using the session's GuardrailContext."""
+
+    async def run_duckdb_sql(
+        self,
+        sql: str,
+        *,
+        session_id: str,
+        available_objects: Mapping[str, DataObjectMeta],
+        context: GuardrailContext,
+        access_scope_hash: str,
+        column_labels: Mapping[str, str] | None = None,
+        max_rows: int = 10_000,
+    ) -> GuardedQueryResult:
+        """Run secondary analytical SQL over valid session DataObjects in ephemeral DuckDB."""
+
+    async def save_data_object_parquet(
+        self,
+        session_id: str,
+        obj_id: str,
+        rows: Sequence[Mapping[str, Any]],
+        columns: Sequence[ColumnDisplayMeta],
+    ) -> str | None:
+        """Persist a DataObject's masked rows as an immutable Zstd Parquet file."""
+
+    async def read_data_object_rows(
+        self,
+        session_id: str,
+        obj_id: str,
+    ) -> list[dict[str, Any]] | None:
+        """Read rows from a persisted session Parquet file, or None if unavailable."""
+
+    async def delete_data_object_parquet(
+        self,
+        session_id: str,
+        obj_id: str,
+    ) -> bool:
+        """Delete a persisted session Parquet file when invalidated."""
+
+    async def rebuild_guardrail_context(
+        self,
+        domain_code: str,
+        visible_table_refs: Sequence[str],
+        *,
+        access_scope: AccessScope,
+        reference_now: datetime | None = None,
+    ) -> GuardrailContext:
+        """Rebuild GuardrailContext live from current active release, drift, and watermarks."""
+
+    async def get_current_watermarks(
+        self,
+        table_refs: Sequence[str],
+    ) -> dict[str, str | None]:
+        """Fetch live watermark_date values for the requested table_refs."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -512,8 +592,29 @@ def _optional_int(
     return val
 
 
+def _optional_str_mapping(args: Mapping[str, Any], key: str) -> dict[str, str] | None:
+    val = args.get(key)
+    if val is None:
+        return None
+    if not isinstance(val, Mapping):
+        raise ToolArgumentError(f"参数 '{key}' 必须为键值字符串映射对象")
+    out: dict[str, str] = {}
+    for k, v in val.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            raise ToolArgumentError(f"参数 '{key}' 的键与值均须为字符串")
+        ck, cv = k.strip(), v.strip()
+        if ck and cv:
+            out[ck] = cv
+    return out or None
+
+
+def _parse_obj_seq(obj_id: str) -> int:
+    suffix = obj_id.removeprefix("obj_")
+    return int(suffix) if suffix.isdigit() else 0
+
+
 class AgentToolExecutor:
-    """Stateful per-turn executor for the 4 read-only Spec A atomic tools."""
+    """Stateful per-turn executor for the 5 read-only Spec B atomic tools."""
 
     def __init__(
         self,
@@ -521,12 +622,23 @@ class AgentToolExecutor:
         ports: AgentPorts,
         initial_context: GuardrailContext,
         preferred_domain_code: str | None = None,
-        max_sql_rows: int = 500,
+        max_sql_rows: int = 10_000,
+        session_id: str = "ephemeral",
+        access_scope_hash: str | None = None,
+        existing_objects: Sequence[DataObjectMeta] = (),
+        parquet_ttl_hours: int = 24,
     ) -> None:
         self._ports = ports
         self._guardrail_context = initial_context
         self._preferred_domain_code = preferred_domain_code
         self._max_sql_rows = max_sql_rows
+        self._session_id = session_id
+        self._access_scope_hash = access_scope_hash
+        self._parquet_ttl_hours = parquet_ttl_hours
+        self._next_obj_seq = (
+            max((_parse_obj_seq(m.obj_id) for m in existing_objects), default=0) + 1
+        )
+        self._session_objects: dict[str, DataObjectMeta] = {m.obj_id: m for m in existing_objects}
         self._materialized_objects: list[MaterializedDataObject] = []
         self._retrieved_constant_texts: list[str] = []
         self._executed_sqls: list[dict[str, Any]] = []
@@ -537,13 +649,18 @@ class AgentToolExecutor:
         return self._guardrail_context
 
     @property
+    def session_objects(self) -> dict[str, DataObjectMeta]:
+        """All historical and newly materialized DataObjectMeta entries in this session."""
+        return dict(self._session_objects)
+
+    @property
     def materialized_objects(self) -> tuple[MaterializedDataObject, ...]:
         """All successful DataObjects produced during this turn."""
         return tuple(self._materialized_objects)
 
     @property
     def data_object_metas(self) -> tuple[DataObjectMeta, ...]:
-        """Lightweight metadata manifests for all successful DataObjects."""
+        """Lightweight metadata manifests for all successful DataObjects produced this turn."""
         return tuple(obj.meta for obj in self._materialized_objects)
 
     @property
@@ -553,7 +670,7 @@ class AgentToolExecutor:
 
     @property
     def executed_sqls(self) -> tuple[dict[str, Any], ...]:
-        """Ordered trace of every run_warehouse_sql invocation."""
+        """Ordered trace of every warehouse/DuckDB SQL invocation."""
         return tuple(self._executed_sqls)
 
     async def execute(self, tool_name: str, args: Mapping[str, Any]) -> ToolExecutionOutcome:
@@ -566,6 +683,8 @@ class AgentToolExecutor:
             return await self._run_find_join_paths(args)
         if tool_name == "run_warehouse_sql":
             return await self._run_warehouse_sql(args)
+        if tool_name == "run_duckdb_sql":
+            return await self._run_duckdb_sql(args)
         raise ToolArgumentError(f"未知工具名: '{tool_name}'")
 
     async def _run_retrieve_context(self, args: Mapping[str, Any]) -> ToolExecutionOutcome:
@@ -891,7 +1010,20 @@ class AgentToolExecutor:
                 event_data={"status": result.status, "violation_codes": v_codes},
             )
 
-        obj_id = f"obj_{len(self._materialized_objects) + 1}"
+        obj_id = f"obj_{self._next_obj_seq}"
+        self._next_obj_seq += 1
+        parquet_uri = await self._ports.save_data_object_parquet(
+            self._session_id,
+            obj_id,
+            result.rows,
+            result.columns,
+        )
+        now_utc = datetime.now(UTC)
+        wm_snapshot = {
+            ref: self._guardrail_context.watermarks[ref]
+            for ref in result.referenced_tables
+            if ref in self._guardrail_context.watermarks
+        }
         meta = DataObjectMeta(
             obj_id=obj_id,
             sql=sql,
@@ -899,10 +1031,17 @@ class AgentToolExecutor:
             row_count=result.row_count,
             lane=result.lane,
             yellow_reasons=result.yellow_reasons,
-            parquet_uri=None,
+            parquet_uri=parquet_uri,
             parent_obj_ids=(),
             referenced_tables=result.referenced_tables,
             domain_code=domain_code,
+            source_kind="warehouse",
+            is_truncated=result.is_truncated,
+            datasource_code=datasource_code,
+            watermark_snapshot=wm_snapshot,
+            access_scope_hash=self._access_scope_hash,
+            created_at=now_utc,
+            expires_at=now_utc + timedelta(hours=self._parquet_ttl_hours),
         )
         mat = MaterializedDataObject(
             meta=meta,
@@ -910,14 +1049,17 @@ class AgentToolExecutor:
             display_rows=result.display_rows,
             freshness_notices=tuple(n.message for n in result.freshness_notices),
         )
+        self._session_objects[obj_id] = meta
         self._materialized_objects.append(mat)
         self._executed_sqls.append(
             {
+                "tool": "run_warehouse_sql",
                 "sql": sql,
                 "domain_code": domain_code,
                 "status": "ok",
                 "violation_codes": [],
                 "row_count": result.row_count,
+                "is_truncated": result.is_truncated,
                 "lane": result.lane,
                 "obj_id": obj_id,
                 "error_message": None,
@@ -934,7 +1076,186 @@ class AgentToolExecutor:
             "obj_id": obj_id,
             "lane": result.lane,
             "row_count": result.row_count,
-            "preview_truncated": rows_truncated,
+            "is_truncated": result.is_truncated,
+            "preview_truncated": rows_truncated or result.row_count > len(preview_display),
+            "columns": [
+                {
+                    "key": c.key,
+                    "display_name": c.display_name,
+                    "unit": c.unit,
+                    "additivity": c.additivity,
+                    "lane": c.lane,
+                }
+                for c in result.columns
+            ],
+            "preview_display_rows": preview_display,
+        }
+        if result.is_truncated:
+            ok_payload["truncation_warning"] = (
+                f"结果已达单次拉数上限（{self._max_sql_rows} 行）并被截断，"
+                "不可直接用于 run_duckdb_sql 做全量汇总；"
+                "如需完整聚合请先在 SQL 中 GROUP BY 或缩小范围"
+            )
+        if result.yellow_reasons:
+            ok_payload["yellow_reasons"] = list(result.yellow_reasons)
+        if result.freshness_notices:
+            ok_payload["freshness_notices"] = [n.message for n in result.freshness_notices]
+        if result.empty_result_suggestions:
+            ok_payload["empty_result_suggestions"] = [
+                s.message for s in result.empty_result_suggestions
+            ]
+
+        lane_cn = "绿标" if result.lane == "green" else "黄标"
+        trunc_suffix = "，已截断" if result.is_truncated else ""
+        return ToolExecutionOutcome(
+            content=truncate_tool_payload(ok_payload, max_chars=MAX_TOOL_OUTPUT_CHARS),
+            is_error=False,
+            is_sql_failure=False,
+            fold_summary=(
+                f"[已折叠: {obj_id} 查出 {result.row_count} 行"
+                f"（{lane_cn}{trunc_suffix}），详见最终结果清单]"
+            ),
+            event_summary=f"查出 {result.row_count} 行（{obj_id}，{lane_cn}{trunc_suffix}）",
+            event_data={
+                "status": "ok",
+                "obj_id": obj_id,
+                "row_count": result.row_count,
+                "is_truncated": result.is_truncated,
+                "lane": result.lane,
+            },
+        )
+
+    async def _run_duckdb_sql(self, args: Mapping[str, Any]) -> ToolExecutionOutcome:
+        sql = _require_non_empty_str(args, "sql")
+        column_labels = _optional_str_mapping(args, "column_labels")
+        try:
+            result = await self._ports.run_duckdb_sql(
+                sql,
+                session_id=self._session_id,
+                available_objects=self._session_objects,
+                context=self._guardrail_context,
+                access_scope_hash=self._access_scope_hash or "",
+                column_labels=column_labels,
+                max_rows=self._max_sql_rows,
+            )
+        except (DataPilotError, ValueError) as exc:
+            self._executed_sqls.append(
+                {
+                    "tool": "run_duckdb_sql",
+                    "sql": sql,
+                    "status": "execution_error",
+                    "violation_codes": [],
+                    "row_count": 0,
+                    "lane": "green",
+                    "obj_id": None,
+                    "error_message": str(exc),
+                }
+            )
+            return ToolExecutionOutcome(
+                content=truncate_tool_payload({"status": "execution_error", "error": str(exc)}),
+                is_error=True,
+                is_sql_failure=True,
+                fold_summary="[已折叠: DuckDB SQL 执行异常]",
+                event_summary=f"DuckDB SQL 执行异常: {exc}",
+                event_data={"status": "execution_error"},
+            )
+
+        if result.status != "ok":
+            v_codes = [v.code for v in result.violations]
+            self._executed_sqls.append(
+                {
+                    "tool": "run_duckdb_sql",
+                    "sql": sql,
+                    "status": result.status,
+                    "violation_codes": v_codes,
+                    "row_count": 0,
+                    "lane": result.lane,
+                    "obj_id": None,
+                    "error_message": result.error_message,
+                }
+            )
+            err_payload: dict[str, Any] = {
+                "status": result.status,
+                "error_message": result.error_message,
+                "violations": [
+                    {"code": v.code, "gate": v.gate, "message": v.message}
+                    for v in result.violations
+                ],
+            }
+            return ToolExecutionOutcome(
+                content=truncate_tool_payload(err_payload, max_chars=MAX_TOOL_OUTPUT_CHARS),
+                is_error=True,
+                is_sql_failure=True,
+                fold_summary=f"[已折叠: DuckDB {result.status} ({','.join(v_codes) or 'error'})]",
+                event_summary=f"DuckDB 未通过 ({result.status}): {result.error_message or ''}",
+                event_data={"status": result.status, "violation_codes": v_codes},
+            )
+
+        obj_id = f"obj_{self._next_obj_seq}"
+        self._next_obj_seq += 1
+        parquet_uri = await self._ports.save_data_object_parquet(
+            self._session_id,
+            obj_id,
+            result.rows,
+            result.columns,
+        )
+        now_utc = datetime.now(UTC)
+        domain_code = self._guardrail_context.domain_code or self._preferred_domain_code
+        meta = DataObjectMeta(
+            obj_id=obj_id,
+            sql=sql,
+            columns=result.columns,
+            row_count=result.row_count,
+            lane=result.lane,
+            yellow_reasons=result.yellow_reasons,
+            parquet_uri=parquet_uri,
+            parent_obj_ids=result.parent_obj_ids,
+            referenced_tables=result.referenced_tables,
+            domain_code=domain_code,
+            source_kind="duckdb",
+            is_truncated=result.is_truncated,
+            watermark_snapshot=dict(result.watermark_snapshot),
+            access_scope_hash=self._access_scope_hash,
+            created_at=now_utc,
+            expires_at=now_utc + timedelta(hours=self._parquet_ttl_hours),
+        )
+        mat = MaterializedDataObject(
+            meta=meta,
+            rows=result.rows,
+            display_rows=result.display_rows,
+            freshness_notices=(),
+        )
+        self._session_objects[obj_id] = meta
+        self._materialized_objects.append(mat)
+        self._executed_sqls.append(
+            {
+                "tool": "run_duckdb_sql",
+                "sql": sql,
+                "domain_code": domain_code,
+                "status": "ok",
+                "violation_codes": [],
+                "row_count": result.row_count,
+                "is_truncated": result.is_truncated,
+                "lane": result.lane,
+                "obj_id": obj_id,
+                "parent_obj_ids": list(result.parent_obj_ids),
+                "error_message": None,
+            }
+        )
+
+        preview_display, rows_truncated = truncate_rows_preview(
+            result.display_rows,
+            max_rows=MAX_TOOL_PREVIEW_ROWS,
+            max_cell_chars=MAX_TOOL_CELL_CHARS,
+        )
+        ok_payload: dict[str, Any] = {
+            "status": "ok",
+            "obj_id": obj_id,
+            "parent_obj_ids": list(result.parent_obj_ids),
+            "lane": result.lane,
+            "row_count": result.row_count,
+            "is_truncated": result.is_truncated,
+            "preview_truncated": rows_truncated or result.row_count > len(preview_display),
             "columns": [
                 {
                     "key": c.key,
@@ -949,12 +1270,6 @@ class AgentToolExecutor:
         }
         if result.yellow_reasons:
             ok_payload["yellow_reasons"] = list(result.yellow_reasons)
-        if result.freshness_notices:
-            ok_payload["freshness_notices"] = [n.message for n in result.freshness_notices]
-        if result.empty_result_suggestions:
-            ok_payload["empty_result_suggestions"] = [
-                s.message for s in result.empty_result_suggestions
-            ]
 
         lane_cn = "绿标" if result.lane == "green" else "黄标"
         return ToolExecutionOutcome(
@@ -962,13 +1277,19 @@ class AgentToolExecutor:
             is_error=False,
             is_sql_failure=False,
             fold_summary=(
-                f"[已折叠: {obj_id} 查出 {result.row_count} 行（{lane_cn}），详见最终结果清单]"
+                f"[已折叠: DuckDB {obj_id} 产出 {result.row_count} 行（{lane_cn}），"
+                f"父对象={','.join(result.parent_obj_ids)}]"
             ),
-            event_summary=f"查出 {result.row_count} 行（{obj_id}，{lane_cn}）",
+            event_summary=(
+                f"DuckDB 产出 {result.row_count} 行（{obj_id}，{lane_cn}，"
+                f"基于 {','.join(result.parent_obj_ids)}）"
+            ),
             event_data={
                 "status": "ok",
                 "obj_id": obj_id,
+                "parent_obj_ids": list(result.parent_obj_ids),
                 "row_count": result.row_count,
+                "is_truncated": result.is_truncated,
                 "lane": result.lane,
             },
         )

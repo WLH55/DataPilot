@@ -22,6 +22,7 @@ from datapilot.data.guardrails.models import (
 )
 from datapilot.data.guardrails.sql_guardrail import (
     SqlGuardrail,
+    apply_top_level_limit_clamp,
     has_executable_comment_or_hint,
 )
 from datapilot.data.guardrails.translator import (
@@ -51,6 +52,7 @@ __all__ = [
     "ResultTranslator",
     "SqlGuardrail",
     "WhereLiteralCondition",
+    "apply_top_level_limit_clamp",
     "build_empty_result_suggestions",
     "build_freshness_notices",
     "format_cell_display",

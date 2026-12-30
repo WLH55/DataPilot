@@ -20,7 +20,10 @@ from datapilot.data.guardrails._ast_common import (
     _column_hits_restricted_physical,
     _compute_expr_lineage,
     _ExprLineage,
+    _extract_int_literal,
     _is_in_output_alias_clause,
+    _is_inside_window,
+    _is_nested_subquery_node,
     _PreAggInfo,
     _projection_output_name,
     _resolve_column_to_source,
@@ -54,9 +57,41 @@ from datapilot.data.guardrails.models import (
 )
 from datapilot.semantic.assets import ColumnAsset
 
-__all__ = ["SqlGuardrail", "has_executable_comment_or_hint"]
+__all__ = ["SqlGuardrail", "apply_top_level_limit_clamp", "has_executable_comment_or_hint"]
 
 _MULTI_DAY = object()
+
+
+def apply_top_level_limit_clamp(tree: exp.Expr, max_rows: int) -> tuple[exp.Expr, bool]:
+    """Clamp top-level Select/Union LIMIT to max_rows+1 unless a smaller literal LIMIT exists.
+
+    Returns (clamped_ast_copy, probe_applied). Preserves smaller literal LIMIT <= max_rows
+    verbatim so intentional Top-N queries report is_truncated=False.
+    """
+    if max_rows < 1:
+        raise ValueError("max_rows 必须 >= 1")
+    clamped = tree.copy()
+    target: exp.Expr = clamped
+    while (
+        isinstance(target, exp.Subquery)
+        and target.this is not None
+        and not target.args.get("order")
+        and not target.args.get("limit")
+        and not target.args.get("offset")
+    ):
+        target = target.this
+
+    existing_limit = target.args.get("limit")
+    limit_val = (
+        _extract_int_literal(existing_limit.expression)
+        if isinstance(existing_limit, exp.Limit)
+        else None
+    )
+    if limit_val is not None and 0 <= limit_val <= max_rows:
+        return clamped, False
+
+    target.set("limit", exp.Limit(expression=exp.Literal.number(max_rows + 1)))
+    return clamped, True
 
 
 def _build_rls_predicate(
@@ -118,18 +153,24 @@ def _rewrite_tables_with_rls_and_views(
     *,
     dialect: str,
     forbid_external_catalog: bool,
-) -> tuple[str | None, list[GuardrailViolation]]:
+    max_rows: int | None = None,
+) -> tuple[str | None, str | None, list[GuardrailViolation], bool]:
     """Gate 2.2 final step: replace every physical/logical exp.Table with a pure safe subquery."""
     rewritten = tree.copy()
     root_scope = build_scope(rewritten)
     if root_scope is None:
-        return None, [
-            GuardrailViolation(
-                code="scope_build_failed",
-                gate="gate_2_2_rls",
-                message="无法解析 SQL 作用域以执行安全子查询改写",
-            )
-        ]
+        return (
+            None,
+            None,
+            [
+                GuardrailViolation(
+                    code="scope_build_failed",
+                    gate="gate_2_2_rls",
+                    message="无法解析 SQL 作用域以执行安全子查询改写",
+                )
+            ],
+            False,
+        )
 
     violations: list[GuardrailViolation] = []
     replacements: list[tuple[exp.Table, exp.Subquery]] = []
@@ -220,7 +261,7 @@ def _rewrite_tables_with_rls_and_views(
                     col.set("db", None)
 
     if violations:
-        return None, violations
+        return None, None, violations, False
 
     for old_table, wrapped_subquery in replacements:
         old_table.replace(wrapped_subquery)
@@ -234,15 +275,25 @@ def _rewrite_tables_with_rls_and_views(
         if not tbl_node.db and tbl_node.name.casefold() in known_cte_names:
             continue
         tbl_sql = tbl_node.sql(dialect=dialect)
-        return None, [
-            GuardrailViolation(
-                code="unwrapped_table_detected",
-                gate="gate_2_2_rls",
-                message=f"安全改写兜底拦截：检测到未经过权限包裹的表引用 '{tbl_sql}'",
-            )
-        ]
+        return (
+            None,
+            None,
+            [
+                GuardrailViolation(
+                    code="unwrapped_table_detected",
+                    gate="gate_2_2_rls",
+                    message=f"安全改写兜底拦截：检测到未经过权限包裹的表引用 '{tbl_sql}'",
+                )
+            ],
+            False,
+        )
 
-    return rewritten.sql(dialect=dialect, comments=False), []
+    cost_check_sql = rewritten.sql(dialect=dialect, comments=False)
+    limit_probe_applied = False
+    if max_rows is not None:
+        rewritten, limit_probe_applied = apply_top_level_limit_clamp(rewritten, max_rows)
+
+    return rewritten.sql(dialect=dialect, comments=False), cost_check_sql, [], limit_probe_applied
 
 
 class SqlGuardrail:
@@ -261,6 +312,7 @@ class SqlGuardrail:
         context: GuardrailContext,
         *,
         dialect: str,
+        max_rows: int | None = None,
     ) -> GuardrailDecision:
         """Run Gates 2.1–2.4 over AST and rewrite physical/logical tables with RLS subqueries."""
         root, readonly_violations = _validate_ast_readonly(
@@ -510,6 +562,8 @@ class SqlGuardrail:
                         is_masked=prev_l.is_masked or lin.is_masked,
                         metric_codes=prev_l.metric_codes | lin.metric_codes,
                         inferred_additivity=merged_add,
+                        reads_table_data=prev_l.reads_table_data or lin.reads_table_data,
+                        is_count_agg=prev_l.is_count_agg and lin.is_count_agg,
                     )
                 else:
                     col_lineages_map[out_cf] = lin
@@ -571,8 +625,30 @@ class SqlGuardrail:
                         referenced_columns=tuple(sorted(lin.referenced_columns)),
                         is_masked=lin.is_masked,
                         inferred_additivity=lin.inferred_additivity,
+                        is_count_agg=lin.is_count_agg,
                     )
                 )
+
+        # Gate 2.1 anti-SELECT NULL / pure-constant fabrication block.
+        if not referenced_tables_ordered or (
+            root_output is not None
+            and not any(lin.reads_table_data for lin in root_output.ordered_lineages)
+        ):
+            return GuardrailDecision(
+                passed=False,
+                original_sql=sql,
+                violations=(
+                    GuardrailViolation(
+                        code="constant_only_query_forbidden",
+                        gate="gate_2_1_readonly",
+                        message=(
+                            "禁止执行未读取业务表物理列或行计数的纯常量/SELECT NULL 查询，"
+                            "请显式查询已授权业务列或 COUNT(*)"
+                        ),
+                    ),
+                ),
+                referenced_tables=tuple(referenced_tables_ordered),
+            )
 
         route_violations = _check_single_metric_routes(
             outer_lineages, referenced_tables_ordered, context
@@ -585,12 +661,28 @@ class SqlGuardrail:
                 referenced_tables=tuple(referenced_tables_ordered),
             )
 
-        rewritten_sql, rls_violations = _rewrite_tables_with_rls_and_views(
-            root,
-            context,
-            table_index,
-            dialect=dialect,
-            forbid_external_catalog=self._config.forbid_external_catalog,
+        has_top_level_group_by = isinstance(root, exp.Select) and root.args.get("group") is not None
+        has_top_level_agg = isinstance(root, exp.Select) and any(
+            isinstance(n, exp.AggFunc)
+            and not _is_nested_subquery_node(n, proj)
+            and not _is_inside_window(n, proj)
+            for proj in root.expressions
+            for n in proj.walk()
+        )
+        is_ungrouped_pure_agg = (
+            isinstance(root, exp.Select) and not has_top_level_group_by and has_top_level_agg
+        )
+        effective_clamp_rows = None if is_ungrouped_pure_agg else max_rows
+
+        rewritten_sql, cost_check_sql, rls_violations, limit_probe_applied = (
+            _rewrite_tables_with_rls_and_views(
+                root,
+                context,
+                table_index,
+                dialect=dialect,
+                forbid_external_catalog=self._config.forbid_external_catalog,
+                max_rows=effective_clamp_rows,
+            )
         )
         if rls_violations or rewritten_sql is None:
             return GuardrailDecision(
@@ -605,6 +697,7 @@ class SqlGuardrail:
             passed=True,
             original_sql=sql,
             rewritten_sql=rewritten_sql,
+            cost_check_sql=cost_check_sql,
             lane=lane,
             yellow_reasons=tuple(dict.fromkeys(yellow_reasons)),
             referenced_tables=tuple(referenced_tables_ordered),
@@ -613,6 +706,9 @@ class SqlGuardrail:
             where_literals=tuple(all_where_literals),
             single_row_cross_join_safe=total_safe_cross_joins > 0,
             safe_cross_join_count=total_safe_cross_joins,
+            has_top_level_group_by=has_top_level_group_by,
+            has_top_level_agg=has_top_level_agg,
+            limit_probe_applied=limit_probe_applied,
         )
 
     @staticmethod
@@ -638,6 +734,8 @@ class SqlGuardrail:
         for idx, out_name in enumerate(first.ordered_names):
             refs: set[tuple[str, str]] = set()
             is_masked = False
+            reads_table_data = False
+            is_count_agg = True
             metric_codes: set[str] = set()
             direct_refs: set[tuple[str, str] | None] = set()
             additivities: set[Additivity | None] = set()
@@ -646,11 +744,14 @@ class SqlGuardrail:
                     b_lin = branch.ordered_lineages[idx]
                     refs.update(b_lin.referenced_columns)
                     is_masked = is_masked or b_lin.is_masked
+                    reads_table_data = reads_table_data or b_lin.reads_table_data
+                    is_count_agg = is_count_agg and b_lin.is_count_agg
                     metric_codes.update(b_lin.metric_codes)
                     direct_refs.add(b_lin.direct_ref)
                     additivities.add(b_lin.inferred_additivity)
                 else:
                     additivities.add(None)
+                    is_count_agg = False
             unified_direct = next(iter(direct_refs)) if len(direct_refs) == 1 else None
             unified_add = next(iter(additivities)) if len(additivities) == 1 else None
             merged_lin = _ExprLineage(
@@ -659,6 +760,8 @@ class SqlGuardrail:
                 is_masked=is_masked,
                 metric_codes=frozenset(metric_codes),
                 inferred_additivity=unified_add,
+                reads_table_data=reads_table_data,
+                is_count_agg=is_count_agg,
             )
             ordered_lineages.append(merged_lin)
             merged_cols[out_name.casefold()] = merged_lin

@@ -19,6 +19,7 @@ from sqlglot.errors import SqlglotError
 WarehouseEngine = Literal["doris", "mysql"]
 KeyModel = Literal["UNIQUE_KEY", "AGGREGATE_KEY", "DUPLICATE_KEY", "PRIMARY_KEY", "NONE"]
 ConnectionFactory = Callable[..., Any]
+MAX_FETCH_ROWS_HARD_CAP = 100_001
 
 _T = TypeVar("_T")
 _WORKLOAD_GROUP_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -697,8 +698,8 @@ class WarehouseAdapter(ABC):
         catalog: str | None = None,
     ) -> list[dict[str, Any]]:
         """Execute a validated read-only SELECT query with hard row truncation."""
-        if not 1 <= max_rows <= 1000:
-            raise ValueError("max_rows 必须在 1 到 1000 之间")
+        if not 1 <= max_rows <= MAX_FETCH_ROWS_HARD_CAP:
+            raise ValueError(f"max_rows 必须在 1 到 {MAX_FETCH_ROWS_HARD_CAP} 之间")
         if isinstance(params, (str, bytes)):
             raise TypeError("params 必须为序列，不能直接传字符串")
         target_db = self._validate_catalog_and_db(database, catalog)

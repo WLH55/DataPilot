@@ -25,8 +25,10 @@ AGENT_FORBIDDEN_IMPORTS = frozenset(
         "aiomysql",
         "datapilot.api",
         "datapilot.db",
+        "duckdb",
         "fastapi",
         "psycopg",
+        "pyarrow",
         "pymysql",
         "sqlalchemy",
         "starlette",
@@ -232,6 +234,10 @@ def test_boundary_checker_catches_forbidden_imports(tmp_path: Path) -> None:
     (tmp_path / "core" / "bad.py").write_text("import httpx\n", encoding="utf-8")
     (tmp_path / "core" / "bad_rel.py").write_text("from ..db import engine\n", encoding="utf-8")
     (tmp_path / "agent" / "bad.py").write_text("import pymysql\n", encoding="utf-8")
+    (tmp_path / "agent" / "bad_duckdb.py").write_text("import duckdb\n", encoding="utf-8")
+    (tmp_path / "agent" / "bad_pyarrow.py").write_text(
+        "import pyarrow.parquet as pq\n", encoding="utf-8"
+    )
     (tmp_path / "data" / "guardrails" / "bad.py").write_text(
         "from datapilot.data.adapters import doris\n", encoding="utf-8"
     )
@@ -239,7 +245,9 @@ def test_boundary_checker_catches_forbidden_imports(tmp_path: Path) -> None:
         "from sqlalchemy.orm import Session\n", encoding="utf-8"
     )
     violations = _find_python_violations(tmp_path)
-    assert len(violations) == 5
+    assert len(violations) == 7
+    assert any("bad_duckdb.py" in item and "'duckdb'" in item for item in violations)
+    assert any("bad_pyarrow.py" in item and "'pyarrow.parquet'" in item for item in violations)
     assert not any("core/good.py" in item for item in violations)
 
 

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from typing import Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     DotEnvSettingsSource,
@@ -13,6 +14,8 @@ from pydantic_settings import (
 )
 
 from datapilot.core.env import AppEnv, resolve_env_files
+
+_DUCKDB_MEMORY_LIMIT_RE = re.compile(r"^[1-9][0-9]*(?:B|KB|MB|GB|KiB|MiB|GiB)$")
 
 
 class ApiSettings(BaseSettings):
@@ -30,12 +33,28 @@ class ApiSettings(BaseSettings):
     admin_token: str | None = Field(default=None, repr=False)
     dev_allow_anonymous: bool = False
     drift_patrol_interval_minutes: int = Field(default=0, ge=0, le=10080)
+    max_query_rows: int = Field(default=10_000, ge=1, le=100_000)
+    parquet_dir: str = ".datapilot_data/parquet"
+    parquet_ttl_hours: int = Field(default=24, ge=1, le=720)
+    duckdb_memory_limit: str = "512MB"
+    duckdb_threads: int = Field(default=2, ge=1, le=16)
+    duckdb_timeout_seconds: float = Field(default=10.0, gt=0.0, le=120.0)
     cors_origins: list[str] = Field(
         default_factory=lambda: [
             "http://127.0.0.1:5173",
             "http://localhost:5173",
         ]
     )
+
+    @field_validator("duckdb_memory_limit")
+    @classmethod
+    def _validate_duckdb_memory_limit(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _DUCKDB_MEMORY_LIMIT_RE.match(cleaned):
+            raise ValueError(
+                "DATAPILOT_DUCKDB_MEMORY_LIMIT 格式无效，须为如 512MB、1GB、256MiB 的正整数内存上限"
+            )
+        return cleaned
 
     @classmethod
     def settings_customise_sources(

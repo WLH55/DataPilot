@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Sequence
-from datetime import date
+from collections.abc import AsyncIterator, Mapping, Sequence
+from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
+import pytest
+
 from datapilot.agent import (
+    ROLLING_SUMMARY_PREFIX,
     AgentRunner,
     DomainSummary,
     FastPolicy,
@@ -18,8 +22,12 @@ from datapilot.agent import (
     check_hard_brakes,
     compress_columns_for_llm,
     effective_context_limit,
+    maybe_compress_context_level2,
     prune_old_tool_outputs,
     reconcile_dangling_tool_calls,
+    render_deterministic_fallback,
+    render_soft_grounding_appendix,
+    split_messages_for_level2_compression,
     truncate_rows_preview,
     truncate_tool_payload,
     verify_answer_numbers,
@@ -31,15 +39,19 @@ from datapilot.core.contracts import (
     DataObjectMeta,
     SessionState,
 )
+from datapilot.core.errors import ForbiddenError
+from datapilot.data.duckdb_executor import DuckDbExecutor
 from datapilot.data.guardrails import (
     GuardedQueryResult,
     GuardrailContext,
     ResultTranslator,
     SqlGuardrail,
 )
+from datapilot.data.parquet_store import LocalParquetStore
 from datapilot.llm.chat import (
     ChatResponse,
     ChatStreamChunk,
+    LlmError,
     ModelRouter,
     TokenUsage,
     ToolDefinition,
@@ -56,6 +68,7 @@ from datapilot.semantic.assets import (
     ValueAnchorAsset,
 )
 from datapilot.semantic.join_graph import JoinPathsResult, JoinPathView
+from datapilot.semantic.release import AssetRecord, build_release_package
 from datapilot.semantic.retriever import (
     AccessScope,
     RetrievalResult,
@@ -155,13 +168,25 @@ class _FakeAgentPorts:
         self,
         *,
         rows_by_sql_substring: dict[str, list[dict[str, Any]]] | None = None,
+        parquet_dir: Path | None = None,
+        live_watermarks: dict[str, str | None] | None = None,
+        force_truncated: bool = False,
     ) -> None:
         self._guardrail = SqlGuardrail()
         self._translator = ResultTranslator()
         self._rows_map = rows_by_sql_substring or {}
+        self._parquet_store = LocalParquetStore(parquet_dir) if parquet_dir is not None else None
+        self._duckdb_executor = DuckDbExecutor()
+        self._mem_rows: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self._live_watermarks: dict[str, str | None] = (
+            dict(live_watermarks) if live_watermarks is not None else {TABLE_A: "2026-12-27"}
+        )
+        self._force_truncated = force_truncated
         self.retrieve_calls: list[str] = []
         self.expand_calls: list[str] = []
         self.sql_contexts: list[GuardrailContext] = []
+        self.rebuild_calls: list[tuple[str, tuple[str, ...]]] = []
+        self.read_rows_calls: list[tuple[str, str]] = []
 
         self._domain = DomainAsset(
             code="investment_analysis",
@@ -349,7 +374,7 @@ class _FakeAgentPorts:
         domain_code: str,
         datasource_code: str | None = None,
         context: GuardrailContext,
-        max_rows: int = 500,
+        max_rows: int = 10_000,
     ) -> GuardedQueryResult:
         del domain_code, datasource_code, max_rows
         self.sql_contexts.append(context)
@@ -366,7 +391,112 @@ class _FakeAgentPorts:
             if needle in sql:
                 rows = candidate_rows
                 break
-        return self._translator.translate(decision, context, rows)
+        return self._translator.translate(
+            decision,
+            context,
+            rows,
+            is_truncated=self._force_truncated,
+        )
+
+    async def run_duckdb_sql(
+        self,
+        sql: str,
+        *,
+        session_id: str,
+        available_objects: Mapping[str, DataObjectMeta],
+        context: GuardrailContext,
+        access_scope_hash: str,
+        column_labels: Mapping[str, str] | None = None,
+        max_rows: int = 10_000,
+    ) -> GuardedQueryResult:
+        if self._parquet_store is None:
+            return GuardedQueryResult(
+                status="execution_error",
+                original_sql=sql,
+                error_message="测试未启用 ParquetStore",
+            )
+        return await self._duckdb_executor.execute(
+            sql,
+            session_id=session_id,
+            available_objects=available_objects,
+            parquet_store=self._parquet_store,
+            current_access_scope_hash=access_scope_hash,
+            current_watermarks=self._live_watermarks,
+            guardrail_context=context,
+            column_labels=column_labels,
+            max_rows=max_rows,
+        )
+
+    async def save_data_object_parquet(
+        self,
+        session_id: str,
+        obj_id: str,
+        rows: Sequence[Mapping[str, Any]],
+        columns: Sequence[ColumnDisplayMeta],
+    ) -> str | None:
+        self._mem_rows[(session_id, obj_id)] = [dict(r) for r in rows]
+        if self._parquet_store is None:
+            return None
+        return self._parquet_store.write_rows(session_id, obj_id, rows, columns)
+
+    async def read_data_object_rows(
+        self,
+        session_id: str,
+        obj_id: str,
+    ) -> list[dict[str, Any]] | None:
+        self.read_rows_calls.append((session_id, obj_id))
+        if self._parquet_store is not None:
+            if not self._parquet_store.exists(session_id, obj_id):
+                return None
+            return self._parquet_store.read_rows(session_id, obj_id)
+        return self._mem_rows.get((session_id, obj_id))
+
+    async def delete_data_object_parquet(
+        self,
+        session_id: str,
+        obj_id: str,
+    ) -> bool:
+        self._mem_rows.pop((session_id, obj_id), None)
+        if self._parquet_store is not None:
+            return self._parquet_store.delete(session_id, obj_id)
+        return True
+
+    async def rebuild_guardrail_context(
+        self,
+        domain_code: str,
+        visible_table_refs: Sequence[str],
+        *,
+        access_scope: AccessScope,
+        reference_now: datetime | None = None,
+    ) -> GuardrailContext:
+        self.rebuild_calls.append((domain_code, tuple(visible_table_refs)))
+        pkg = build_release_package(
+            domain_code,
+            [
+                AssetRecord(self._domain),
+                AssetRecord(self._table_a),
+                AssetRecord(self._table_b),
+                *(AssetRecord(c) for c in self._cols_a),
+                *(AssetRecord(c) for c in self._cols_b),
+                AssetRecord(self._join_ab),
+                AssetRecord(self._rule),
+                AssetRecord(self._metric),
+            ],
+        )
+        wms = {k: v for k, v in self._live_watermarks.items() if v}
+        return GuardrailContext.from_release_package(
+            pkg,
+            access_scope=access_scope,
+            visible_table_refs=visible_table_refs,
+            watermarks=wms,
+            reference_now=reference_now,
+        )
+
+    async def get_current_watermarks(
+        self,
+        table_refs: Sequence[str],
+    ) -> dict[str, str | None]:
+        return {ref: self._live_watermarks.get(ref) for ref in table_refs}
 
 
 async def test_chitchat_zero_tools_direct_reply() -> None:
@@ -1270,3 +1400,459 @@ async def test_tiered_grounding_short_dates_small_ints_and_total_tokens_accounti
     )
     # 200 (step1 incl. 80 thought tokens) + 160 (step2 fallback prompt+completion) = 360
     assert res.total_tokens == 360
+
+
+async def test_spec_b_duckdb_tool_shared_retry_budget_and_level1_protection(
+    tmp_path: Path,
+) -> None:
+    ports = _FakeAgentPorts(
+        rows_by_sql_substring={
+            "ads_daily": [
+                {"project_id": 1, "cost": Decimal("200.00"), "roi_6": Decimal("0.50")},
+                {"project_id": 2, "cost": Decimal("300.00"), "roi_6": Decimal("0.70")},
+            ],
+        },
+        parquet_dir=tmp_path / "pq",
+    )
+    store = InMemorySessionStore()
+    scope = AccessScope(rls_filters={"project_id": ("1", "2")})
+
+    # 1. Warehouse query -> DuckDB secondary calculation -> grounded answer
+    client = _FakeChatClient(
+        [
+            _tool_resp([("c1", "retrieve_context", {"query": "花费"})]),
+            _tool_resp(
+                [
+                    (
+                        "c2",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost, "
+                                "MAX(roi_6) AS roi_6 "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "GROUP BY project_id"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            _tool_resp(
+                [
+                    (
+                        "c3",
+                        "run_duckdb_sql",
+                        {
+                            "sql": (
+                                "SELECT project_id, cost, cost * 2 AS doubled_cost "
+                                "FROM obj_1 ORDER BY cost DESC"
+                            ),
+                            "column_labels": {"doubled_cost": "双倍花费"},
+                        },
+                    )
+                ]
+            ),
+            _text_resp(
+                "项目 2 花费 $300.00（双倍花费 600），项目 1 花费 $200.00（双倍花费 400）。"
+            ),
+        ]
+    )
+    runner = AgentRunner(
+        router=ModelRouter(reasoning=client),
+        ports=ports,
+        session_store=store,
+    )
+    res = await runner.run(
+        "查花费并算双倍花费",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_duck_1",
+        actor="alice",
+    )
+    assert res.grounding_passed is True
+    assert [o.obj_id for o in res.data_objects] == ["obj_1", "obj_2"]
+    assert res.data_objects[0].source_kind == "warehouse"
+    assert res.data_objects[1].source_kind == "duckdb"
+    assert res.data_objects[1].parent_obj_ids == ("obj_1",)
+    assert res.data_objects[1].lane == "yellow"
+    assert (tmp_path / "pq" / "sess_duck_1" / "obj_1.parquet").is_file()
+    assert (tmp_path / "pq" / "sess_duck_1" / "obj_2.parquet").is_file()
+
+    # 2. Shared max_sql_retries=3 across warehouse + DuckDB failures triggers hard brake
+    ports_trunc = _FakeAgentPorts(
+        rows_by_sql_substring={"ads_daily": [{"project_id": 1, "cost": Decimal("100.00")}]},
+        parquet_dir=tmp_path / "pq_trunc",
+        force_truncated=True,
+    )
+    brake_client = _FakeChatClient(
+        [
+            _tool_resp([("r1", "retrieve_context", {"query": "花费"})]),
+            # 1) Warehouse produces truncated obj_1 (0 retry charge!)
+            _tool_resp(
+                [
+                    (
+                        "r2",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "GROUP BY project_id"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            # 2-5) Four distinct DuckDB failures (truncated obj_1) exceed max_sql_retries=3
+            _tool_resp([("d1", "run_duckdb_sql", {"sql": "SELECT cost FROM obj_1 LIMIT 1"})]),
+            _tool_resp([("d2", "run_duckdb_sql", {"sql": "SELECT cost FROM obj_1 LIMIT 2"})]),
+            _tool_resp([("d3", "run_duckdb_sql", {"sql": "SELECT cost FROM obj_1 LIMIT 3"})]),
+            _tool_resp([("d4", "run_duckdb_sql", {"sql": "SELECT cost FROM obj_1 LIMIT 4"})]),
+        ]
+    )
+    runner_brake = AgentRunner(
+        router=ModelRouter(reasoning=brake_client),
+        ports=ports_trunc,
+    )
+    res_brake = await runner_brake.run(
+        "测试共享重试上限",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_trunc_brake",
+    )
+    assert res_brake.brake_triggered == "max_sql_retries"
+
+    # 3. Level-1 ~60% folding protects latest run_duckdb_sql output
+    msgs = [
+        ChatMessage(role="system", content="sys"),
+        ChatMessage(role="user", content="q"),
+        ChatMessage(
+            role="assistant",
+            tool_calls=(ChatToolCall(id="w1", name="run_warehouse_sql", arguments="{}"),),
+        ),
+        ChatMessage(role="tool", content="A" * 1000, tool_call_id="w1", name="run_warehouse_sql"),
+        ChatMessage(
+            role="assistant",
+            tool_calls=(ChatToolCall(id="d1", name="run_duckdb_sql", arguments="{}"),),
+        ),
+        ChatMessage(role="tool", content="B" * 1000, tool_call_id="d1", name="run_duckdb_sql"),
+        ChatMessage(role="assistant", content="done"),
+    ]
+    pruned, did_prune = prune_old_tool_outputs(
+        msgs,
+        effective_limit=1000,
+        estimated_tokens=900,
+        protected_tool_call_ids=frozenset({"d1"}),
+    )
+    assert did_prune is True
+    assert pruned[3].content is not None and pruned[3].content.startswith("[已折叠:")
+    assert pruned[5].content == "B" * 1000
+
+
+async def test_spec_b_level2_compression_boundaries_and_fail_open() -> None:
+    # Build a 4-turn conversation where Turn 1 & Turn 2 have tool call pairs
+    msgs = [
+        ChatMessage(role="system", content="system prompt"),
+        # Turn 1
+        ChatMessage(role="user", content="Turn 1"),
+        ChatMessage(
+            role="assistant",
+            tool_calls=(ChatToolCall(id="t1", name="retrieve_context", arguments="{}"),),
+        ),
+        ChatMessage(role="tool", content="R1 " * 200, tool_call_id="t1", name="retrieve_context"),
+        ChatMessage(role="assistant", content="Answer 1"),
+        # Turn 2
+        ChatMessage(role="user", content="Turn 2"),
+        ChatMessage(role="assistant", content="Answer 2"),
+        # Turn 3 (tail kept)
+        ChatMessage(role="user", content="Turn 3"),
+        ChatMessage(
+            role="assistant",
+            tool_calls=(ChatToolCall(id="t3", name="run_duckdb_sql", arguments="{}"),),
+        ),
+        ChatMessage(
+            role="tool", content='{"status":"ok"}', tool_call_id="t3", name="run_duckdb_sql"
+        ),
+        ChatMessage(role="assistant", content="Answer 3"),
+        # Turn 4 (tail kept)
+        ChatMessage(role="user", content="Turn 4"),
+    ]
+
+    split = split_messages_for_level2_compression(msgs, keep_recent_turns=2)
+    assert split is not None
+    head, middle, tail = split
+    assert head.role == "system"
+    assert [m.content for m in tail if m.role == "user"] == ["Turn 3", "Turn 4"]
+    assert tail[0].role == "user" and tail[0].content == "Turn 3"
+    # Tool pair in Turn 3 remains completely intact in tail
+    assert tail[1].role == "assistant" and tail[1].tool_calls[0].id == "t3"
+    assert tail[2].role == "tool" and tail[2].tool_call_id == "t3"
+    assert any(m.content == "Turn 1" for m in middle)
+    assert any(m.content == "Turn 2" for m in middle)
+
+    # 1. Successful Level-2 compression via Fast role
+    fast_ok = _FakeChatClient(
+        [_text_resp("### 用户核心目标与偏好\n查看投放花费\n### 已产出数据对象引用\nobj_1")]
+    )
+    reasoner = _FakeChatClient([])
+    obj_meta = DataObjectMeta(
+        obj_id="obj_1",
+        sql="SELECT 1",
+        columns=(
+            ColumnDisplayMeta(
+                key="cost",
+                display_name="花费 (USD)",
+                source_kind="metric",
+                lane="green",
+                additivity="additive",
+            ),
+        ),
+        row_count=2,
+    )
+    compressed, summary, did = await maybe_compress_context_level2(
+        msgs,
+        router=ModelRouter(reasoning=reasoner, fast=fast_ok),
+        effective_limit=1000,
+        estimated_tokens=850,
+        active_objects=[obj_meta],
+    )
+    assert did is True
+    assert summary is not None and "obj_1" in summary
+    assert compressed[0].role == "system" and "obj_1" in (compressed[0].content or "")
+    assert compressed[1].role == "user" and (compressed[1].content or "").startswith(
+        ROLLING_SUMMARY_PREFIX
+    )
+    assert compressed[2].role == "assistant"
+    assert compressed[3].content == "Turn 3"
+    assert compressed[-1].content == "Turn 4"
+
+    # 2. Fail-open when Fast model raises LlmError
+    class _FailingFastClient(_FakeChatClient):
+        async def complete(self, *args: Any, **kwargs: Any) -> ChatResponse:
+            raise LlmError("fast model timeout", status_code=504, retryable=True)
+
+    same_msgs, same_summary, did_fail = await maybe_compress_context_level2(
+        msgs,
+        router=ModelRouter(reasoning=reasoner, fast=_FailingFastClient([])),
+        effective_limit=1000,
+        estimated_tokens=850,
+        prior_summary="old_summary",
+    )
+    assert did_fail is False
+    assert same_summary == "old_summary"
+    assert same_msgs == msgs
+
+
+async def test_spec_b_multiturn_resume_grounding_draft_cleanup_and_leaf_fallback(
+    tmp_path: Path,
+) -> None:
+    store = InMemorySessionStore()
+    ports = _FakeAgentPorts(
+        rows_by_sql_substring={
+            "ads_daily": [
+                {"project_id": 1, "cost": Decimal("200.00")},
+                {"project_id": 2, "cost": Decimal("300.00")},
+            ]
+        },
+        parquet_dir=tmp_path / "pq",
+    )
+    scope = AccessScope(rls_filters={"project_id": ("1", "2")})
+
+    # Turn 1: Includes a 0-Token retry that self-corrects -> failed draft & retry prompt cleaned!
+    c_turn1 = _FakeChatClient(
+        [
+            _tool_resp([("t1", "retrieve_context", {"query": "花费"})]),
+            _tool_resp(
+                [
+                    (
+                        "t2",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "GROUP BY project_id"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            # First draft has fabricated $999.99 -> triggers 0-Token retry
+            _text_resp("项目 1 花费 $200.00，预计明天涨到 $999.99。"),
+            # Retry self-corrects cleanly
+            _text_resp("项目 1 花费 $200.00，项目 2 花费 $300.00，合计 $500.00。"),
+        ]
+    )
+    runner1 = AgentRunner(router=ModelRouter(reasoning=c_turn1), ports=ports, session_store=store)
+    res1 = await runner1.run(
+        "查项目花费",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_mt_1",
+        actor="alice",
+    )
+    assert res1.grounding_passed is True
+    assert res1.grounding_retries == 1
+    saved_after_t1 = await store.load("sess_mt_1")
+    assert saved_after_t1 is not None
+    assert not any(
+        "999.99" in (m.content or "") or "数字溯源核查未通过" in (m.content or "")
+        for m in saved_after_t1.messages
+    )
+
+    # Actor mismatch on resume raises ForbiddenError
+    runner_bob = AgentRunner(
+        router=ModelRouter(reasoning=_FakeChatClient([_text_resp("hi")])),
+        ports=ports,
+        session_store=store,
+    )
+    with pytest.raises(ForbiddenError):
+        await runner_bob.run(
+            "偷看会话",
+            access_scope=scope,
+            reference_date=REF_DATE,
+            session_id="sess_mt_1",
+            actor="bob",
+        )
+
+    # Turn 2a: Follow-up WITHOUT new SQL grounds against historical obj_1 ($500.00 & 60%)!
+    c_turn2a = _FakeChatClient(
+        [_text_resp("回顾上轮结果，总花费 $500.00，其中项目 2 花费 $300.00 占比 60%。")]
+    )
+    runner2a = AgentRunner(router=ModelRouter(reasoning=c_turn2a), ports=ports, session_store=store)
+    res2a = await runner2a.run(
+        "帮我解释项目 2 占比",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_mt_1",
+        actor="alice",
+    )
+    assert res2a.grounding_passed is True
+    assert len(ports.rebuild_calls) == 1
+    assert TABLE_A in ports.rebuild_calls[0][1]
+
+    # Turn 2b: Direct SQL without re-calling retrieve_context works (GuardrailContext restored!)
+    # AND new object gets monotonic obj_2, with ZERO lazy historical Parquet reads.
+    reads_before_t2b = len(ports.read_rows_calls)
+    c_turn2b = _FakeChatClient(
+        [
+            _tool_resp(
+                [
+                    (
+                        "t3",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "GROUP BY project_id"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            _text_resp("重新查询完成，总花费 $500.00。"),
+        ]
+    )
+    runner2b = AgentRunner(router=ModelRouter(reasoning=c_turn2b), ports=ports, session_store=store)
+    res2b = await runner2b.run(
+        "再查一次",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_mt_1",
+        actor="alice",
+    )
+    assert res2b.grounding_passed is True
+    assert [o.obj_id for o in res2b.data_objects] == ["obj_2"]
+    assert len(ports.read_rows_calls) == reads_before_t2b
+
+    # Turn 2c: Pure follow-up WITHOUT new SQL that triggers soft_warn must render formatted
+    # historical table rows instead of falsely saying "返回空结果（0 行）".
+    c_turn2c = _FakeChatClient(
+        [
+            _text_resp("综合预估下周花费可能涨到 $888.88。"),
+            _text_resp("再次预估下周花费可能涨到 $888.88。"),
+        ]
+    )
+    runner2c = AgentRunner(router=ModelRouter(reasoning=c_turn2c), ports=ports, session_store=store)
+    res2c = await runner2c.run(
+        "总结一下刚才的表",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_mt_1",
+        actor="alice",
+    )
+    assert res2c.grounding_severity == "soft_warn"
+    assert "返回空结果（0 行）" not in res2c.answer
+    assert "$200.00" in res2c.answer and "$300.00" in res2c.answer
+
+    # Turn 3: Watermark advances -> obj_1 & obj_2 are directly invalidated & deleted!
+    ports._live_watermarks[TABLE_A] = "2026-12-28"
+    c_turn3 = _FakeChatClient(
+        [
+            _tool_resp([("d_stale", "run_duckdb_sql", {"sql": "SELECT cost FROM obj_1"})]),
+            _text_resp("历史缓存因底表水位线更新已自动失效，请重新查询最新数仓。"),
+        ]
+    )
+    runner3 = AgentRunner(router=ModelRouter(reasoning=c_turn3), ports=ports, session_store=store)
+    res3 = await runner3.run(
+        "复用 obj_1",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_mt_1",
+        actor="alice",
+    )
+    assert not (tmp_path / "pq" / "sess_mt_1" / "obj_1.parquet").exists()
+    assert not (tmp_path / "pq" / "sess_mt_1" / "obj_2.parquet").exists()
+    assert res3.executed_sqls[0]["status"] == "blocked"
+    assert "duckdb_object_invalidated" in res3.executed_sqls[0]["violation_codes"]
+
+    # Leaf-table fallback & soft-warn rendering:
+    cols = (ColumnDisplayMeta(key="v", display_name="数值", source_kind="column", lane="green"),)
+    m1 = MaterializedDataObject(
+        meta=DataObjectMeta(obj_id="obj_1", sql="s1", columns=cols, row_count=1),
+        rows=({"v": 10},),
+        display_rows=({"v": "10"},),
+    )
+    m2 = MaterializedDataObject(
+        meta=DataObjectMeta(obj_id="obj_2", sql="s2", columns=cols, row_count=1),
+        rows=({"v": 20},),
+        display_rows=({"v": "20"},),
+    )
+    m3_child = MaterializedDataObject(
+        meta=DataObjectMeta(
+            obj_id="obj_3",
+            sql="s3",
+            columns=cols,
+            row_count=1,
+            parent_obj_ids=("obj_1", "obj_2"),
+            source_kind="duckdb",
+        ),
+        rows=({"v": 30},),
+        display_rows=({"v": "30"},),
+    )
+    # Two independent tables -> BOTH rendered with headings
+    fb_two = render_deterministic_fallback([m1, m2], reason="测试")
+    assert "obj_1" in fb_two and "obj_2" in fb_two
+    assert "10" in fb_two and "20" in fb_two
+    # Parent tables consumed by obj_3 -> ONLY leaf obj_3 rendered
+    fb_leaf = render_deterministic_fallback([m1, m2, m3_child], reason="测试")
+    assert "30" in fb_leaf
+    assert "obj_1" not in fb_leaf and "obj_2" not in fb_leaf
+    app_leaf = render_soft_grounding_appendix([m1, m2, m3_child], ["999"])
+    assert "30" in app_leaf
+    assert "obj_1" not in app_leaf and "obj_2" not in app_leaf
+
+    # Fallback renderer with empty display_rows must fall back to raw rows rather than "0 行".
+    m_raw_only = MaterializedDataObject(
+        meta=DataObjectMeta(obj_id="obj_9", sql="s9", columns=cols, row_count=1),
+        rows=({"v": 42},),
+        display_rows=(),
+    )
+    fb_raw = render_deterministic_fallback([m_raw_only], reason="测试")
+    assert "返回空结果（0 行）" not in fb_raw
+    assert "42" in fb_raw

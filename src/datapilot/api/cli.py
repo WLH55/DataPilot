@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 from collections.abc import Sequence
 from datetime import date
@@ -14,6 +15,7 @@ from datapilot.api.deps import build_agent_runner, build_services, close_service
 from datapilot.api.schemas import serialize_value
 from datapilot.api.settings import ApiSettings
 from datapilot.core.errors import DataPilotError
+from datapilot.data.parquet_store import LocalParquetStore, validate_session_id
 from datapilot.semantic.retriever import AccessScope
 
 __all__ = ["build_parser", "main", "parse_rls_args"]
@@ -93,7 +95,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ask.add_argument(
         "--session-id",
         default=None,
-        help="Optional session ID",
+        help="Optional session ID for multi-turn resume",
+    )
+    p_ask.add_argument(
+        "--actor",
+        default=None,
+        help="Optional caller actor name (defaults to DATAPILOT_ACTOR or 'default')",
     )
     p_ask.add_argument(
         "--database-url",
@@ -106,6 +113,29 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="Emit full structured JSON result to stdout",
+    )
+
+    p_clean = sub.add_parser(
+        "parquet-cleanup",
+        help="Sweep expired Parquet files and empty session directories",
+    )
+    p_clean.add_argument(
+        "--parquet-dir",
+        default=None,
+        help="Override Parquet directory (defaults to DATAPILOT_PARQUET_DIR)",
+    )
+    p_clean.add_argument(
+        "--ttl-hours",
+        type=int,
+        default=None,
+        help="Override TTL in hours (defaults to DATAPILOT_PARQUET_TTL_HOURS)",
+    )
+    p_clean.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        default=False,
+        help="Emit structured JSON summary to stdout",
     )
     return parser
 
@@ -120,6 +150,8 @@ async def _run_ask(args: argparse.Namespace) -> dict[str, Any]:
         rls_bypass=bool(args.rls_bypass),
     )
 
+    actor = (args.actor or os.environ.get("DATAPILOT_ACTOR") or "default").strip() or "default"
+    validated_sid = validate_session_id(args.session_id) if args.session_id is not None else None
     settings = ApiSettings(database_url=args.database_url) if args.database_url else ApiSettings()
     services = build_services(settings, require_llm=True)
     try:
@@ -129,7 +161,8 @@ async def _run_ask(args: argparse.Namespace) -> dict[str, Any]:
             access_scope=scope,
             domain_code=args.domain,
             reference_date=ref_date,
-            session_id=args.session_id,
+            session_id=validated_sid,
+            actor=actor,
         )
     finally:
         await close_services(services)
@@ -179,9 +212,29 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(f"\n[DataObjects] {obj_summary}")
                 usage = payload["usage"]
                 print(
-                    f"[Meta] model={payload['model']} steps={payload['steps']} "
+                    f"[Meta] session={payload['session_id']} model={payload['model']} "
+                    f"steps={payload['steps']} "
                     f"grounding={'PASS' if payload['grounding_passed'] else 'FALLBACK'} "
                     f"tokens={usage['total_tokens']}"
+                )
+            return 0
+        if args.command == "parquet-cleanup":
+            settings = ApiSettings()
+            target_dir = args.parquet_dir or settings.parquet_dir
+            ttl_hours = args.ttl_hours if args.ttl_hours is not None else settings.parquet_ttl_hours
+            store = LocalParquetStore(target_dir, ttl_hours=ttl_hours)
+            removed = store.sweep_expired(ttl_hours=ttl_hours)
+            summary = {
+                "parquet_dir": str(store.base_dir),
+                "ttl_hours": ttl_hours,
+                "removed_files": removed,
+            }
+            if args.as_json:
+                print(json.dumps(summary, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"Parquet 清理完成: 目录={summary['parquet_dir']} "
+                    f"TTL={ttl_hours}h 已清理文件数={removed}"
                 )
             return 0
     except (DataPilotError, ValueError) as exc:

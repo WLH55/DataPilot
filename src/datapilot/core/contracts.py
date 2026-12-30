@@ -4,14 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, runtime_checkable
+from zoneinfo import ZoneInfo
 
 Additivity = Literal["additive", "semi_additive", "non_additive"]
 ColumnSourceKind = Literal["metric", "column", "derived"]
+DataObjectSourceKind = Literal["warehouse", "duckdb"]
 GuardrailLane = Literal["green", "yellow"]
 ChatRole = Literal["system", "user", "assistant", "tool"]
 AgentEventKind = Literal["thinking", "tool_start", "tool_result", "final"]
 SessionStatus = Literal["active", "waiting_user", "completed", "failed"]
+
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 
 __all__ = [
     "Additivity",
@@ -23,10 +28,15 @@ __all__ = [
     "ColumnDisplayMeta",
     "ColumnSourceKind",
     "DataObjectMeta",
+    "DataObjectSourceKind",
     "GuardrailLane",
+    "SHANGHAI_TZ",
+    "SessionDetail",
     "SessionState",
     "SessionStatus",
     "SessionStore",
+    "SessionTurnRecord",
+    "check_object_invalidation_reason",
 ]
 
 
@@ -61,6 +71,51 @@ class DataObjectMeta:
     parent_obj_ids: tuple[str, ...] = ()
     referenced_tables: tuple[str, ...] = ()
     domain_code: str | None = None
+    source_kind: DataObjectSourceKind = "warehouse"
+    is_truncated: bool = False
+    datasource_code: str | None = None
+    watermark_snapshot: Mapping[str, str] = field(default_factory=dict)
+    access_scope_hash: str | None = None
+    created_at: datetime | None = None
+    expires_at: datetime | None = None
+    invalidated_at: datetime | None = None
+
+
+def check_object_invalidation_reason(
+    meta: DataObjectMeta,
+    *,
+    current_watermarks: Mapping[str, str | None],
+    now_utc: datetime | None = None,
+) -> str | None:
+    """Return a deterministic invalidation reason if meta expired, rolled day, or drifted."""
+    if meta.invalidated_at is not None:
+        return "already_invalidated"
+    now = now_utc if now_utc is not None else datetime.now(UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+
+    if meta.expires_at is not None:
+        exp_dt = meta.expires_at if meta.expires_at.tzinfo else meta.expires_at.replace(tzinfo=UTC)
+        if now >= exp_dt:
+            return "ttl_expired"
+
+    if meta.created_at is not None:
+        created_dt = (
+            meta.created_at if meta.created_at.tzinfo else meta.created_at.replace(tzinfo=UTC)
+        )
+        if created_dt.astimezone(SHANGHAI_TZ).date() != now.astimezone(SHANGHAI_TZ).date():
+            return "natural_day_rollover"
+
+    tracked_refs = set(meta.watermark_snapshot.keys()) | set(meta.referenced_tables)
+    for ref in sorted(tracked_refs):
+        if ref not in current_watermarks:
+            continue
+        recorded = (meta.watermark_snapshot.get(ref) or "").strip()
+        live = (current_watermarks.get(ref) or "").strip()
+        if recorded != live:
+            return f"watermark_changed:{ref}"
+
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +153,38 @@ class AgentEvent:
     data: Mapping[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class SessionTurnRecord:
+    """Lossless append-only record of one completed user/assistant turn."""
+
+    turn_index: int
+    user_question: str
+    assistant_answer: str
+    grounding_severity: str = "pass"
+    produced_obj_ids: tuple[str, ...] = ()
+    tool_trace: tuple[Mapping[str, Any], ...] = ()
+    token_usage: Mapping[str, int] = field(default_factory=dict)
+    created_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SessionDetail:
+    """Read-only inspection snapshot of a session, its raw turns, and object lineage."""
+
+    session_id: str
+    actor: str
+    domain_code: str | None
+    status: SessionStatus
+    version: int
+    access_scope_hash: str | None
+    visible_table_refs: tuple[str, ...]
+    compression_summary: str | None
+    created_at: datetime | None
+    updated_at: datetime | None
+    turns: tuple[SessionTurnRecord, ...] = ()
+    data_objects: tuple[DataObjectMeta, ...] = ()
+
+
 @dataclass(slots=True)
 class SessionState:
     """Persisted or in-memory state for a multi-turn or pausable Agent session."""
@@ -107,6 +194,14 @@ class SessionState:
     data_objects: list[DataObjectMeta] = field(default_factory=list)
     status: SessionStatus = "active"
     pending_tool_call_id: str | None = None
+    actor: str = "default"
+    domain_code: str | None = None
+    version: int = 0
+    access_scope_hash: str | None = None
+    visible_table_refs: list[str] = field(default_factory=list)
+    compression_summary: str | None = None
+    turn_count: int = 0
+    pending_turn: SessionTurnRecord | None = None
 
 
 @runtime_checkable

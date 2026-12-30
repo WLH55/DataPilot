@@ -98,6 +98,7 @@ class ColumnLineage:
     referenced_columns: tuple[tuple[str, str], ...] = ()
     is_masked: bool = False
     inferred_additivity: Additivity | None = None
+    is_count_agg: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +117,7 @@ class GuardrailDecision:
     passed: bool
     original_sql: str
     rewritten_sql: str | None = None
+    cost_check_sql: str | None = None
     lane: GuardrailLane = "green"
     yellow_reasons: tuple[str, ...] = ()
     violations: tuple[GuardrailViolation, ...] = ()
@@ -125,6 +127,9 @@ class GuardrailDecision:
     where_literals: tuple[WhereLiteralCondition, ...] = ()
     single_row_cross_join_safe: bool = False
     safe_cross_join_count: int = 0
+    has_top_level_group_by: bool = False
+    has_top_level_agg: bool = False
+    limit_probe_applied: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,9 +180,12 @@ class GuardedQueryResult:
     rows: tuple[dict[str, Any], ...] = ()
     display_rows: tuple[dict[str, str | None], ...] = ()
     row_count: int = 0
+    is_truncated: bool = False
     freshness_notices: tuple[FreshnessNotice, ...] = ()
     empty_result_suggestions: tuple[EmptyResultSuggestion, ...] = ()
     referenced_tables: tuple[str, ...] = ()
+    parent_obj_ids: tuple[str, ...] = ()
+    watermark_snapshot: Mapping[str, str] = field(default_factory=dict)
     schema_drift_suspected: bool = False
     error_message: str | None = None
 

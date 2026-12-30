@@ -326,6 +326,28 @@ def _match_row_key_to_lineage(
     return matched
 
 
+def _is_effectively_empty(
+    decision: GuardrailDecision,
+    aligned: Sequence[tuple[str, ColumnLineage | None, bool]],
+    safe_rows: Sequence[Mapping[str, Any]],
+) -> bool:
+    """Return True for 0-row results or ungrouped pure-aggregate all-NULL / COUNT=0 rows."""
+    if not safe_rows:
+        return True
+    if decision.has_top_level_group_by or not decision.has_top_level_agg or len(safe_rows) != 1:
+        return False
+    row = safe_rows[0]
+    for key, lin, _is_masked in aligned:
+        val = row.get(key)
+        if val is None:
+            continue
+        if lin is not None and lin.is_count_agg and isinstance(val, (int, float, Decimal)):
+            if not isinstance(val, bool) and val == 0:
+                continue
+        return False
+    return True
+
+
 class ResultTranslator:
     """Gate-3 deterministic post-execution masker and front-of-house Chinese translator."""
 
@@ -339,6 +361,8 @@ class ResultTranslator:
         raw_rows: Sequence[Mapping[str, Any]],
         *,
         cost_check: CostCheckSummary | None = None,
+        preview_limit: int = 40,
+        is_truncated: bool = False,
     ) -> GuardedQueryResult:
         """Mask sensitive columns in-place and produce dual rows/display_rows with metadata."""
         # Determine canonical result column keys
@@ -441,25 +465,29 @@ class ResultTranslator:
                 col_units[key] = None
                 derived_names.append(key)
 
-        # Dual-track output with in-place masking before any value escapes Gate 3
+        # Dual-track output: mask all rows in-place; lazily format display_rows for top preview.
         safe_rows: list[dict[str, Any]] = []
         display_rows: list[dict[str, str | None]] = []
-        for raw_row in raw_rows:
+        effective_preview = max(preview_limit, 0)
+        for idx, raw_row in enumerate(raw_rows):
             masked_row: dict[str, Any] = {}
+            should_format = idx < effective_preview
             disp_row: dict[str, str | None] = {}
             for key in row_keys:
                 val = raw_row.get(key)
                 if col_masked.get(key, False):
                     val = mask_sensitive_value(val)
                 masked_row[key] = val
-                disp_row[key] = format_cell_display(
-                    val,
-                    unit=col_units.get(key),
-                    anchors=col_anchors.get(key, ()),
-                    is_masked=col_masked.get(key, False),
-                )
+                if should_format:
+                    disp_row[key] = format_cell_display(
+                        val,
+                        unit=col_units.get(key),
+                        anchors=col_anchors.get(key, ()),
+                        is_masked=col_masked.get(key, False),
+                    )
             safe_rows.append(masked_row)
-            display_rows.append(disp_row)
+            if should_format:
+                display_rows.append(disp_row)
 
         yellow_reasons = list(decision.yellow_reasons)
         if derived_names:
@@ -471,7 +499,9 @@ class ResultTranslator:
 
         freshness_notices = build_freshness_notices(decision, context)
         empty_suggestions = (
-            build_empty_result_suggestions(decision, context, self._config) if not safe_rows else ()
+            build_empty_result_suggestions(decision, context, self._config)
+            if _is_effectively_empty(decision, aligned, safe_rows)
+            else ()
         )
 
         return GuardedQueryResult(
@@ -485,6 +515,7 @@ class ResultTranslator:
             rows=tuple(safe_rows),
             display_rows=tuple(display_rows),
             row_count=len(safe_rows),
+            is_truncated=is_truncated,
             freshness_notices=freshness_notices,
             empty_result_suggestions=empty_suggestions,
             referenced_tables=decision.referenced_tables,

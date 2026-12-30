@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -31,6 +32,8 @@ from datapilot.api.settings import ApiSettings
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
+logger = logging.getLogger(__name__)
+
 
 def _resolve_auth_mode(settings: ApiSettings) -> Literal["token", "dev_anonymous", "unconfigured"]:
     if settings.admin_token and settings.admin_token.strip():
@@ -56,11 +59,17 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         active_services = services if services is not None else build_services(resolved_settings)
         app.state.services = active_services
+        if active_services.parquet_store is not None:
+            try:
+                await asyncio.to_thread(active_services.parquet_store.sweep_expired)
+            except OSError as exc:
+                logger.warning("Startup Parquet TTL sweep failed: %s", exc)
         scheduler = BackgroundPatrolScheduler(
             engine=active_services.engine,
             warehouse_store=active_services.warehouse_store,
             asset_store=active_services.asset_store,
             interval_minutes=active_services.settings.drift_patrol_interval_minutes,
+            parquet_store=active_services.parquet_store,
         )
         app.state.scheduler = scheduler
         scheduler.start()

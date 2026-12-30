@@ -651,3 +651,63 @@ def test_cli_check_sql_and_run_sql(
     )
     assert direct_res.status == "ok"
     assert direct_res.display_rows[0]["asset_type"] == "视频"
+
+
+def test_lazy_top_40_preview_formatting_and_ungrouped_all_null_empty_detection() -> None:
+    guard = SqlGuardrail()
+    translator = ResultTranslator()
+    ctx = _make_translator_context()
+
+    # 1. Lazy top-40 display_rows formatting while masking ALL 100 rows in-place.
+    sql_many = (
+        "SELECT stat_date, contact_phone, cost_micros "
+        "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26'"
+    )
+    dec_many = guard.validate_and_rewrite(sql_many, ctx, dialect="mysql")
+    assert dec_many.passed
+    raw_100 = [
+        {"stat_date": "2026-12-26", "contact_phone": f"1380000{i:04d}", "cost_micros": i}
+        for i in range(100)
+    ]
+    res_many = translator.translate(dec_many, ctx, raw_100, is_truncated=True)
+    assert res_many.row_count == 100
+    assert len(res_many.rows) == 100
+    assert len(res_many.display_rows) == 40
+    assert res_many.is_truncated is True
+    assert all(r["contact_phone"].startswith("138****") for r in res_many.rows)
+    assert "13800000099" not in repr(res_many)
+
+    # 2. Ungrouped pure-aggregate returning 1 all-NULL row triggers offline difflib suggestion.
+    sql_sum_empty = (
+        "SELECT SUM(cost_micros)/1000000.0 AS ad_spend "
+        "FROM tianji_bi.ads_daily "
+        "WHERE stat_date = '2026-12-26' AND country_code = 'USA'"
+    )
+    dec_sum = guard.validate_and_rewrite(sql_sum_empty, ctx, dialect="mysql")
+    assert dec_sum.passed
+    assert dec_sum.has_top_level_group_by is False
+    assert dec_sum.has_top_level_agg is True
+    res_sum_null = translator.translate(dec_sum, ctx, [{"ad_spend": None}])
+    assert res_sum_null.status == "ok"
+    assert len(res_sum_null.empty_result_suggestions) == 1
+    assert ("US", "美国") in res_sum_null.empty_result_suggestions[0].candidates
+
+    # Real non-NULL SUM=0 is NOT falsely flagged as empty.
+    res_sum_zero = translator.translate(dec_sum, ctx, [{"ad_spend": Decimal("0")}])
+    assert res_sum_zero.empty_result_suggestions == ()
+
+    # 3. Ungrouped COUNT(*)=0 + SUM=NULL triggers offline difflib suggestion.
+    sql_cnt_empty = (
+        "SELECT COUNT(*) AS row_cnt, SUM(cost_micros)/1000000.0 AS ad_spend "
+        "FROM tianji_bi.ads_daily "
+        "WHERE stat_date = '2026-12-26' AND country_code = 'USA'"
+    )
+    dec_cnt = guard.validate_and_rewrite(sql_cnt_empty, ctx, dialect="mysql")
+    assert dec_cnt.passed
+    res_cnt_zero = translator.translate(dec_cnt, ctx, [{"row_cnt": 0, "ad_spend": None}])
+    assert len(res_cnt_zero.empty_result_suggestions) == 1
+    assert ("US", "美国") in res_cnt_zero.empty_result_suggestions[0].candidates
+
+    # Real COUNT(*)=5 + SUM=NULL is NOT flagged as empty.
+    res_cnt_five = translator.translate(dec_cnt, ctx, [{"row_cnt": 5, "ad_spend": None}])
+    assert res_cnt_five.empty_result_suggestions == ()

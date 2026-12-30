@@ -208,7 +208,7 @@ class PlaygroundSqlRequest(_StrictRequest):
 class AgentAskRequest(_StrictRequest):
     question: NonEmptyStr
     domain_code: CodeStr | None = None
-    session_id: str | None = None
+    session_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     allowed_table_refs: list[str] | None = None
     rls_filters: dict[str, list[str]] = Field(default_factory=dict)
     rls_bypass: bool = False
@@ -230,6 +230,21 @@ class AgentAskResponse(BaseModel):
     data_objects: list[dict[str, Any]] = Field(default_factory=list)
     events: list[dict[str, Any]] = Field(default_factory=list)
     usage: dict[str, int] = Field(default_factory=dict)
+
+
+class AgentSessionDetailResponse(BaseModel):
+    session_id: str
+    actor: str
+    domain_code: str | None = None
+    status: str
+    version: int
+    access_scope_hash: str | None = None
+    visible_table_refs: list[str] = Field(default_factory=list)
+    compression_summary: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    turns: list[dict[str, Any]] = Field(default_factory=list)
+    data_objects: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):

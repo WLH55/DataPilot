@@ -582,16 +582,19 @@ def _render_markdown_table(
     max_rows: int = 40,
 ) -> list[str]:
     lines: list[str] = []
-    if not latest.display_rows:
+    rows_to_render: Sequence[dict[str, Any]] = (
+        latest.display_rows if latest.display_rows else latest.rows
+    )
+    if not rows_to_render:
         lines.append(f"查询 `{latest.meta.obj_id}` 返回空结果（0 行）。")
     else:
         cols = latest.meta.columns
-        keys = [c.key for c in cols] if cols else list(latest.display_rows[0].keys())
+        keys = [c.key for c in cols] if cols else list(rows_to_render[0].keys())
         headers = [c.display_name for c in cols] if cols else keys
         lines.append("")
         lines.append("| " + " | ".join(headers) + " |")
         lines.append("| " + " | ".join("---" for _ in headers) + " |")
-        for row in latest.display_rows[:max_rows]:
+        for row in rows_to_render[:max_rows]:
             cells = [
                 "-"
                 if row.get(k) is None
@@ -611,13 +614,28 @@ def _render_markdown_table(
     return lines
 
 
+def _select_display_objects(
+    data_objects: Sequence[MaterializedDataObject],
+) -> list[MaterializedDataObject]:
+    """Select all non-empty leaf DataObjects (filtering empty tables & consumed DuckDB parents)."""
+    if not data_objects:
+        return []
+    consumed_parents = {pid for obj in data_objects for pid in obj.meta.parent_obj_ids}
+    leaves = [
+        obj
+        for obj in data_objects
+        if obj.meta.row_count > 0 and obj.meta.obj_id not in consumed_parents
+    ]
+    return leaves if leaves else [data_objects[-1]]
+
+
 def render_deterministic_fallback(
     data_objects: Sequence[MaterializedDataObject],
     *,
     reason: str = "",
     max_rows: int = 40,
 ) -> str:
-    """Render a deterministic Fail-Closed refusal or exact formatted table on hard_block/brake."""
+    """Render deterministic Fail-Closed refusal or exact leaf tables on hard_block/brake."""
     if not data_objects:
         detail = f"（{reason}）" if reason else ""
         return (
@@ -625,13 +643,18 @@ def render_deterministic_fallback(
             "为确保数据严谨，已停止生成推测性数字，请补充或确认查询范围、权限或业务口径后重试。"
         )
 
-    latest = data_objects[-1]
+    selected = _select_display_objects(data_objects)
     lines: list[str] = []
     if reason:
         lines.append(f"已按确定性实查结果直接展示（{reason}）：")
     else:
         lines.append("已按确定性实查结果直接展示：")
-    lines.extend(_render_markdown_table(latest, max_rows=max_rows))
+    if len(selected) == 1:
+        lines.extend(_render_markdown_table(selected[0], max_rows=max_rows))
+    else:
+        for idx, obj in enumerate(selected, start=1):
+            lines.append(f"\n### 【结果 {idx}：{obj.meta.obj_id}】")
+            lines.extend(_render_markdown_table(obj, max_rows=max_rows))
     return "\n".join(lines)
 
 
@@ -641,9 +664,10 @@ def render_soft_grounding_appendix(
     *,
     max_rows: int = 40,
 ) -> str:
-    """Render a non-destructive gentle verification note + exact table for soft_warn outcomes."""
+    """Render a non-destructive gentle verification note + exact leaf tables for soft_warn."""
     if not data_objects:
         return ""
+    selected = _select_display_objects(data_objects)
     listed = "、".join(f"`{n}`" for n in ungrounded_numbers[:8])
     header = (
         "\n\n---\n"
@@ -651,5 +675,10 @@ def render_soft_grounding_appendix(
         "以下附本轮数仓实查精确结果供对照："
     )
     lines = [header]
-    lines.extend(_render_markdown_table(data_objects[-1], max_rows=max_rows))
+    if len(selected) == 1:
+        lines.extend(_render_markdown_table(selected[0], max_rows=max_rows))
+    else:
+        for idx, obj in enumerate(selected, start=1):
+            lines.append(f"\n### 【结果 {idx}：{obj.meta.obj_id}】")
+            lines.extend(_render_markdown_table(obj, max_rows=max_rows))
     return "\n".join(lines)

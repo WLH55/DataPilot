@@ -1198,3 +1198,71 @@ def test_red_team_h1_to_h10_and_m2_to_m8_regressions() -> None:
         ctx,
         dialect="doris",
     ).passed
+
+
+def test_gate_2_1_anti_select_null_and_top_level_limit_clamp() -> None:
+    guard = SqlGuardrail()
+    ctx = _make_context()
+
+    # 1. Pure constant / SELECT NULL / zero-column FROM queries are blocked.
+    for bad_sql in (
+        "SELECT NULL AS total_cost",
+        "SELECT 9999999 AS profit",
+        "SELECT 0 AS total_cost FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' LIMIT 1",
+        "SELECT 'US' AS region, 123 AS val FROM tianji_bi.country_info",
+    ):
+        dec = guard.validate_and_rewrite(bad_sql, ctx, dialect="mysql")
+        assert not dec.passed, bad_sql
+        assert dec.violations[0].code == "constant_only_query_forbidden"
+
+    # 2. COUNT(*) and CTE COUNT(*) are allowed because they read real table rows.
+    for ok_cnt_sql in (
+        "SELECT COUNT(*) AS row_cnt FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26'",
+        "WITH c AS (SELECT COUNT(*) AS row_cnt FROM tianji_bi.ads_daily "
+        "WHERE stat_date = '2026-12-26') SELECT row_cnt FROM c",
+    ):
+        dec_ok = guard.validate_and_rewrite(ok_cnt_sql, ctx, dialect="mysql")
+        assert dec_ok.passed, dec_ok.violations
+        assert dec_ok.column_lineages[0].is_count_agg is True
+
+    # 3. Top-level LIMIT clamping preserves smaller LIMIT <= max_rows and clamps unbounded/large.
+    dec_small = guard.validate_and_rewrite(
+        "SELECT country_code FROM tianji_bi.country_info LIMIT 20",
+        ctx,
+        dialect="mysql",
+        max_rows=100,
+    )
+    assert dec_small.passed
+    assert dec_small.limit_probe_applied is False
+    assert dec_small.rewritten_sql is not None and "LIMIT 20" in dec_small.rewritten_sql
+
+    dec_unbounded = guard.validate_and_rewrite(
+        "SELECT country_code FROM tianji_bi.country_info",
+        ctx,
+        dialect="mysql",
+        max_rows=100,
+    )
+    assert dec_unbounded.passed
+    assert dec_unbounded.limit_probe_applied is True
+    assert dec_unbounded.rewritten_sql is not None and "LIMIT 101" in dec_unbounded.rewritten_sql
+
+    dec_large = guard.validate_and_rewrite(
+        "SELECT country_code FROM tianji_bi.country_info LIMIT 50000",
+        ctx,
+        dialect="mysql",
+        max_rows=100,
+    )
+    assert dec_large.passed
+    assert dec_large.limit_probe_applied is True
+    assert dec_large.rewritten_sql is not None and "LIMIT 101" in dec_large.rewritten_sql
+
+    dec_union = guard.validate_and_rewrite(
+        "SELECT country_code FROM tianji_bi.country_info "
+        "UNION ALL SELECT country_code FROM tianji_bi.country_info",
+        ctx,
+        dialect="mysql",
+        max_rows=100,
+    )
+    assert dec_union.passed
+    assert dec_union.limit_probe_applied is True
+    assert dec_union.rewritten_sql is not None and "LIMIT 101" in dec_union.rewritten_sql

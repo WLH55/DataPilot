@@ -1,6 +1,6 @@
 # DataPilot Agent 问数与分析层总体设计定稿与核心 Q&A
 
-> **文档定位**：承接 [06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md)、[08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md)、[10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md) 与多轮第一性原理架构对齐（`/opsx-explore grill-me`），完整沉淀 DataPilot **Agent 问数与分析层（Layer 3）与实库评测执行器（Layer 5）的 4 阶段总体设计、8 项核心架构拍板（D1–D8）、12 个核心设计 Q&A（Q1–Q12）及分步 OpenSpec 实施路线图**。  
+> **文档定位**：承接 [06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md)、[08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md)、[10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md) 与多轮第一性原理架构对齐（`/opsx-explore grill-me`），完整沉淀 DataPilot **Agent 问数与分析层（Layer 3）与实库评测执行器（Layer 5）的 4 阶段总体设计、8 项核心架构拍板（D1–D8）、核心设计 Q&A（Q1–Q27）及分步 OpenSpec 实施路线图**。  
 > **状态**：总体设计定稿（D1–D8 已全部达成共识，后续按 **Spec A -> Spec D** 递增实施；涉及数据库/代码语法的补充问答见 [11-dev-engineering-qa.md](./11-dev-engineering-qa.md)）。  
 > **关联文档**：[06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md) · [08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md) · [10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md) · [11-dev-engineering-qa.md](./11-dev-engineering-qa.md)
 
@@ -284,13 +284,13 @@ uv run python -m datapilot.evals run --split heldout_golden
 | 阶段 | 建议变更范围 | 核心交付物 | 关键验收条件 |
 | :--- | :--- | :--- | :--- |
 | **Spec A（第一刀）** | Fast Path 最小问数闭环 + 44 题实库跑分器 | • `core/`：`DataObjectMeta`、`AgentEvent`、`SessionStore` 协议<br>• `llm/`：OpenAI 兼容对话客户端 + `ModelRouter`<br>• `data/guardrails/`：`ColumnDisplayMeta.additivity` 4 层透传<br>• `agent/`：极简异步循环、`reconcile_dangling_tool_calls()`、5 类硬刹车、~60% 旧工具输出折叠、首批 4 工具、0-Token `answer_numbers`<br>• 入口：`uv run datapilot ask` + 薄同步 API `POST /api/v1/agent/ask`<br>• `evals/`：CLI 评测器 + `pytest -m eval` + `.eval_runs/` 账本与 5% 门禁 | `verify.py` 全绿；44 题评测跑出真实基线；L2/Retrieval/0-Token 100%；`dev_tuning >= 85%~90%`、`heldout_golden >= 80%` |
-| **Spec B** | Parquet 外置 + 瞬时 DuckDB + 多轮血缘 | • 不可变 Zstd Parquet 存储与 TTL 清理<br>• 瞬时 `:memory:` DuckDB + 4 道专属护栏 + `columns` 三层血缘继承<br>• `run_warehouse_sql` 空结果三级探针（反 `SELECT NULL`）<br>• PG 业务表实现 `SessionStore` + `DataObject` 血缘重算 + ~80% 第 2 级 `Fast` 总结压缩 | 跨源/双事实表 DuckDB 二次计算全通；多轮追问局部复用上游 Parquet；`dev_tuning >= 90%+` 且 `broke == 0` |
-| **Spec C** | 可视化技能库 + Web 双栏问数工作台 | • 纯数据 `ChartSpec` 契约 + `skills/` 出厂图表模板与分析 SOP（含 PG 热叠加）<br>• `load_skill` / `render_report_block` 工具<br>• `POST /api/v1/agent/ask/stream` SSE 流式推送<br>• Web 双栏工作台 + Apache ECharts 安全渲染器 + 图表资格矩阵 + 0ms 切图 | 零 JS formatter/XSS 风险；不可加列自动禁切饼图/堆叠面积图；切图零 LLM 往返 |
+| **Spec B** | Parquet 外置 + 瞬时 DuckDB + 多轮血缘 | • 数仓拉数可配上限（默认 `10,000` 行）+ 顶层 AST `LIMIT+1` 截断探测 + 懒格式化前 40 行预览<br>• Gate 2.1 反 `SELECT NULL`/纯常量拦截 + Gate 3 无 `GROUP BY` 纯聚合空结果（全 `NULL`/`COUNT=0`）离线字典提示<br>• 可插拔 `ParquetStore`（本地不可变 Zstd Parquet + 原子 `.tmp` 落盘 + 路径防穿越 + 24h TTL / 自然日 / 水位线直接失效清理）<br>• 瞬时 `:memory:` DuckDB 沙箱（`run_duckdb_sql`）+ 4 道专属护栏 + `columns` 三层血缘继承（含第 2 层别名防绿标洗白）<br>• PG 3 表 `SessionStore`（`rev_0006`，乐观锁 + `actor` 归属 + `AccessScope` 指纹 + 历史 Parquet 按需懒加载）+ ~80% 第 2 级 `Fast` 滚动总结压缩 + 只读会话查询接口 `GET /api/v1/agent/sessions/{session_id}` | 跨源/双事实表 DuckDB 二次计算全通；多轮追问免重查数仓复用上游 Parquet；`dev_tuning` 24 题回归 `broke == 0` |
+| **Spec C** | 可视化技能库 + Web 双栏问数工作台 | • 纯数据 `ChartSpec` 契约 + `skills/` 出厂图表模板与分析 SOP（含 PG 热叠加）<br>• `load_skill` / `render_report_block` 工具<br>• `POST /api/v1/agent/ask/stream` SSE 流式推送<br>• Web 双栏工作台 + Apache ECharts 安全渲染器 + 图表资格矩阵 + 0ms 切图<br>• 动态活跃 `DataObject` 清单从 `messages[0]` 迁至尾部轮次消息，配合大规模 Skills 提示词最大化 Prompt Cache 命中率 | 零 JS formatter/XSS 风险；不可加列自动禁切饼图/堆叠面积图；切图零 LLM 往返 |
 | **Spec D** | 深度分析报告 + HITL + 审计进化闭环 | • `DeepPolicy`（25 步）+ `ask_user` / `propose_memory` 工具 + `waiting_user` 长时暂停恢复<br>• 独立上下文 `Self-Judge`（异构裁判可配）<br>• 可插拔 `IntentRouter` 接口（支持挂接 Jev）<br>• PG 问数审计表 + 业务事件日历 + L3 报告评测 + 点踩一键回流提案箱 | 长时重启恢复可用；深度归因标注待核实线索；点踩用例可脱敏入评测集 |
 
 ---
 
-## 七、核心设计 Q&A（问答记录，Q1–Q16）
+## 七、核心设计 Q&A（问答记录，Q1–Q27）
 
 > 本节按设计讨论脉络记录关键问答，**只用大白话讲清“为什么这么选、放弃了什么、边界在哪里”**；机制细节以正文为准。
 
@@ -413,5 +413,97 @@ uv run python -m datapilot.evals run --split heldout_golden
 
 - **OpenAI 兼容 Chat Completions API 并不返回模型窗口大小**（接口只返回本次请求的 `usage.prompt_tokens` / `completion_tokens`）。因此系统是从环境变量 `DATAPILOT_LLM_CONTEXT_WINDOW` 读取窗口大小的，未配置时默认给保守安全的 `128,000` Token（足够覆盖 15~20 万汉字，单题实测平均仅用 1.5 万~2.5 万 Token，同时避开 200K 以上云端计费翻倍与注意力稀释 Context Rot）。
 - **取消隐藏硬封顶的原因**：早期 `effective_context_limit()` 写死了 `min(model_window, 128_000)`，导致开发者在 `.env` 显式配置 `DATAPILOT_LLM_CONTEXT_WINDOW=200000` 时静默失效。现已调整为**默认 `128,000` 保安全，显式调大或调小均直接按配置生效**（仅保留下限 `>= 1024` 与可选 `hard_cap` 参数），配置行为 100% 透明可预期。
+
+### Q22：数仓拉数“硬顶 1,000 行”是什么意思？为什么不能无限分批拉完？什么叫“多试探 1 行（`LIMIT max_rows+1`）”？AI 自己写 `LIMIT 20` 怎么算？撞顶会不会扣 SQL 重试次数？
+
+- **“硬顶 1,000 行”不是指表只能有 1,000 行**：SQL 在数仓里扫描几十万行再 `GROUP BY` 汇总成 20 行完全不受限；受限的是“SQL 跑完后拉回到 Python 进程内存里的结果行数”。Spec A 阶段 [adapters/base.py](../src/datapilot/data/adapters/base.py) 写死了 `1 <= max_rows <= 1000`（默认 `500`）且只调用了 1 次 `cursor.fetchmany(max_rows)`（没有循环分批），超出部分直接静默丢弃且没有截断标记。如果下游 DuckDB 拿着被悄悄砍掉后半截的表去算 `SUM(cost)`，就会算出“漏掉大半数据却仍能通过 0-Token 核查”的假总数。
+- **为什么要限死总上限（默认可配 `10,000` 行），而不能无限分批拉完**：DataPilot 是问数分析助手，重聚合必须在 Doris/MySQL 数仓里用 `GROUP BY` 完成，不能把 Python 变成“二道数仓”。如果 AI 忘写 `GROUP BY` 误查 300 万行明细，无限拉取会把数仓网络堵死、撑爆磁盘并卡死几十秒；设上限 `10,000` 行（日常按国家/渠道/广告计划汇总绰绰有余）能瞬间刹停并逼 AI 回数仓补 `GROUP BY`。
+- **什么叫“多试探 1 行”**：就像最多装 10,000 个苹果的篮子装满后，你分不清树上是刚好 10,000 个还是后面还有 3 万个——只要再多摸第 10,001 个就能 100% 确认。具体做法不是写死给 AI 看，而是适配器在执行前按可配置上限 `max_rows`（默认 `10000`）在 AST 最外层自动补 `LIMIT max_rows + 1`（即 `10001`）：
+  - 实际回来 ≤ 10,000 行 → 说明全量已拿完 → **`is_truncated = False`**；
+  - 实际回来 10,001 行 → 扔掉第 10,001 行不存，同时标 **`is_truncated = True`**（已截断）。
+- **AI 自己写了 `LIMIT 20`（≤ `10,000`）怎么处理**：原样保留 `LIMIT 20` 不改写，结果最多 20 行 → **`is_truncated = False`**。因为用户要“花费 Top 20 并算这 20 个内部占比”时，这 20 行就是完整符合业务意图的结果；`is_truncated` 只表示“被系统安全天花板强行砍断”，绝不干扰业务自己的小 `LIMIT`。
+- **撞顶会不会打回、扣不扣 `sql_failures`（最多 3 次）**：
+  - `run_warehouse_sql` 拉满 10,000 行并标 `is_truncated = True` 本身是**查询成功（`status="ok"`）**，**不扣**重试次数（如果用户只是看明细抽样，AI 直接展示前 40 行并说明已截断即可）；
+  - 只有当 AI 明知 `obj_1` 已被截断，仍强行把它送进 `run_duckdb_sql` 做二次汇总时，DuckDB 护栏才硬拦截拒算，此时算 1 次护栏拦截（`sql_failures += 1`），倒逼 AI 回数仓补 `GROUP BY`。
+
+### Q23：为什么要把结果存成 Parquet（重查数仓真的更贵吗）？怎么防文件名冲突？为什么不做 SQL 去重缓存？`created_at` 与 `watermark_date` 能互比吗？为什么放弃 `[STALE]` 软标签改为直接失效，且 TTL 默认 24 小时？
+
+- **说大实话——为什么要存 Parquet**：对 58 万行小 MySQL 单表查询，重查数仓并不贵，**这不是建 Parquet 的主因**。真正刚需是 3 件事：① **跨数据源（MySQL + Doris）或双事实表防扇出拼接**，数仓里写不出一条 SQL，必须先各自落 `obj_1.parquet` / `obj_2.parquet` 再进 DuckDB 拼；② **生产级亿级 Doris 宽表连环追问减压**（单次 5~20 秒），同会话反复排序/算占比免重扫大表；③ **Spec C 前端切图/导出零重查数仓、零调大模型**。
+- **怎么存才绝对不冲突**：本地目录（抽象 `ParquetStore` 协议方便日后换共享盘）按 `session_id` 分目录 + 会话内严格递增不可变编号，写入时先写 `.tmp` 再原子重命名，读取时强校验 `(session_id, obj_id)` 防目录穿越：
+  ```text
+  .datapilot_data/parquet/
+  |-- sess_8f3a1c.../
+  |   |-- obj_1.parquet   (第1轮数仓结果，永不覆盖)
+  |   |-- obj_2.parquet   (第1轮DuckDB拼接结果)
+  |   `-- obj_3.parquet   (第2轮新查结果，递增不撞车)
+  `-- sess_9b2e4d.../
+      `-- obj_1.parquet
+  ```
+- **为什么故意不做“相同 SQL 跨查询去重缓存”**：① **防权限串号（安全红线）**——张三与李四跑同一条 SQL 但行级权限 RLS 不同，混用缓存极易泄密；② 同会话内 AI 能看到已有 `obj_1` 清单，本来就能直接用 DuckDB 复用；③ Zstd 压缩 1 万行仅 0.2~1 MB 且很快自动清理，不做复杂去重避免过度工程。
+- **`created_at` 和 `watermark_date` 没有可比性，只能同维度各自前后比对**：今天 `06-16` 查 T+1 表，水位线本来就是 `06-15`，拿它俩互比毫无意义。正确比法是：① **旧水位线 vs 新水位线**（落盘时记下 `warehouse_table_states.watermark_date` 快照如 `06-14`，续聊时查 PG 发现最新涨成 `06-15`，说明底表真更新了）；② **旧查询日期 vs 今天日期**（给没配水位线的表兜底，跨自然日即判定过时）。
+- **为什么弃用 `[STALE]` 软标签、直接判失效并清理**：留着旧文件只贴 `[STALE]` 提醒，既多维护一种半死不活状态，又怕 AI 忽略警告偷懒拿昨天的旧数糊弄用户；而昨天的文字结论本来就保存在 PG 聊天记录里。改为**只要超 TTL / 跨自然日 / 底表水位线变化，直接判失效并清理（禁止 DuckDB 复用）**，更干净且零误用风险。
+- **为什么 TTL 默认 24 小时（可配 `DATAPILOT_PARQUET_TTL_HOURS`）**：贴合企业白天问数节奏（上午查数、下午开完会续聊文件还在；隔夜跨自然日本身就会失效），且空间可控（100 人每人每天 50 轮×2 文件按 100KB 均算约 ~1GB/天）；清理靠“启动/写入顺手惰性清 + 巡检/CLI 兜底”双保险，不强依赖后台定时器。
+
+### Q24：用具体数据举例说明什么是“半可加（`semi_additive`）”指标？什么是 DuckDB 的“物理沙箱”（和 SQL 语法检查有什么区别）？
+
+- **一张 4 行数据表看懂三种可加性**：
+
+  | 日期 | 国家 | 当日花费（**完全可加**） | 账户剩余预算（**半可加**） | ROI（**不可加**） |
+  | :--- | :--- | :---: | :---: | :---: |
+  | 6月1日 | 美国 | 100 元 | 1,000 元 | 2.0 |
+  | 6月1日 | 日本 | 200 元 | 500 元 | 1.0 |
+  | 6月2日 | 美国 | 150 元 | 850 元 | 1.5 |
+  | 6月2日 | 日本 | 180 元 | 320 元 | 1.2 |
+
+  - **完全可加（花费）**：跨国家加对（`100+200=300`），跨日期加也对（`100+150=250`）。
+  - **不可加（ROI/CTR/客单价）**：怎么加都错。
+  - **半可加（账户余额 / 仓库库存 / 日活 DAU）**：“一半能加、一半不能加”——6月1日同一天跨国家求和（`1,000+500=1,500`）是**对的**；但把美国 6月1日余额和 6月2日余额加起来（`1,000+850=1,850`）是**大错特错**（钱包里其实只剩 850 元）。因为扁平 `obj_1.parquet` 里难 100% 保证 AI 不跨日期求和，Spec B 定稿在 DuckDB 护栏中对 `non_additive` 的 `SUM/AVG` 和 `semi_additive` 的 `SUM` **一律硬拦截**，逼 AI 只看单日或回数仓按准确口径重算。
+- **什么是“物理沙箱”（防贼进屋双保险）**：
+  - **AST 语法检查 = 门口保安搜包**：执行前拦掉 `COPY TO`、`ATTACH`、`read_csv`、`httpfs` 等危险 SQL 文本。
+  - **物理沙箱 = 屋里断网、焊死门窗、限时限电**：万一出现冷门写法绕过语法检查，DuckDB 引擎运行时自身也锁死了 4 道硬底线：① 每次新建纯内存库 `:memory:`，用完 `close()` 销毁；② 先由 Python 用 `pyarrow.parquet.read_table()` 读取校验过的白名单文件并 `conn.register("obj_1", table)`，随后**立刻锁死 `enable_external_access = false`**（从 C++ 引擎底层彻底禁止读盘/写盘/联网，也避免懒加载 `VIEW read_parquet` 报错）；③ **`lock_configuration = true`**（禁止 SQL 再 `SET` 把开关重新打开）；④ 限死 `memory_limit`、`threads`、`max_temp_directory_size = '0B'`，并用工作线程 + 看门狗 `conn.interrupt()` 强杀超时查询（Python DuckDB 无 `SET query_timeout`）。
+
+### Q25：空结果 3 级动态探针原本怎么工作？为什么评估 ROI 后 Spec B 决定砍掉它？AI 真会写 `SELECT NULL` 吗？补齐“纯聚合全空”识别会强制 AI 重查吗？
+
+- **原本 3 级探针怎么工作（0 向量检索、0 大模型，纯数仓轻量小 SQL）**：假设 AI 查 `WHERE dt = '2026-07-01' AND country = 'JP' AND channel = 'TikTok'` 返回空，探针自动拆条件跑案：① 第 1 级逐个条件跑 `SELECT 1 ... LIMIT 1`，揪出是 `dt` 和 `channel` 筛空（`JP` 本身有数）；② 第 2 级对第 1 级揪出来的筛空文本条件跑 `LOWER(TRIM(CAST(channel AS CHAR))) = 'tiktok'` 抓大小写/脏空格；③ 第 3 级查日期 `[MIN, MAX]`（如发现表只更新到 `06-30`）和非敏感列最多 10 个 `DISTINCT` 样本（如发现库里叫 `'tiktok_ads'`）。
+- **为什么重新评估 ROI 后 Spec B 决定砍掉重型 3 级探针**：① 论文（NVIDIA Auto-Ontology）是裸库直连，而 DataPilot 语义层**已经有免费的 `ValueAnchorAsset` 离线模糊匹配和 `watermark_date` 水位线提示**；② 真遇长尾脏值，AI 自己也能发一条 `SELECT DISTINCT ... LIMIT 10` 核实；③ 要在不扫 1.89 亿行全表、保 RLS、跳敏感列、兼容 MySQL/Doris 方言的前提下生成动态探测 SQL，需多写 **300~500 行高风险代码**，而我们 44 题实库评测里 **0 道错题**依赖它。遵循最小代码原则，暂不预写，待线上出现真实高频痛点再按坏例补上。
+- **为什么保留 ~15 行反 `SELECT NULL` / 纯常量 SQL 硬拦**：① 顶级大模型查空后确实会在真实评测里偶尔写出 `SELECT NULL AS total_cost` 或 `SELECT 0 AS cost` 企图交出一张“非空表”；② 更重要的是防用户诱导注入 `SELECT 9999999 AS profit` 伪造带绿道认证的官方数据对象。只用 ~15 行 AST 校验要求必须读至少一个真实业务表物理列（或 `COUNT(*)`），零成本封死漏洞。
+- **补齐 ~10 行“纯聚合全空”识别不会强制重查**：当 AI 写无 `GROUP BY` 的 `SELECT SUM(cost) FROM ads_daily WHERE channel = 'TokTik'` 时，MySQL 哪怕 0 行命中也会返回 **1 行 `[{"total_cost": None}]`**，Spec A 只判 `len(rows) == 0` 会漏掉它。补上识别后，工具仍返回 **`status="ok"` 且不扣重试次数**，只是顺手把现有的免费离线字典建议（如 `'TokTik' -> 'TikTok'`）与水位线提示附给 AI，由 AI 自主决定是否改写重查。
+
+### Q26：PG 多轮记忆（`SessionStore`）的 3 张表分别干嘛的？视野白名单怎么轻量恢复、权限漂移怎么防越权？第 2 级 ~80% `Fast` 摘要压缩怎么切消息、提示词怎么写？
+
+- **3 张 PG 表职责（迁移 `rev_0006`，SQLAlchemy 2.0 Core，每轮结束原子存盘 1 次）**：
+  ```text
+  agent_sessions (1条会话=1行, 供AI续聊)
+    |-- actor / domain_code / status / version (乐观锁防双开标签覆盖)
+    |-- access_scope_hash (权限指纹) / visible_table_refs (已看过表名清单)
+    `-- working_messages + compression_summary (给AI看的压缩工作窗口)
+          |
+          +--> 1:N agent_turns (每轮1行只追加不改写, 供前端与复盘)
+          |      `-- turn_index / user_question / assistant_answer /
+          |          grounding_severity / produced_obj_ids / tool_trace / token_usage
+          |
+          `--> 1:N agent_data_objects (每个Parquet的身份证+血缘档案)
+                 `-- (session_id, obj_id) / source_kind / sql / columns_meta /
+                     row_count / is_truncated / lane / parquet_uri / parent_obj_ids /
+                     referenced_tables / watermark_snapshot / access_scope_hash / expires_at
+  ```
+  - **为何拆出 `agent_turns`**：80% 摘要压缩只改写 `agent_sessions.working_messages`（给 AI 减负），**绝不覆盖 `agent_turns` 里的用户原话和 AI 完整回答**，保证 Spec C 网页翻历史聊天记录永远原貌呈现。
+- **轻量恢复视野白名单 + 权限漂移防越权 + Spec A 多轮修复**：
+  - PG 只存 `visible_table_refs`（已看过的表名列表），第 2 轮进入时按当前最新语义发布包与最新用户权限**实时重建 `GuardrailContext`**，自动感知漂移与权限收回；
+  - 将 `AccessScope`（`project_ids`、`can_view_masked` 等）排序算 SHA-256 存为 `access_scope_hash`：第 2 轮权限变窄或变化时，**禁止复用旧 `obj_k.parquet`**，逼 AI 重查数仓套新 RLS；不同 `actor` 跨人访问 `session_id` 在 API 层直接拒绝；
+  - `obj_id` 接续历史最大序号递增（杜绝第 2 轮撞名 `obj_1`）；0-Token 自纠成功后从 `working_messages` 摘掉失败初稿与纠错提示；第 2 轮不查新 SQL 直接解释历史表时，0-Token 数字池自动按需懒加载本会话仍有效的历史 `DataObject`（新查数回合零历史磁盘读取，仅纯追问或有未匹配数字时才读盘并懒格式化前 40 行供降级对照）。
+- **第 2 级 ~80% `Fast` 摘要压缩怎么切分与兜底**：
+  - 先跑第 1 级（~60% 零成本折叠旧工具输出），仍 ≥ 80% 有效窗口才触发第 2 级；
+  - **切分边界**：死保 `[0]` 系统消息 + 代码从 PG 实时拼接的“活跃 `DataObject` 清单”，死保尾部**最近 2 个完整用户回合**（含当前轮，绝不拆散任何 `assistant(tool_calls)` 与 `role="tool"` 配对），只把中间已完结的老回合（连同上次旧摘要滚动合并）交给 `ModelRouter.complete("fast", temperature=0.0, max_tokens=1500)`；若 `Fast` 模型超时/报错，打日志并安全跳过，绝不阻断主流程。
+  - **压缩提示词 5 段结构化模板**：严禁编造/改写数字，固定输出 ① 用户核心目标与偏好、② 已确认业务口径与表/字段、③ 已产出数据对象引用（`obj_id`+原数字摘要）、④ 已验证结论与踩过的坑、⑤ 待续事项（≤ 800 字）。
+
+### Q27：什么是 0-Token 降级（`hard_block` / `soft_warn`）？为什么 `grounding.py` 写 `data_objects[-1]` 只吐最后 1 张表是个 Bug，Spec B 怎么修？
+
+- **什么是“降级”**：平时由 AI 写中文结论回答用户；一旦触发 **`hard_block`（如连续 2 次硬把 ROI 求和）或 12 步硬刹车**，[grounding.py](../src/datapilot/agent/grounding.py) 会直接扔掉 AI 写的文字，改由纯 Python 代码把数仓真查出来的表格拼成 Markdown 文本吐给用户（同理，`soft_warn` 会在保留 AI 正文的同时在文末附一张实查表方便对照）。
+- **现存 Bug（看用户屏幕前后对比）**：目前代码写死了 `data_objects[-1]`（只取最后 1 张表）。假设用户问“查各国家花费明细，再给一个全公司总计”，AI 先查出 `obj_1`（10 行国家明细主表）再查出 `obj_2`（1 行总计 60,000）：
+  - **修之前**：触发降级时，屏幕只吐最后那 1 行的 `obj_2`（`总花费 60,000`），把用户最想看的 10 行国家明细主表 `obj_1` 直接藏丢了！
+  - **Spec B 修复方式（只展示本轮所有非空最终成果表）**：跳过 0 行空表，也跳过已经被本轮 DuckDB 当成原材料吃掉的半成品（即出现在本轮其他对象 `parent_obj_ids` 中的父对象）——
+    - 上面独立查两表的例子里，`obj_1` 和 `obj_2` 都没被吃掉 → 屏幕把 `obj_1` 明细表和 `obj_2` 总计表**全部展示出来**；
+    - DuckDB 拼表场景里，`obj_1`（投放中间表）和 `obj_2`（财务中间表）已合成最终成果 `obj_3` → 屏幕**只展示最终成品 `obj_3`**，不拿半成品刷屏。
 
 

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Annotated
+from datetime import datetime
+from typing import Annotated, Any
 from urllib.parse import unquote
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
@@ -18,7 +20,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from datapilot.agent.policy import FastPolicy
 from datapilot.agent.prompts import DomainSummary
-from datapilot.agent.runner import AgentRunner
+from datapilot.agent.runner import AgentRunner, InMemorySessionStore
 from datapilot.api.responses import (
     error_response,
     format_http_exception_detail,
@@ -26,11 +28,20 @@ from datapilot.api.responses import (
     http_status_to_error_code,
 )
 from datapilot.api.settings import ApiSettings
+from datapilot.core.contracts import ColumnDisplayMeta, DataObjectMeta, SessionStore
 from datapilot.core.env import load_env_mapping
-from datapilot.core.errors import ConfigurationError, DataPilotError, NotFoundError
+from datapilot.core.errors import (
+    ConfigurationError,
+    ConflictError,
+    DataPilotError,
+    ForbiddenError,
+    NotFoundError,
+)
 from datapilot.core.security import PasswordCipher
+from datapilot.data.duckdb_executor import DuckDbExecutor
 from datapilot.data.executor import SafeQueryExecutor
 from datapilot.data.guardrails.models import GuardedQueryResult, GuardrailContext
+from datapilot.data.parquet_store import LocalParquetStore, ParquetStore
 from datapilot.db.tables import normalize_psycopg_url
 from datapilot.llm.chat import LlmConfig, LlmError, ModelRouter
 from datapilot.llm.embedding import (
@@ -39,11 +50,13 @@ from datapilot.llm.embedding import (
     EmbeddingError,
     OpenAIEmbeddingClient,
 )
+from datapilot.memory.session_store import PgSessionStore
 from datapilot.semantic.errors import ProposalConflictError, PublishError, YamlImportError
 from datapilot.semantic.join_graph import JoinPathsResult
 from datapilot.semantic.proposal_store import SemanticProposalStore
 from datapilot.semantic.retriever import (
     AccessScope,
+    BlockedAssetNotice,
     RetrievalResult,
     SemanticRetriever,
     TableExpandResult,
@@ -65,6 +78,9 @@ class ApiServices:
     executor: SafeQueryExecutor
     embedder: EmbeddingClient | None = None
     llm_router: ModelRouter | None = None
+    parquet_store: ParquetStore | None = None
+    duckdb_executor: DuckDbExecutor | None = None
+    session_store: PgSessionStore | None = None
     owns_engine: bool = True
 
 
@@ -105,6 +121,16 @@ def build_services(
         executor=SafeQueryExecutor(),
         embedder=embedder,
         llm_router=llm_router,
+        parquet_store=LocalParquetStore(
+            resolved_settings.parquet_dir,
+            ttl_hours=resolved_settings.parquet_ttl_hours,
+        ),
+        duckdb_executor=DuckDbExecutor(
+            memory_limit=resolved_settings.duckdb_memory_limit,
+            threads=resolved_settings.duckdb_threads,
+            timeout_seconds=resolved_settings.duckdb_timeout_seconds,
+        ),
+        session_store=PgSessionStore(engine),
         owns_engine=True,
     )
 
@@ -218,7 +244,7 @@ class ServiceAgentPorts:
         domain_code: str,
         datasource_code: str | None = None,
         context: GuardrailContext,
-        max_rows: int = 500,
+        max_rows: int = 10_000,
     ) -> GuardedQueryResult:
         if context.domain_code is not None and context.domain_code != domain_code:
             raise ValueError(
@@ -274,12 +300,140 @@ class ServiceAgentPorts:
             database=default_db,
         )
 
+    async def run_duckdb_sql(
+        self,
+        sql: str,
+        *,
+        session_id: str,
+        available_objects: Mapping[str, DataObjectMeta],
+        context: GuardrailContext,
+        access_scope_hash: str,
+        column_labels: Mapping[str, str] | None = None,
+        max_rows: int = 10_000,
+    ) -> GuardedQueryResult:
+        if self._services.duckdb_executor is None or self._services.parquet_store is None:
+            return GuardedQueryResult(
+                status="execution_error",
+                original_sql=sql,
+                error_message="DuckDB 沙箱或 Parquet 存储尚未初始化",
+            )
+        tracked_refs = sorted(
+            {
+                ref
+                for meta in available_objects.values()
+                if meta.invalidated_at is None
+                for ref in (*meta.referenced_tables, *meta.watermark_snapshot.keys())
+            }
+        )
+        live_watermarks = await self.get_current_watermarks(tracked_refs) if tracked_refs else {}
+        return await self._services.duckdb_executor.execute(
+            sql,
+            session_id=session_id,
+            available_objects=available_objects,
+            parquet_store=self._services.parquet_store,
+            current_access_scope_hash=access_scope_hash,
+            current_watermarks=live_watermarks,
+            guardrail_context=context,
+            column_labels=column_labels,
+            max_rows=max_rows,
+        )
+
+    async def save_data_object_parquet(
+        self,
+        session_id: str,
+        obj_id: str,
+        rows: Sequence[Mapping[str, Any]],
+        columns: Sequence[ColumnDisplayMeta],
+    ) -> str | None:
+        if self._services.parquet_store is None:
+            return None
+        return await asyncio.to_thread(
+            self._services.parquet_store.write_rows,
+            session_id,
+            obj_id,
+            rows,
+            columns,
+        )
+
+    async def read_data_object_rows(
+        self,
+        session_id: str,
+        obj_id: str,
+    ) -> list[dict[str, Any]] | None:
+        store = self._services.parquet_store
+        if store is None:
+            return None
+        exists = await asyncio.to_thread(store.exists, session_id, obj_id)
+        if not exists:
+            return None
+        return await asyncio.to_thread(store.read_rows, session_id, obj_id)
+
+    async def delete_data_object_parquet(
+        self,
+        session_id: str,
+        obj_id: str,
+    ) -> bool:
+        store = self._services.parquet_store
+        if store is None:
+            return False
+        return await asyncio.to_thread(store.delete, session_id, obj_id)
+
+    async def rebuild_guardrail_context(
+        self,
+        domain_code: str,
+        visible_table_refs: Sequence[str],
+        *,
+        access_scope: AccessScope,
+        reference_now: datetime | None = None,
+    ) -> GuardrailContext:
+        snap = await self._services.asset_store.get_active_release(domain_code)
+        if snap is None:
+            raise NotFoundError(f"模块 '{domain_code}' 尚未发布生效版本")
+        table_refs = [tbl.table_ref for tbl in snap.package.tables]
+        states = await self._services.warehouse_store.list_table_states(table_refs=table_refs)
+        watermarks = {s.table_ref: s.watermark_date for s in states if s.watermark_date}
+        drifts = await self._services.warehouse_store.list_drift_issues(
+            domain_code=domain_code,
+            include_resolved=False,
+        )
+        blocked = [
+            BlockedAssetNotice(
+                asset_type=d.asset_type,
+                asset_key=d.asset_key,
+                table_ref=d.table_ref,
+                column_name=d.column_name,
+                drift_kind=d.drift_kind,
+                detail=d.detail,
+            )
+            for d in drifts
+        ]
+        return GuardrailContext.from_release_package(
+            snap.package,
+            access_scope=access_scope,
+            visible_table_refs=visible_table_refs,
+            watermarks=watermarks,
+            blocked_assets=blocked,
+            reference_now=reference_now,
+        )
+
+    async def get_current_watermarks(
+        self,
+        table_refs: Sequence[str],
+    ) -> dict[str, str | None]:
+        clean_refs = list(dict.fromkeys(table_refs))
+        if not clean_refs:
+            return {}
+        states = await self._services.warehouse_store.list_table_states(table_refs=clean_refs)
+        by_ref = {s.table_ref: s.watermark_date for s in states}
+        return {ref: by_ref.get(ref) for ref in clean_refs}
+
 
 def build_agent_runner(
     services: ApiServices,
     *,
     policy: FastPolicy | None = None,
-    max_sql_rows: int = 500,
+    max_sql_rows: int | None = None,
+    session_store: SessionStore | None = None,
 ) -> AgentRunner:
     """Create an AgentRunner wired to the shared ApiServices container."""
     if services.llm_router is None:
@@ -287,11 +441,21 @@ def build_agent_runner(
             "未配置对话大模型服务，请设置环境变量: "
             "DATAPILOT_LLM_BASE_URL, DATAPILOT_LLM_API_KEY, DATAPILOT_LLM_MODEL"
         )
+    effective_max_rows = (
+        max_sql_rows if max_sql_rows is not None else services.settings.max_query_rows
+    )
+    effective_store: SessionStore = (
+        session_store
+        if session_store is not None
+        else (services.session_store or InMemorySessionStore())
+    )
     return AgentRunner(
         router=services.llm_router,
         ports=ServiceAgentPorts(services),
         policy=policy,
-        max_sql_rows=max_sql_rows,
+        session_store=effective_store,
+        max_sql_rows=effective_max_rows,
+        parquet_ttl_hours=services.settings.parquet_ttl_hours,
     )
 
 
@@ -366,8 +530,31 @@ def require_actor(
     return cleaned
 
 
+def resolve_agent_actor(
+    x_actor: Annotated[str | None, Header(alias="X-Actor")] = None,
+) -> str:
+    """Resolve optional caller attribution header for Agent routes (defaults to 'default')."""
+    if x_actor is None or not x_actor.strip():
+        return "default"
+    decoded = unquote(x_actor).strip()
+    if not decoded:
+        return "default"
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="操作人署名 X-Actor 包含非法控制字符",
+        )
+    if len(decoded) > 64:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="操作人署名 X-Actor 长度不能超过 64 个字符",
+        )
+    return decoded
+
+
 ServicesDep = Annotated[ApiServices, Depends(get_services)]
 ActorDep = Annotated[str, Depends(require_actor)]
+AgentActorDep = Annotated[str, Depends(resolve_agent_actor)]
 OptionalActorHeader = Annotated[str | None, Header(alias="X-Actor")]
 
 
@@ -408,6 +595,14 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(NotFoundError)
     async def _handle_not_found(request: Request, exc: NotFoundError) -> JSONResponse:
         return error_response(404, "NOT_FOUND", str(exc), request=request)
+
+    @app.exception_handler(ForbiddenError)
+    async def _handle_forbidden(request: Request, exc: ForbiddenError) -> JSONResponse:
+        return error_response(403, "FORBIDDEN", str(exc), request=request)
+
+    @app.exception_handler(ConflictError)
+    async def _handle_session_conflict(request: Request, exc: ConflictError) -> JSONResponse:
+        return error_response(409, "CONFLICT", str(exc), request=request)
 
     @app.exception_handler(ProposalConflictError)
     async def _handle_conflict(request: Request, exc: ProposalConflictError) -> JSONResponse:

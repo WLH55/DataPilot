@@ -23,6 +23,8 @@ class _ExprLineage:
     is_masked: bool = False
     metric_codes: frozenset[str] = frozenset()
     inferred_additivity: Additivity | None = None
+    reads_table_data: bool = False
+    is_count_agg: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -594,6 +596,33 @@ def _infer_expr_additivity(
     return None
 
 
+def _is_count_agg_expr(expr: exp.Expr) -> bool:
+    """Return True when expr is a top-level COUNT(...) or COALESCE(COUNT(...), 0)."""
+    node = _strip_alias_and_parens(expr)
+    while isinstance(node, (exp.Cast, exp.TryCast)):
+        node = _strip_alias_and_parens(node.this)
+    if isinstance(node, exp.Count):
+        return True
+    if isinstance(node, exp.Coalesce):
+        args: list[exp.Expr] = []
+        if node.this is not None:
+            args.append(node.this)
+        args.extend(node.expressions)
+        has_count = False
+        for arg in args:
+            inner = _strip_alias_and_parens(arg)
+            if isinstance(inner, exp.Count):
+                has_count = True
+            elif isinstance(inner, exp.Null):
+                continue
+            elif _parse_numeric_literal(inner) == 0.0:
+                continue
+            else:
+                return False
+        return has_count
+    return False
+
+
 def _compute_expr_lineage(
     expr: exp.Expr,
     col_resolver: Mapping[int, tuple[_BoundSource, str]],
@@ -616,12 +645,15 @@ def _compute_expr_lineage(
                 direct_ref=ref_pair,
                 is_masked=(col_asset.privacy == "masked"),
                 inferred_additivity=col_asset.additivity,
+                reads_table_data=True,
+                is_count_agg=False,
             )
         assert src.scope_output is not None
         return src.scope_output.columns[col_cf]
 
     refs: set[tuple[str, str]] = set()
     is_masked = False
+    reads_table_data = False
     metric_codes: set[str] = set()
     sub_map = expr_scope_outputs or {}
 
@@ -635,14 +667,19 @@ def _compute_expr_lineage(
                 refs.update(sub_lin.referenced_columns)
                 if sub_lin.is_masked:
                     is_masked = True
+                if sub_lin.reads_table_data:
+                    reads_table_data = True
                 metric_codes.update(sub_lin.metric_codes)
             continue
+        if isinstance(node, exp.Count):
+            reads_table_data = True
         if isinstance(node, exp.Column) and id(node) in col_resolver:
             src, col_cf = col_resolver[id(node)]
             if src.is_physical:
                 assert src.table_ref is not None
                 col_asset = context.allowed_columns_by_table[src.table_ref][col_cf]
                 refs.add((src.table_ref, col_asset.column_name))
+                reads_table_data = True
                 if col_asset.privacy == "masked":
                     is_masked = True
             elif src.scope_output is not None:
@@ -650,6 +687,8 @@ def _compute_expr_lineage(
                 refs.update(sub_lin.referenced_columns)
                 if sub_lin.is_masked:
                     is_masked = True
+                if sub_lin.reads_table_data:
+                    reads_table_data = True
                 metric_codes.update(sub_lin.metric_codes)
     if output_alias:
         if metrics_by_code_cf is not None:
@@ -670,4 +709,6 @@ def _compute_expr_lineage(
         is_masked=is_masked,
         metric_codes=frozenset(metric_codes),
         inferred_additivity=inferred_additivity,
+        reads_table_data=reads_table_data,
+        is_count_agg=_is_count_agg_expr(inner),
     )

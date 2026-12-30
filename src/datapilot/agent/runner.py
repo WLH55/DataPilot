@@ -5,15 +5,19 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
-from datetime import date, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from datapilot.agent.budget import (
+    LEVEL2_COMPRESS_RATIO,
+    MAX_TOOL_PREVIEW_ROWS,
     current_prompt_tokens,
     effective_context_limit,
+    maybe_compress_context_level2,
     prune_old_tool_outputs,
+    refresh_system_manifest,
     truncate_tool_payload,
 )
 from datapilot.agent.grounding import (
@@ -43,12 +47,17 @@ from datapilot.core.contracts import (
     ChatMessage,
     ChatToolCall,
     DataObjectMeta,
+    SessionDetail,
     SessionState,
     SessionStore,
+    SessionTurnRecord,
+    check_object_invalidation_reason,
 )
+from datapilot.core.errors import ConflictError, ForbiddenError, NotFoundError
 from datapilot.data.guardrails.models import GuardrailContext
+from datapilot.data.guardrails.translator import format_cell_display
 from datapilot.llm.chat import ModelRouter
-from datapilot.semantic.retriever import AccessScope
+from datapilot.semantic.retriever import AccessScope, compute_access_scope_hash
 
 DEFAULT_TIMEZONE = ZoneInfo("Asia/Shanghai")
 INTERRUPTED_TOOL_PAYLOAD = json.dumps(
@@ -107,10 +116,12 @@ def reconcile_dangling_tool_calls(messages: Sequence[ChatMessage]) -> list[ChatM
 
 
 class InMemorySessionStore:
-    """Minimal in-memory SessionStore for Spec A single-turn and test execution."""
+    """In-memory SessionStore supporting optimistic locking and lossless turns for tests/evals."""
 
     def __init__(self) -> None:
         self._sessions: dict[str, SessionState] = {}
+        self._turns: dict[str, list[SessionTurnRecord]] = {}
+        self._timestamps: dict[str, tuple[datetime, datetime]] = {}
 
     async def load(self, session_id: str) -> SessionState | None:
         state = self._sessions.get(session_id)
@@ -122,15 +133,76 @@ class InMemorySessionStore:
             data_objects=list(state.data_objects),
             status=state.status,
             pending_tool_call_id=state.pending_tool_call_id,
+            actor=state.actor,
+            domain_code=state.domain_code,
+            version=state.version,
+            access_scope_hash=state.access_scope_hash,
+            visible_table_refs=list(state.visible_table_refs),
+            compression_summary=state.compression_summary,
+            turn_count=state.turn_count,
+            pending_turn=None,
         )
 
     async def save(self, state: SessionState) -> None:
+        existing = self._sessions.get(state.session_id)
+        now = datetime.now(UTC)
+        if state.version == 0:
+            if existing is not None:
+                raise ConflictError(f"会话 '{state.session_id}' 发生并发创建冲突，请稍后重试")
+            new_version = 1
+            created_at = now
+        else:
+            if existing is None or existing.version != state.version:
+                raise ConflictError(
+                    f"会话 '{state.session_id}' 存在并发写入冲突（版本过期），请刷新后重试"
+                )
+            new_version = state.version + 1
+            created_at = self._timestamps[state.session_id][0]
+
+        turns = self._turns.setdefault(state.session_id, [])
+        if state.pending_turn is not None:
+            turns.append(state.pending_turn)
+            state.turn_count = max(state.turn_count, state.pending_turn.turn_index)
+            state.pending_turn = None
+
+        state.version = new_version
+        self._timestamps[state.session_id] = (created_at, now)
         self._sessions[state.session_id] = SessionState(
             session_id=state.session_id,
             messages=list(state.messages),
             data_objects=list(state.data_objects),
             status=state.status,
             pending_tool_call_id=state.pending_tool_call_id,
+            actor=state.actor,
+            domain_code=state.domain_code,
+            version=new_version,
+            access_scope_hash=state.access_scope_hash,
+            visible_table_refs=list(state.visible_table_refs),
+            compression_summary=state.compression_summary,
+            turn_count=state.turn_count,
+            pending_turn=None,
+        )
+
+    async def get_session_detail(self, session_id: str, *, actor: str) -> SessionDetail:
+        state = self._sessions.get(session_id)
+        if state is None:
+            raise NotFoundError(f"会话 '{session_id}' 不存在")
+        if state.actor != actor:
+            raise ForbiddenError("无权查看其他用户的会话记录")
+        created_at, updated_at = self._timestamps[session_id]
+        return SessionDetail(
+            session_id=state.session_id,
+            actor=state.actor,
+            domain_code=state.domain_code,
+            status=state.status,
+            version=state.version,
+            access_scope_hash=state.access_scope_hash,
+            visible_table_refs=tuple(state.visible_table_refs),
+            compression_summary=state.compression_summary,
+            created_at=created_at,
+            updated_at=updated_at,
+            turns=tuple(self._turns.get(session_id, ())),
+            data_objects=tuple(state.data_objects),
         )
 
 
@@ -209,13 +281,15 @@ class AgentRunner:
         ports: AgentPorts,
         policy: FastPolicy | None = None,
         session_store: SessionStore | None = None,
-        max_sql_rows: int = 500,
+        max_sql_rows: int = 10_000,
+        parquet_ttl_hours: int = 24,
     ) -> None:
         self._router = router
         self._ports = ports
         self._policy = policy or FastPolicy()
         self._session_store: SessionStore = session_store or InMemorySessionStore()
         self._max_sql_rows = max_sql_rows
+        self._parquet_ttl_hours = parquet_ttl_hours
 
     async def run(
         self,
@@ -225,8 +299,9 @@ class AgentRunner:
         domain_code: str | None = None,
         reference_date: date | None = None,
         session_id: str | None = None,
+        actor: str = "default",
     ) -> AgentRunResult:
-        """Execute one Fast Path question-answering turn end to end."""
+        """Execute one Agent turn end to end with multi-turn resume and DuckDB support."""
         cleaned_question = question.strip()
         if not cleaned_question:
             raise ValueError("提问内容不能为空")
@@ -243,10 +318,93 @@ class AgentRunner:
             59,
             tzinfo=DEFAULT_TIMEZONE,
         )
+        now_utc = datetime.now(UTC)
+        scope_hash = compute_access_scope_hash(access_scope)
         sid = session_id or uuid.uuid4().hex
         state = await self._session_store.load(sid)
+        scope_drifted = False
+        eligible_hist_objects: list[DataObjectMeta] = []
+
         if state is None:
-            state = SessionState(session_id=sid)
+            state = SessionState(
+                session_id=sid,
+                actor=actor,
+                domain_code=domain_code,
+                version=0,
+                access_scope_hash=scope_hash,
+            )
+            effective_domain = domain_code
+            initial_ctx = GuardrailContext(
+                access_scope=access_scope,
+                domain_code=effective_domain,
+                reference_now=reference_now,
+            )
+        else:
+            if state.actor != actor:
+                raise ForbiddenError("无权继续其他用户的会话")
+            if (
+                domain_code is not None
+                and state.domain_code is not None
+                and state.domain_code != domain_code
+            ):
+                raise ValueError(
+                    f"会话 '{sid}' 已锁定业务模块 '{state.domain_code}'，"
+                    f"当前版本不支持在同会话内切换至模块 '{domain_code}'"
+                )
+            state.status = "active"
+            effective_domain = state.domain_code or domain_code
+            scope_drifted = (
+                state.access_scope_hash is not None and state.access_scope_hash != scope_hash
+            )
+
+            if effective_domain and state.visible_table_refs:
+                initial_ctx = await self._ports.rebuild_guardrail_context(
+                    effective_domain,
+                    state.visible_table_refs,
+                    access_scope=access_scope,
+                    reference_now=reference_now,
+                )
+            else:
+                initial_ctx = GuardrailContext(
+                    access_scope=access_scope,
+                    domain_code=effective_domain,
+                    reference_now=reference_now,
+                )
+
+            # Directly invalidate expired/day-rolled/watermark-drifted Parquets and clean up files.
+            tracked_refs = sorted(
+                {
+                    ref
+                    for obj in state.data_objects
+                    if obj.invalidated_at is None
+                    for ref in (*obj.referenced_tables, *obj.watermark_snapshot.keys())
+                }
+            )
+            live_watermarks = (
+                await self._ports.get_current_watermarks(tracked_refs) if tracked_refs else {}
+            )
+            refreshed_objects: list[DataObjectMeta] = []
+            for obj in state.data_objects:
+                if obj.invalidated_at is not None:
+                    refreshed_objects.append(obj)
+                    continue
+                inv_reason = check_object_invalidation_reason(
+                    obj,
+                    current_watermarks=live_watermarks,
+                    now_utc=now_utc,
+                )
+                if inv_reason is not None:
+                    await self._ports.delete_data_object_parquet(sid, obj.obj_id)
+                    refreshed_objects.append(replace(obj, invalidated_at=now_utc))
+                    continue
+
+                # Record eligible historical objects for lazy on-demand Parquet loading.
+                if not scope_drifted and (
+                    obj.access_scope_hash is None or obj.access_scope_hash == scope_hash
+                ):
+                    eligible_hist_objects.append(obj)
+                refreshed_objects.append(obj)
+            state.data_objects = refreshed_objects
 
         if not state.messages:
             available_domains = await self._ports.list_published_domains(access_scope)
@@ -255,25 +413,84 @@ class AgentRunner:
                 available_domains=available_domains,
                 tools=TOOL_DEFINITIONS,
                 mode=self._policy.mode,
-                preferred_domain_code=domain_code,
+                preferred_domain_code=effective_domain,
             )
             state.messages.append(ChatMessage(role="system", content=sys_prompt))
 
+        active_hist_objects = [
+            obj
+            for obj in state.data_objects
+            if obj.invalidated_at is None
+            and not scope_drifted
+            and (obj.access_scope_hash is None or obj.access_scope_hash == scope_hash)
+        ]
+        state.messages = refresh_system_manifest(
+            state.messages,
+            active_hist_objects,
+            scope_drifted=scope_drifted,
+        )
         state.messages = reconcile_dangling_tool_calls(state.messages)
         state.messages.append(ChatMessage(role="user", content=cleaned_question))
 
-        # Session always begins with an EMPTY Gate-1/Gate-2 visibility whitelist (Not-in-View).
-        initial_ctx = GuardrailContext(
-            access_scope=access_scope,
-            domain_code=domain_code,
-            reference_now=reference_now,
-        )
         tool_executor = AgentToolExecutor(
             ports=self._ports,
             initial_context=initial_ctx,
-            preferred_domain_code=domain_code,
+            preferred_domain_code=effective_domain,
             max_sql_rows=self._max_sql_rows,
+            session_id=sid,
+            access_scope_hash=scope_hash,
+            existing_objects=state.data_objects,
+            parquet_ttl_hours=self._parquet_ttl_hours,
         )
+
+        historical_materialized_cache: list[MaterializedDataObject] | None = None
+
+        async def _ensure_historical_materialized() -> list[MaterializedDataObject]:
+            nonlocal historical_materialized_cache
+            if historical_materialized_cache is not None:
+                return historical_materialized_cache
+            loaded: list[MaterializedDataObject] = []
+            missing_obj_ids: set[str] = set()
+            anchors_by_col = tool_executor.guardrail_context.value_anchors_by_col
+            for hist_obj in eligible_hist_objects:
+                loaded_rows = await self._ports.read_data_object_rows(sid, hist_obj.obj_id)
+                if loaded_rows is None:
+                    if hist_obj.parquet_uri is not None:
+                        missing_obj_ids.add(hist_obj.obj_id)
+                    continue
+                disp_rows: list[dict[str, str | None]] = []
+                if hist_obj.columns:
+                    for row in loaded_rows[:MAX_TOOL_PREVIEW_ROWS]:
+                        disp_row: dict[str, str | None] = {}
+                        for col_meta in hist_obj.columns:
+                            anchors = (
+                                anchors_by_col.get(
+                                    (col_meta.table_ref, col_meta.column_name.casefold()), ()
+                                )
+                                if col_meta.table_ref and col_meta.column_name
+                                else ()
+                            )
+                            disp_row[col_meta.key] = format_cell_display(
+                                row.get(col_meta.key),
+                                unit=col_meta.unit,
+                                anchors=anchors,
+                                is_masked=col_meta.is_masked,
+                            )
+                        disp_rows.append(disp_row)
+                loaded.append(
+                    MaterializedDataObject(
+                        meta=hist_obj,
+                        rows=tuple(loaded_rows),
+                        display_rows=tuple(disp_rows),
+                    )
+                )
+            if missing_obj_ids:
+                state.data_objects = [
+                    replace(o, invalidated_at=now_utc) if o.obj_id in missing_obj_ids else o
+                    for o in state.data_objects
+                ]
+            historical_materialized_cache = loaded
+            return loaded
 
         counters = LoopCounters()
         events: list[AgentEvent] = []
@@ -296,6 +513,7 @@ class AgentRunner:
         ungrounded_numbers: tuple[str, ...] = ()
         brake_triggered: BrakeReason | None = None
         final_answer = ""
+        retry_draft_start_idx: int | None = None
 
         def _handle_invalid_tool_args(tc: ChatToolCall, exc: ToolArgumentError) -> BrakeDecision:
             counters.consecutive_invalid_args += 1
@@ -354,6 +572,32 @@ class AgentRunner:
             if did_prune:
                 last_measured_prompt_tokens = None
                 messages_at_last_measurement = 0
+                est_tokens = current_prompt_tokens(
+                    state.messages,
+                    last_measured_prompt_tokens=None,
+                    messages_at_last_measurement=0,
+                )
+
+            if est_tokens >= int(eff_limit * LEVEL2_COMPRESS_RATIO):
+                all_active_objs = [
+                    obj
+                    for obj in (*active_hist_objects, *tool_executor.data_object_metas)
+                    if obj.invalidated_at is None
+                ]
+                state.messages, new_summary, did_compress = await maybe_compress_context_level2(
+                    state.messages,
+                    router=self._router,
+                    effective_limit=eff_limit,
+                    estimated_tokens=est_tokens,
+                    prior_summary=state.compression_summary,
+                    active_objects=all_active_objs,
+                    scope_drifted=scope_drifted,
+                )
+                if did_compress:
+                    state.compression_summary = new_summary
+                    last_measured_prompt_tokens = None
+                    messages_at_last_measurement = 0
+                    retry_draft_start_idx = None
 
             next_step = counters.steps + 1
             events.append(
@@ -464,7 +708,9 @@ class AgentRunner:
                         )
                     if outcome.is_sql_failure:
                         counters.sql_failures += 1
-                    elif tc.name == "run_warehouse_sql" and not outcome.is_error:
+                    elif (
+                        tc.name in ("run_warehouse_sql", "run_duckdb_sql") and not outcome.is_error
+                    ):
                         latest_data_obj_tool_call_id = tc.id
 
                     if outcome.fold_summary:
@@ -514,22 +760,58 @@ class AgentRunner:
             # No tool calls -> candidate final answer -> 0-Token numeric grounding gate.
             candidate_text = (resp.message.content or "").strip()
             if not candidate_text:
+                fallback_objs = (
+                    tool_executor.materialized_objects
+                    if tool_executor.materialized_objects
+                    else tuple(await _ensure_historical_materialized())
+                )
                 final_answer = render_deterministic_fallback(
-                    tool_executor.materialized_objects,
+                    fallback_objs,
                     reason="模型未返回有效文本内容",
                 )
                 state.messages[-1] = ChatMessage(role="assistant", content=final_answer)
                 break
-            check = verify_answer_numbers(
-                candidate_text,
-                tool_executor.materialized_objects,
-                retrieved_constant_texts=tool_executor.retrieved_constant_texts,
-            )
+
+            if tool_executor.materialized_objects:
+                # Fast path: ground against current-turn objects first (zero historical disk reads).
+                check = verify_answer_numbers(
+                    candidate_text,
+                    tool_executor.materialized_objects,
+                    retrieved_constant_texts=tool_executor.retrieved_constant_texts,
+                )
+                if not check.passed and eligible_hist_objects:
+                    hist_mats = await _ensure_historical_materialized()
+                    if hist_mats:
+                        check = verify_answer_numbers(
+                            candidate_text,
+                            (*hist_mats, *tool_executor.materialized_objects),
+                            retrieved_constant_texts=tool_executor.retrieved_constant_texts,
+                        )
+                display_fallback_objects = tool_executor.materialized_objects
+                has_grounding_data = True
+            else:
+                hist_mats = await _ensure_historical_materialized() if eligible_hist_objects else []
+                check = verify_answer_numbers(
+                    candidate_text,
+                    hist_mats,
+                    retrieved_constant_texts=tool_executor.retrieved_constant_texts,
+                )
+                display_fallback_objects = tuple(hist_mats)
+                has_grounding_data = bool(hist_mats)
+
             if check.passed:
                 grounding_passed = True
                 grounding_severity = "pass"
                 ungrounded_numbers = ()
                 final_answer = candidate_text
+                if retry_draft_start_idx is not None:
+                    has_intervening_tools = any(
+                        m.role == "tool" for m in state.messages[retry_draft_start_idx:]
+                    )
+                    if not has_intervening_tools:
+                        state.messages[retry_draft_start_idx:] = [
+                            ChatMessage(role="assistant", content=final_answer)
+                        ]
                 break
 
             ungrounded_numbers = check.ungrounded_numbers
@@ -537,13 +819,15 @@ class AgentRunner:
                 grounding_retries < self._policy.max_grounding_retries
                 and counters.steps < self._policy.max_steps
             ):
+                if retry_draft_start_idx is None:
+                    retry_draft_start_idx = len(state.messages) - 1
                 grounding_retries += 1
                 state.messages.append(
                     ChatMessage(
                         role="user",
                         content=_build_grounding_retry_message(
                             ungrounded_numbers,
-                            has_data=bool(tool_executor.materialized_objects),
+                            has_data=has_grounding_data,
                         ),
                     )
                 )
@@ -551,22 +835,59 @@ class AgentRunner:
 
             grounding_passed = False
             grounding_severity = check.severity
-            if check.severity == "hard_block" or not tool_executor.materialized_objects:
+            if check.severity == "hard_block" or not display_fallback_objects:
                 grounding_fallback_used = True
                 final_answer = render_deterministic_fallback(
-                    tool_executor.materialized_objects,
+                    display_fallback_objects,
                     reason="正文存在高危未溯源或不可加误算数值，已自动切换为确定性实查结果",
                 )
             else:
                 grounding_fallback_used = False
                 final_answer = candidate_text + render_soft_grounding_appendix(
-                    tool_executor.materialized_objects,
+                    display_fallback_objects,
                     ungrounded_numbers,
                 )
-            state.messages[-1] = ChatMessage(role="assistant", content=final_answer)
+            if retry_draft_start_idx is not None and not any(
+                m.role == "tool" for m in state.messages[retry_draft_start_idx:]
+            ):
+                state.messages[retry_draft_start_idx:] = [
+                    ChatMessage(role="assistant", content=final_answer)
+                ]
+            else:
+                state.messages[-1] = ChatMessage(role="assistant", content=final_answer)
             break
 
+        state.domain_code = tool_executor.guardrail_context.domain_code or state.domain_code
+        state.visible_table_refs = sorted(
+            set(state.visible_table_refs) | set(tool_executor.guardrail_context.tables.keys())
+        )
+        state.access_scope_hash = scope_hash
         state.data_objects.extend(tool_executor.data_object_metas)
+        active_post_objects = [
+            obj
+            for obj in state.data_objects
+            if obj.invalidated_at is None
+            and (obj.access_scope_hash is None or obj.access_scope_hash == scope_hash)
+        ]
+        state.messages = refresh_system_manifest(
+            state.messages,
+            active_post_objects,
+            scope_drifted=False,
+        )
+        state.pending_turn = SessionTurnRecord(
+            turn_index=state.turn_count + 1,
+            user_question=cleaned_question,
+            assistant_answer=final_answer,
+            grounding_severity=grounding_severity,
+            produced_obj_ids=tuple(m.obj_id for m in tool_executor.data_object_metas),
+            tool_trace=tuple(tool_trace),
+            token_usage={
+                "prompt_tokens": total_prompt_tokens,
+                "completion_tokens": total_completion_tokens,
+                "total_tokens": total_tokens,
+            },
+            created_at=datetime.now(UTC),
+        )
         state.status = "completed"
         await self._session_store.save(state)
 

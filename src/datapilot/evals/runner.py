@@ -331,6 +331,7 @@ async def run_eval_suite(
     if services is None:
         settings = ApiSettings(database_url=database_url) if database_url else ApiSettings()
         active_services = build_services(settings, require_llm=needs_llm)
+        active_services.session_store = None
     else:
         active_services = services
 

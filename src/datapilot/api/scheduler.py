@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from datapilot.data.parquet_store import ParquetStore
 from datapilot.semantic.assets import AssetType, DomainAsset
 from datapilot.semantic.store import SemanticAssetStore
 from datapilot.semantic.warehouse_store import WarehouseSyncStore
@@ -29,6 +30,7 @@ class PatrolCycleSummary:
     opened_issues: int = 0
     resolved_issues: int = 0
     refreshed_watermarks: int = 0
+    cleaned_parquet_files: int = 0
     errors: tuple[str, ...] = ()
 
 
@@ -37,6 +39,7 @@ async def run_patrol_cycle_once(
     warehouse_store: WarehouseSyncStore,
     asset_store: SemanticAssetStore,
     *,
+    parquet_store: ParquetStore | None = None,
     lock_key: int = PATROL_ADVISORY_LOCK_KEY,
 ) -> PatrolCycleSummary:
     """Run drift patrol + watermark refresh once if PostgreSQL advisory lock is acquired."""
@@ -57,6 +60,7 @@ async def run_patrol_cycle_once(
         opened_issues = 0
         resolved_issues = 0
         refreshed_watermarks = 0
+        cleaned_parquet_files = 0
         errors: list[str] = []
         try:
             try:
@@ -92,6 +96,13 @@ async def run_patrol_cycle_once(
                         dom.asset.code,
                     )
                     errors.append(f"watermarks({dom.asset.code}): {exc}")
+
+            if parquet_store is not None:
+                try:
+                    cleaned_parquet_files = await asyncio.to_thread(parquet_store.sweep_expired)
+                except Exception as exc:  # pragma: no cover - defensive boundary for bg loop
+                    logger.exception("Background Parquet TTL cleanup failed")
+                    errors.append(f"parquet_cleanup: {exc}")
         finally:
             try:
                 unlocked = bool(
@@ -114,6 +125,7 @@ async def run_patrol_cycle_once(
         opened_issues=opened_issues,
         resolved_issues=resolved_issues,
         refreshed_watermarks=refreshed_watermarks,
+        cleaned_parquet_files=cleaned_parquet_files,
         errors=tuple(errors),
     )
 
@@ -128,11 +140,13 @@ class BackgroundPatrolScheduler:
         warehouse_store: WarehouseSyncStore,
         asset_store: SemanticAssetStore,
         interval_minutes: int,
+        parquet_store: ParquetStore | None = None,
     ) -> None:
         self._engine = engine
         self._warehouse_store = warehouse_store
         self._asset_store = asset_store
         self._interval_minutes = interval_minutes
+        self._parquet_store = parquet_store
         self._task: asyncio.Task[None] | None = None
 
     @property
@@ -163,14 +177,17 @@ class BackgroundPatrolScheduler:
                     self._engine,
                     self._warehouse_store,
                     self._asset_store,
+                    parquet_store=self._parquet_store,
                 )
                 if summary.acquired_lock:
                     logger.info(
-                        "Background patrol done: tables=%s opened=%s resolved=%s watermarks=%s",
+                        "Background patrol done: tables=%s opened=%s resolved=%s "
+                        "watermarks=%s parquets_cleaned=%s",
                         summary.checked_tables,
                         summary.opened_issues,
                         summary.resolved_issues,
                         summary.refreshed_watermarks,
+                        summary.cleaned_parquet_files,
                     )
             except asyncio.CancelledError:
                 raise

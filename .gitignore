@@ -39,5 +39,6 @@ web/.next/
 web/next-env.d.ts
 web/tsconfig.tsbuildinfo
 
-# Local evaluation run ledgers
+# Local evaluation run ledgers & Parquet data artifacts
 .eval_runs/
+.datapilot_data/

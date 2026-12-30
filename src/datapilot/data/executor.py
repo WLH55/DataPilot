@@ -17,7 +17,10 @@ from datapilot.data.guardrails.sql_guardrail import SqlGuardrail
 from datapilot.data.guardrails.translator import ResultTranslator
 from datapilot.semantic.probes import is_schema_drift_db_error
 
-__all__ = ["SafeQueryExecutor"]
+__all__ = ["DEFAULT_MAX_QUERY_ROWS", "MAX_QUERY_ROWS_HARD_CAP", "SafeQueryExecutor"]
+
+DEFAULT_MAX_QUERY_ROWS = 10_000
+MAX_QUERY_ROWS_HARD_CAP = 100_000
 
 
 def _extract_db_error_parts(exc: pymysql.MySQLError) -> tuple[int | None, str]:
@@ -56,15 +59,19 @@ class SafeQueryExecutor:
         context: GuardrailContext,
         adapter: WarehouseAdapter,
         *,
-        max_rows: int = 500,
+        max_rows: int = DEFAULT_MAX_QUERY_ROWS,
         database: str | None = None,
         catalog: str | None = None,
     ) -> GuardedQueryResult:
         """Validate, cost-check, run read-only SQL, and format the front-of-house result."""
+        if not 1 <= max_rows <= MAX_QUERY_ROWS_HARD_CAP:
+            raise ValueError(f"max_rows 必须在 1 到 {MAX_QUERY_ROWS_HARD_CAP} 之间")
+
         decision = self._guardrail.validate_and_rewrite(
             sql,
             context,
             dialect=adapter.engine_type,
+            max_rows=max_rows,
         )
         if not decision.passed or decision.rewritten_sql is None:
             return GuardedQueryResult(
@@ -82,7 +89,7 @@ class SafeQueryExecutor:
         cost_summary: CostCheckSummary | None = None
         try:
             cost_res = await adapter.check_cost(
-                decision.rewritten_sql,
+                decision.cost_check_sql or decision.rewritten_sql,
                 config=self._cost_config,
                 single_row_cross_join_safe=decision.single_row_cross_join_safe,
                 safe_cross_join_count=decision.safe_cross_join_count,
@@ -107,12 +114,17 @@ class SafeQueryExecutor:
                     error_message=cost_res.reason or "EXPLAIN 物理成本预检未通过",
                 )
 
+            fetch_limit = max_rows + 1 if decision.limit_probe_applied else max_rows
             raw_rows = await adapter.fetch_rows(
                 decision.rewritten_sql,
-                max_rows=max_rows,
+                max_rows=fetch_limit,
                 database=database,
                 catalog=catalog,
             )
+            is_truncated = False
+            if decision.limit_probe_applied and len(raw_rows) > max_rows:
+                raw_rows = raw_rows[:max_rows]
+                is_truncated = True
         except pymysql.MySQLError as exc:
             err_code, err_msg = _extract_db_error_parts(exc)
             drift_suspected = is_schema_drift_db_error(
@@ -147,4 +159,5 @@ class SafeQueryExecutor:
             context,
             raw_rows,
             cost_check=cost_summary,
+            is_truncated=is_truncated,
         )

@@ -473,12 +473,19 @@ async def test_fetch_rows_security_placeholders_and_truncation() -> None:
     with pytest.raises(ValueError, match="max_rows"):
         await adapter.fetch_rows("SELECT 1", max_rows=0)
     with pytest.raises(ValueError, match="max_rows"):
-        await adapter.fetch_rows("SELECT 1", max_rows=1001)
+        await adapter.fetch_rows("SELECT 1", max_rows=100_002)
     with pytest.raises(TypeError, match="序列"):
         await adapter.fetch_rows("SELECT 1 WHERE a = %s", params="2026-12-26")
     with pytest.raises(ValueError, match="internal"):
         await adapter.fetch_rows("SELECT 1", catalog="mysql_catalog")
     assert len(connections) == conn_before
+
+    # Spec B: max_rows=10_001 (10_000 + 1 probe row) is accepted cleanly.
+    rows_large_cap = await adapter.fetch_rows(
+        "SELECT stat_date FROM tianji_bi.ads_daily",
+        max_rows=10_001,
+    )
+    assert len(rows_large_cap) == 15
 
 
 async def test_fetch_table_column_signatures_batch_and_missing_tables() -> None:
