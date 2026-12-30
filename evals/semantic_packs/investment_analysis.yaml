@@ -271,7 +271,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
   column_name: clicks
@@ -279,7 +279,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
   column_name: cost_micros
@@ -287,7 +287,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 微元
+  unit: micro_usd
   conversion_hint: 除以 1000000 转为美元/元
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -296,7 +296,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
   column_name: conversions_value
@@ -304,7 +304,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
   column_name: all_conversions_value
@@ -312,7 +312,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
   column_name: ctr
@@ -328,7 +328,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 微元
+  unit: micro_usd
   conversion_hint: 除以 1000000 转为美元/元
   additivity: non_additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -337,7 +337,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 微元
+  unit: micro_usd
   conversion_hint: 除以 1000000 转为美元/元
   additivity: non_additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -346,7 +346,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
   column_name: view_through_conversions
@@ -354,7 +354,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_slot_daily
   column_name: project_id
@@ -406,7 +406,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_slot_daily
   column_name: clicks
@@ -414,7 +414,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_slot_daily
   column_name: cost_micros
@@ -422,7 +422,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 微元
+  unit: micro_usd
   conversion_hint: 除以 1000000 转为美元/元
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_slot_daily
@@ -431,7 +431,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_slot_daily
   column_name: conversions_value
@@ -439,7 +439,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_slot_daily
   column_name: ctr
@@ -455,7 +455,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 微元
+  unit: micro_usd
   conversion_hint: 除以 1000000 转为美元/元
   additivity: non_additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_slot_daily
@@ -464,7 +464,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 微元
+  unit: micro_usd
   conversion_hint: 除以 1000000 转为美元/元
   additivity: non_additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_slot_daily
@@ -473,7 +473,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: project_id
@@ -530,7 +530,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: all_conversions_value_0
@@ -538,7 +538,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: conversions_value_1
@@ -546,7 +546,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: all_conversions_value_1
@@ -554,7 +554,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: conversions_value_2
@@ -562,7 +562,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: all_conversions_value_2
@@ -570,7 +570,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: conversions_value_3
@@ -578,7 +578,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: all_conversions_value_3
@@ -586,7 +586,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: conversions_value_4
@@ -594,7 +594,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: all_conversions_value_4
@@ -602,7 +602,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: conversions_value_5
@@ -610,7 +610,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: all_conversions_value_5
@@ -618,7 +618,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: conversions_value_6
@@ -626,7 +626,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: all_conversions_value_6
@@ -634,7 +634,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: conversions_value_7
@@ -642,7 +642,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_d7
   column_name: all_conversions_value_7
@@ -650,7 +650,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
   column_name: project_id
@@ -697,7 +697,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
   column_name: first_time_purchasers
@@ -705,7 +705,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
   column_name: publisher_ad_clicks
@@ -713,7 +713,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
   column_name: publisher_ad_impressions
@@ -721,7 +721,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
   column_name: total_ad_revenue
@@ -729,7 +729,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
   column_name: total_revenue
@@ -737,7 +737,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
   column_name: key_events_in_app_purchase
@@ -745,7 +745,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
   column_name: key_events_app_store_subscription_convert
@@ -753,7 +753,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
   column_name: key_events_app_store_subscription_renew
@@ -761,7 +761,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: project_id
@@ -806,7 +806,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_0
@@ -814,7 +814,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_0
@@ -822,7 +822,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_0
@@ -830,7 +830,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_1
@@ -838,7 +838,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_1
@@ -846,7 +846,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_1
@@ -854,7 +854,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_2
@@ -862,7 +862,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_2
@@ -870,7 +870,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_2
@@ -878,7 +878,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_3
@@ -886,7 +886,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_3
@@ -894,7 +894,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_3
@@ -902,7 +902,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_4
@@ -910,7 +910,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_4
@@ -918,7 +918,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_4
@@ -926,7 +926,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_5
@@ -934,7 +934,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_5
@@ -942,7 +942,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_5
@@ -950,7 +950,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_6
@@ -958,7 +958,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_6
@@ -966,7 +966,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_6
@@ -974,7 +974,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_7
@@ -982,7 +982,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_7
@@ -990,7 +990,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_7
@@ -998,7 +998,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_8
@@ -1006,7 +1006,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_8
@@ -1014,7 +1014,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_8
@@ -1022,7 +1022,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_9
@@ -1030,7 +1030,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_9
@@ -1038,7 +1038,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_9
@@ -1046,7 +1046,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_10
@@ -1054,7 +1054,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_10
@@ -1062,7 +1062,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_10
@@ -1070,7 +1070,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_11
@@ -1078,7 +1078,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_11
@@ -1086,7 +1086,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_11
@@ -1094,7 +1094,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_12
@@ -1102,7 +1102,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_12
@@ -1110,7 +1110,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_12
@@ -1118,7 +1118,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_13
@@ -1126,7 +1126,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_13
@@ -1134,7 +1134,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_13
@@ -1142,7 +1142,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_14
@@ -1150,7 +1150,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_14
@@ -1158,7 +1158,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_14
@@ -1166,7 +1166,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_15
@@ -1174,7 +1174,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_15
@@ -1182,7 +1182,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_15
@@ -1190,7 +1190,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_16
@@ -1198,7 +1198,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_16
@@ -1206,7 +1206,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_16
@@ -1214,7 +1214,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_17
@@ -1222,7 +1222,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_17
@@ -1230,7 +1230,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_17
@@ -1238,7 +1238,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_18
@@ -1246,7 +1246,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_18
@@ -1254,7 +1254,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_18
@@ -1262,7 +1262,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_19
@@ -1270,7 +1270,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_19
@@ -1278,7 +1278,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_19
@@ -1286,7 +1286,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_20
@@ -1294,7 +1294,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_20
@@ -1302,7 +1302,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_20
@@ -1310,7 +1310,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_21
@@ -1318,7 +1318,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_21
@@ -1326,7 +1326,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_21
@@ -1334,7 +1334,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_22
@@ -1342,7 +1342,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_22
@@ -1350,7 +1350,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_22
@@ -1358,7 +1358,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_23
@@ -1366,7 +1366,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_23
@@ -1374,7 +1374,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_23
@@ -1382,7 +1382,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_24
@@ -1390,7 +1390,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_24
@@ -1398,7 +1398,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_24
@@ -1406,7 +1406,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_25
@@ -1414,7 +1414,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_25
@@ -1422,7 +1422,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_25
@@ -1430,7 +1430,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_26
@@ -1438,7 +1438,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_26
@@ -1446,7 +1446,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_26
@@ -1454,7 +1454,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_27
@@ -1462,7 +1462,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_27
@@ -1470,7 +1470,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_27
@@ -1478,7 +1478,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_28
@@ -1486,7 +1486,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_28
@@ -1494,7 +1494,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_28
@@ -1502,7 +1502,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_29
@@ -1510,7 +1510,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_29
@@ -1518,7 +1518,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_29
@@ -1526,7 +1526,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_30
@@ -1534,7 +1534,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_30
@@ -1542,7 +1542,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_30
@@ -1550,7 +1550,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_31
@@ -1558,7 +1558,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_31
@@ -1566,7 +1566,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_31
@@ -1574,7 +1574,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_32
@@ -1582,7 +1582,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_32
@@ -1590,7 +1590,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_32
@@ -1598,7 +1598,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_33
@@ -1606,7 +1606,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_33
@@ -1614,7 +1614,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_33
@@ -1622,7 +1622,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_34
@@ -1630,7 +1630,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_34
@@ -1638,7 +1638,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_34
@@ -1646,7 +1646,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_35
@@ -1654,7 +1654,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_35
@@ -1662,7 +1662,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_35
@@ -1670,7 +1670,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_36
@@ -1678,7 +1678,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_36
@@ -1686,7 +1686,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_36
@@ -1694,7 +1694,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_37
@@ -1702,7 +1702,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_37
@@ -1710,7 +1710,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_37
@@ -1718,7 +1718,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_38
@@ -1726,7 +1726,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_38
@@ -1734,7 +1734,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_38
@@ -1742,7 +1742,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_39
@@ -1750,7 +1750,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_39
@@ -1758,7 +1758,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_39
@@ -1766,7 +1766,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_40
@@ -1774,7 +1774,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_40
@@ -1782,7 +1782,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_40
@@ -1790,7 +1790,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_41
@@ -1798,7 +1798,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_41
@@ -1806,7 +1806,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_41
@@ -1814,7 +1814,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_42
@@ -1822,7 +1822,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_42
@@ -1830,7 +1830,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_42
@@ -1838,7 +1838,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_43
@@ -1846,7 +1846,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_43
@@ -1854,7 +1854,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_43
@@ -1862,7 +1862,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_44
@@ -1870,7 +1870,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_44
@@ -1878,7 +1878,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_44
@@ -1886,7 +1886,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_45
@@ -1894,7 +1894,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_45
@@ -1902,7 +1902,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_45
@@ -1910,7 +1910,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_46
@@ -1918,7 +1918,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_46
@@ -1926,7 +1926,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_46
@@ -1934,7 +1934,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_47
@@ -1942,7 +1942,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_47
@@ -1950,7 +1950,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_47
@@ -1958,7 +1958,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_48
@@ -1966,7 +1966,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_48
@@ -1974,7 +1974,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_48
@@ -1982,7 +1982,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_49
@@ -1990,7 +1990,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_49
@@ -1998,7 +1998,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_49
@@ -2006,7 +2006,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_50
@@ -2014,7 +2014,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_50
@@ -2022,7 +2022,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_50
@@ -2030,7 +2030,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_51
@@ -2038,7 +2038,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_51
@@ -2046,7 +2046,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_51
@@ -2054,7 +2054,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_52
@@ -2062,7 +2062,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_52
@@ -2070,7 +2070,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_52
@@ -2078,7 +2078,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_53
@@ -2086,7 +2086,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_53
@@ -2094,7 +2094,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_53
@@ -2102,7 +2102,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_54
@@ -2110,7 +2110,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_54
@@ -2118,7 +2118,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_54
@@ -2126,7 +2126,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_55
@@ -2134,7 +2134,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_55
@@ -2142,7 +2142,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_55
@@ -2150,7 +2150,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_56
@@ -2158,7 +2158,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_56
@@ -2166,7 +2166,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_56
@@ -2174,7 +2174,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_57
@@ -2182,7 +2182,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_57
@@ -2190,7 +2190,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_57
@@ -2198,7 +2198,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_58
@@ -2206,7 +2206,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_58
@@ -2214,7 +2214,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_58
@@ -2222,7 +2222,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_59
@@ -2230,7 +2230,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_59
@@ -2238,7 +2238,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_59
@@ -2246,7 +2246,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_60
@@ -2254,7 +2254,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_60
@@ -2262,7 +2262,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_60
@@ -2270,7 +2270,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_61
@@ -2278,7 +2278,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_61
@@ -2286,7 +2286,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_61
@@ -2294,7 +2294,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_62
@@ -2302,7 +2302,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_62
@@ -2310,7 +2310,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_62
@@ -2318,7 +2318,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_63
@@ -2326,7 +2326,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_63
@@ -2334,7 +2334,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_63
@@ -2342,7 +2342,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_64
@@ -2350,7 +2350,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_64
@@ -2358,7 +2358,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_64
@@ -2366,7 +2366,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_65
@@ -2374,7 +2374,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_65
@@ -2382,7 +2382,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_65
@@ -2390,7 +2390,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_66
@@ -2398,7 +2398,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_66
@@ -2406,7 +2406,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_66
@@ -2414,7 +2414,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_67
@@ -2422,7 +2422,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_67
@@ -2430,7 +2430,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_67
@@ -2438,7 +2438,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_68
@@ -2446,7 +2446,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_68
@@ -2454,7 +2454,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_68
@@ -2462,7 +2462,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_69
@@ -2470,7 +2470,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_69
@@ -2478,7 +2478,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_69
@@ -2486,7 +2486,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_70
@@ -2494,7 +2494,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_70
@@ -2502,7 +2502,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_70
@@ -2510,7 +2510,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_71
@@ -2518,7 +2518,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_71
@@ -2526,7 +2526,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_71
@@ -2534,7 +2534,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_72
@@ -2542,7 +2542,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_72
@@ -2550,7 +2550,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_72
@@ -2558,7 +2558,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_73
@@ -2566,7 +2566,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_73
@@ -2574,7 +2574,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_73
@@ -2582,7 +2582,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_74
@@ -2590,7 +2590,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_74
@@ -2598,7 +2598,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_74
@@ -2606,7 +2606,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_75
@@ -2614,7 +2614,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_75
@@ -2622,7 +2622,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_75
@@ -2630,7 +2630,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_76
@@ -2638,7 +2638,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_76
@@ -2646,7 +2646,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_76
@@ -2654,7 +2654,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_77
@@ -2662,7 +2662,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_77
@@ -2670,7 +2670,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_77
@@ -2678,7 +2678,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_78
@@ -2686,7 +2686,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_78
@@ -2694,7 +2694,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_78
@@ -2702,7 +2702,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_79
@@ -2710,7 +2710,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_79
@@ -2718,7 +2718,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_79
@@ -2726,7 +2726,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_80
@@ -2734,7 +2734,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_80
@@ -2742,7 +2742,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_80
@@ -2750,7 +2750,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_81
@@ -2758,7 +2758,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_81
@@ -2766,7 +2766,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_81
@@ -2774,7 +2774,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_82
@@ -2782,7 +2782,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_82
@@ -2790,7 +2790,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_82
@@ -2798,7 +2798,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_83
@@ -2806,7 +2806,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_83
@@ -2814,7 +2814,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_83
@@ -2822,7 +2822,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_84
@@ -2830,7 +2830,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_84
@@ -2838,7 +2838,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_84
@@ -2846,7 +2846,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_85
@@ -2854,7 +2854,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_85
@@ -2862,7 +2862,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_85
@@ -2870,7 +2870,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_86
@@ -2878,7 +2878,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_86
@@ -2886,7 +2886,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_86
@@ -2894,7 +2894,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_87
@@ -2902,7 +2902,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_87
@@ -2910,7 +2910,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_87
@@ -2918,7 +2918,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_88
@@ -2926,7 +2926,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_88
@@ -2934,7 +2934,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_88
@@ -2942,7 +2942,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_89
@@ -2950,7 +2950,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_89
@@ -2958,7 +2958,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_89
@@ -2966,7 +2966,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_90
@@ -2974,7 +2974,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_90
@@ -2982,7 +2982,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_90
@@ -2990,7 +2990,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_91
@@ -2998,7 +2998,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_91
@@ -3006,7 +3006,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_91
@@ -3014,7 +3014,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_92
@@ -3022,7 +3022,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_92
@@ -3030,7 +3030,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_92
@@ -3038,7 +3038,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_93
@@ -3046,7 +3046,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_93
@@ -3054,7 +3054,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_93
@@ -3062,7 +3062,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_94
@@ -3070,7 +3070,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_94
@@ -3078,7 +3078,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_94
@@ -3086,7 +3086,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_95
@@ -3094,7 +3094,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_95
@@ -3102,7 +3102,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_95
@@ -3110,7 +3110,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_96
@@ -3118,7 +3118,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_96
@@ -3126,7 +3126,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_96
@@ -3134,7 +3134,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_97
@@ -3142,7 +3142,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_97
@@ -3150,7 +3150,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_97
@@ -3158,7 +3158,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_98
@@ -3166,7 +3166,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_98
@@ -3174,7 +3174,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_98
@@ -3182,7 +3182,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_99
@@ -3190,7 +3190,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_99
@@ -3198,7 +3198,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_99
@@ -3206,7 +3206,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_100
@@ -3214,7 +3214,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_100
@@ -3222,7 +3222,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_100
@@ -3230,7 +3230,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_101
@@ -3238,7 +3238,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_101
@@ -3246,7 +3246,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_101
@@ -3254,7 +3254,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_102
@@ -3262,7 +3262,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_102
@@ -3270,7 +3270,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_102
@@ -3278,7 +3278,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_103
@@ -3286,7 +3286,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_103
@@ -3294,7 +3294,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_103
@@ -3302,7 +3302,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_104
@@ -3310,7 +3310,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_104
@@ -3318,7 +3318,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_104
@@ -3326,7 +3326,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_105
@@ -3334,7 +3334,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_105
@@ -3342,7 +3342,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_105
@@ -3350,7 +3350,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_106
@@ -3358,7 +3358,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_106
@@ -3366,7 +3366,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_106
@@ -3374,7 +3374,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_107
@@ -3382,7 +3382,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_107
@@ -3390,7 +3390,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_107
@@ -3398,7 +3398,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_108
@@ -3406,7 +3406,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_108
@@ -3414,7 +3414,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_108
@@ -3422,7 +3422,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_109
@@ -3430,7 +3430,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_109
@@ -3438,7 +3438,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_109
@@ -3446,7 +3446,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_110
@@ -3454,7 +3454,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_110
@@ -3462,7 +3462,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_110
@@ -3470,7 +3470,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_111
@@ -3478,7 +3478,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_111
@@ -3486,7 +3486,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_111
@@ -3494,7 +3494,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_112
@@ -3502,7 +3502,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_112
@@ -3510,7 +3510,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_112
@@ -3518,7 +3518,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_113
@@ -3526,7 +3526,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_113
@@ -3534,7 +3534,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_113
@@ -3542,7 +3542,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_114
@@ -3550,7 +3550,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_114
@@ -3558,7 +3558,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_114
@@ -3566,7 +3566,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_115
@@ -3574,7 +3574,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_115
@@ -3582,7 +3582,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_115
@@ -3590,7 +3590,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_116
@@ -3598,7 +3598,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_116
@@ -3606,7 +3606,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_116
@@ -3614,7 +3614,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_117
@@ -3622,7 +3622,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_117
@@ -3630,7 +3630,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_117
@@ -3638,7 +3638,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_118
@@ -3646,7 +3646,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_118
@@ -3654,7 +3654,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_118
@@ -3662,7 +3662,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_119
@@ -3670,7 +3670,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_119
@@ -3678,7 +3678,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_119
@@ -3686,7 +3686,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_120
@@ -3694,7 +3694,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_120
@@ -3702,7 +3702,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_120
@@ -3710,7 +3710,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_121
@@ -3718,7 +3718,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_121
@@ -3726,7 +3726,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_121
@@ -3734,7 +3734,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_122
@@ -3742,7 +3742,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_122
@@ -3750,7 +3750,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_122
@@ -3758,7 +3758,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_123
@@ -3766,7 +3766,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_123
@@ -3774,7 +3774,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_123
@@ -3782,7 +3782,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_124
@@ -3790,7 +3790,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_124
@@ -3798,7 +3798,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_124
@@ -3806,7 +3806,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_125
@@ -3814,7 +3814,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_125
@@ -3822,7 +3822,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_125
@@ -3830,7 +3830,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_126
@@ -3838,7 +3838,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_126
@@ -3846,7 +3846,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_126
@@ -3854,7 +3854,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_127
@@ -3862,7 +3862,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_127
@@ -3870,7 +3870,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_127
@@ -3878,7 +3878,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_128
@@ -3886,7 +3886,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_128
@@ -3894,7 +3894,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_128
@@ -3902,7 +3902,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_129
@@ -3910,7 +3910,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_129
@@ -3918,7 +3918,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_129
@@ -3926,7 +3926,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_130
@@ -3934,7 +3934,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_130
@@ -3942,7 +3942,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_130
@@ -3950,7 +3950,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_131
@@ -3958,7 +3958,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_131
@@ -3966,7 +3966,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_131
@@ -3974,7 +3974,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_132
@@ -3982,7 +3982,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_132
@@ -3990,7 +3990,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_132
@@ -3998,7 +3998,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_133
@@ -4006,7 +4006,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_133
@@ -4014,7 +4014,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_133
@@ -4022,7 +4022,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_134
@@ -4030,7 +4030,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_134
@@ -4038,7 +4038,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_134
@@ -4046,7 +4046,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_135
@@ -4054,7 +4054,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_135
@@ -4062,7 +4062,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_135
@@ -4070,7 +4070,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_136
@@ -4078,7 +4078,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_136
@@ -4086,7 +4086,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_136
@@ -4094,7 +4094,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_137
@@ -4102,7 +4102,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_137
@@ -4110,7 +4110,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_137
@@ -4118,7 +4118,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_138
@@ -4126,7 +4126,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_138
@@ -4134,7 +4134,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_138
@@ -4142,7 +4142,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_139
@@ -4150,7 +4150,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_139
@@ -4158,7 +4158,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_139
@@ -4166,7 +4166,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_140
@@ -4174,7 +4174,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_140
@@ -4182,7 +4182,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_140
@@ -4190,7 +4190,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_141
@@ -4198,7 +4198,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_141
@@ -4206,7 +4206,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_141
@@ -4214,7 +4214,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_142
@@ -4222,7 +4222,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_142
@@ -4230,7 +4230,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_142
@@ -4238,7 +4238,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_143
@@ -4246,7 +4246,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_143
@@ -4254,7 +4254,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_143
@@ -4262,7 +4262,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_144
@@ -4270,7 +4270,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_144
@@ -4278,7 +4278,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_144
@@ -4286,7 +4286,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_145
@@ -4294,7 +4294,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_145
@@ -4302,7 +4302,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_145
@@ -4310,7 +4310,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_146
@@ -4318,7 +4318,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_146
@@ -4326,7 +4326,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_146
@@ -4334,7 +4334,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_147
@@ -4342,7 +4342,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_147
@@ -4350,7 +4350,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_147
@@ -4358,7 +4358,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_148
@@ -4366,7 +4366,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_148
@@ -4374,7 +4374,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_148
@@ -4382,7 +4382,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_149
@@ -4390,7 +4390,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_149
@@ -4398,7 +4398,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_149
@@ -4406,7 +4406,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_150
@@ -4414,7 +4414,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_150
@@ -4422,7 +4422,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_150
@@ -4430,7 +4430,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_151
@@ -4438,7 +4438,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_151
@@ -4446,7 +4446,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_151
@@ -4454,7 +4454,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_152
@@ -4462,7 +4462,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_152
@@ -4470,7 +4470,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_152
@@ -4478,7 +4478,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_153
@@ -4486,7 +4486,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_153
@@ -4494,7 +4494,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_153
@@ -4502,7 +4502,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_154
@@ -4510,7 +4510,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_154
@@ -4518,7 +4518,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_154
@@ -4526,7 +4526,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_155
@@ -4534,7 +4534,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_155
@@ -4542,7 +4542,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_155
@@ -4550,7 +4550,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_156
@@ -4558,7 +4558,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_156
@@ -4566,7 +4566,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_156
@@ -4574,7 +4574,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_157
@@ -4582,7 +4582,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_157
@@ -4590,7 +4590,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_157
@@ -4598,7 +4598,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_158
@@ -4606,7 +4606,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_158
@@ -4614,7 +4614,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_158
@@ -4622,7 +4622,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_159
@@ -4630,7 +4630,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_159
@@ -4638,7 +4638,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_159
@@ -4646,7 +4646,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_160
@@ -4654,7 +4654,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_160
@@ -4662,7 +4662,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_160
@@ -4670,7 +4670,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_161
@@ -4678,7 +4678,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_161
@@ -4686,7 +4686,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_161
@@ -4694,7 +4694,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_162
@@ -4702,7 +4702,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_162
@@ -4710,7 +4710,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_162
@@ -4718,7 +4718,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_163
@@ -4726,7 +4726,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_163
@@ -4734,7 +4734,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_163
@@ -4742,7 +4742,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_164
@@ -4750,7 +4750,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_164
@@ -4758,7 +4758,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_164
@@ -4766,7 +4766,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_165
@@ -4774,7 +4774,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_165
@@ -4782,7 +4782,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_165
@@ -4790,7 +4790,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_166
@@ -4798,7 +4798,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_166
@@ -4806,7 +4806,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_166
@@ -4814,7 +4814,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_167
@@ -4822,7 +4822,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_167
@@ -4830,7 +4830,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_167
@@ -4838,7 +4838,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_168
@@ -4846,7 +4846,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_168
@@ -4854,7 +4854,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_168
@@ -4862,7 +4862,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_169
@@ -4870,7 +4870,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_169
@@ -4878,7 +4878,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_169
@@ -4886,7 +4886,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_170
@@ -4894,7 +4894,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_170
@@ -4902,7 +4902,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_170
@@ -4910,7 +4910,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_171
@@ -4918,7 +4918,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_171
@@ -4926,7 +4926,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_171
@@ -4934,7 +4934,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_172
@@ -4942,7 +4942,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_172
@@ -4950,7 +4950,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_172
@@ -4958,7 +4958,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_173
@@ -4966,7 +4966,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_173
@@ -4974,7 +4974,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_173
@@ -4982,7 +4982,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_174
@@ -4990,7 +4990,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_174
@@ -4998,7 +4998,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_174
@@ -5006,7 +5006,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_175
@@ -5014,7 +5014,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_175
@@ -5022,7 +5022,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_175
@@ -5030,7 +5030,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_176
@@ -5038,7 +5038,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_176
@@ -5046,7 +5046,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_176
@@ -5054,7 +5054,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_177
@@ -5062,7 +5062,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_177
@@ -5070,7 +5070,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_177
@@ -5078,7 +5078,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_178
@@ -5086,7 +5086,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_178
@@ -5094,7 +5094,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_178
@@ -5102,7 +5102,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_revenue_179
@@ -5110,7 +5110,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: total_ad_revenue_179
@@ -5118,7 +5118,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
   column_name: taxed_purchase_revenue_179
@@ -5126,7 +5126,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: project_id
@@ -5171,7 +5171,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: active_users_1
@@ -5179,7 +5179,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: active_users_2
@@ -5187,7 +5187,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: active_users_3
@@ -5195,7 +5195,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: active_users_4
@@ -5203,7 +5203,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: active_users_5
@@ -5211,7 +5211,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: active_users_6
@@ -5219,7 +5219,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: active_users_7
@@ -5227,7 +5227,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: active_users_8
@@ -5235,7 +5235,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: active_users_9
@@ -5243,7 +5243,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: active_users_10
@@ -5251,7 +5251,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: active_users_11
@@ -5259,7 +5259,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: active_users_12
@@ -5267,7 +5267,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_left
   column_name: active_users_13
@@ -5275,7 +5275,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 人
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: project_id
@@ -5320,7 +5320,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_0
@@ -5328,7 +5328,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_0
@@ -5336,7 +5336,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_1
@@ -5344,7 +5344,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_1
@@ -5352,7 +5352,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_1
@@ -5360,7 +5360,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_2
@@ -5368,7 +5368,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_2
@@ -5376,7 +5376,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_2
@@ -5384,7 +5384,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_3
@@ -5392,7 +5392,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_3
@@ -5400,7 +5400,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_3
@@ -5408,7 +5408,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_4
@@ -5416,7 +5416,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_4
@@ -5424,7 +5424,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_4
@@ -5432,7 +5432,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_5
@@ -5440,7 +5440,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_5
@@ -5448,7 +5448,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_5
@@ -5456,7 +5456,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_6
@@ -5464,7 +5464,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_6
@@ -5472,7 +5472,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_6
@@ -5480,7 +5480,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_7
@@ -5488,7 +5488,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_7
@@ -5496,7 +5496,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_7
@@ -5504,7 +5504,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_8
@@ -5512,7 +5512,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_8
@@ -5520,7 +5520,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_8
@@ -5528,7 +5528,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_9
@@ -5536,7 +5536,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_9
@@ -5544,7 +5544,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_9
@@ -5552,7 +5552,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_10
@@ -5560,7 +5560,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_10
@@ -5568,7 +5568,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_10
@@ -5576,7 +5576,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_11
@@ -5584,7 +5584,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_11
@@ -5592,7 +5592,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_11
@@ -5600,7 +5600,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_12
@@ -5608,7 +5608,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_12
@@ -5616,7 +5616,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_12
@@ -5624,7 +5624,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_13
@@ -5632,7 +5632,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_13
@@ -5640,7 +5640,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_13
@@ -5648,7 +5648,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_14
@@ -5656,7 +5656,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_14
@@ -5664,7 +5664,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_14
@@ -5672,7 +5672,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_15
@@ -5680,7 +5680,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_15
@@ -5688,7 +5688,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_15
@@ -5696,7 +5696,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_16
@@ -5704,7 +5704,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_16
@@ -5712,7 +5712,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_16
@@ -5720,7 +5720,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_17
@@ -5728,7 +5728,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_17
@@ -5736,7 +5736,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_17
@@ -5744,7 +5744,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_18
@@ -5752,7 +5752,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_18
@@ -5760,7 +5760,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_18
@@ -5768,7 +5768,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_19
@@ -5776,7 +5776,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_19
@@ -5784,7 +5784,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_19
@@ -5792,7 +5792,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_20
@@ -5800,7 +5800,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_20
@@ -5808,7 +5808,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_20
@@ -5816,7 +5816,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_21
@@ -5824,7 +5824,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_21
@@ -5832,7 +5832,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_21
@@ -5840,7 +5840,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_22
@@ -5848,7 +5848,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_22
@@ -5856,7 +5856,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_22
@@ -5864,7 +5864,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_23
@@ -5872,7 +5872,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_23
@@ -5880,7 +5880,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_23
@@ -5888,7 +5888,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_24
@@ -5896,7 +5896,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_24
@@ -5904,7 +5904,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_24
@@ -5912,7 +5912,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_25
@@ -5920,7 +5920,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_25
@@ -5928,7 +5928,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_25
@@ -5936,7 +5936,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_26
@@ -5944,7 +5944,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_26
@@ -5952,7 +5952,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_26
@@ -5960,7 +5960,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_27
@@ -5968,7 +5968,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_27
@@ -5976,7 +5976,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_27
@@ -5984,7 +5984,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_28
@@ -5992,7 +5992,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_28
@@ -6000,7 +6000,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_28
@@ -6008,7 +6008,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_in_app_purchase_29
@@ -6016,7 +6016,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_convert_29
@@ -6024,7 +6024,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
   column_name: key_events_app_store_subscription_renew_29
@@ -6032,7 +6032,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 次
+  unit: count
   additivity: additive
 - table_ref: mysql_tianji_bi:tianji_bi.projects
   column_name: id
@@ -6229,21 +6229,21 @@ columns:
   description: 小数倍率如 0.65 代表 65%；未配置项目默认按 1.0 处理
   synonyms: []
   privacy: normal
-  unit: 倍率
+  unit: multiplier
 - table_ref: mysql_tianji_bi:tianji_bi.config_project_target_roi
   column_name: target_daily_cost
   name: 目标日耗
   description: NULL 表示未配置目标日耗
   synonyms: []
   privacy: normal
-  unit: 美元
+  unit: USD
 - table_ref: mysql_tianji_bi:tianji_bi.config_project_target_roi
   column_name: goal_roi
   name: 期望目标ROI
   description: ''
   synonyms: []
   privacy: normal
-  unit: 倍率
+  unit: multiplier
 - table_ref: mysql_tianji_bi:tianji_bi.config_project_target_roi
   column_name: effective_start_date
   name: 生效开始日期
@@ -6405,7 +6405,7 @@ columns:
   description: ''
   synonyms: []
   privacy: normal
-  unit: 微元
+  unit: micro_usd
   conversion_hint: 除以 1000000 转为美元/元
 - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group
   column_name: status
@@ -6772,7 +6772,7 @@ metrics:
   - 消耗
   - 广告花费
   - 买量成本
-  unit: 美元
+  unit: USD
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -6805,7 +6805,7 @@ metrics:
   synonyms:
   - 曝光量
   - 媒体展示
-  unit: 次
+  unit: count
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -6822,7 +6822,7 @@ metrics:
   synonyms:
   - 点击量
   - 媒体点击
-  unit: 次
+  unit: count
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -6839,7 +6839,7 @@ metrics:
   synonyms:
   - 媒体安装数
   - Ads转化
-  unit: 次
+  unit: count
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -6856,7 +6856,7 @@ metrics:
   synonyms:
   - 全转化金额
   - 媒体回报价值
-  unit: 美元
+  unit: USD
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -6903,7 +6903,7 @@ metrics:
   synonyms:
   - 买量eCPM
   - CPM单价
-  unit: 美元
+  unit: USD
   additivity: non_additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -6920,7 +6920,7 @@ metrics:
   synonyms:
   - 媒体CPI
   - Ads单价
-  unit: 美元
+  unit: USD
   additivity: non_additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -6950,7 +6950,7 @@ metrics:
   synonyms:
   - 新增用户
   - GA4新用户
-  unit: 人
+  unit: count
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
@@ -6969,7 +6969,7 @@ metrics:
   synonyms:
   - 首付用户数
   - 付费人数
-  unit: 人
+  unit: count
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
@@ -6982,7 +6982,7 @@ metrics:
   description: 变现广告展示
   synonyms:
   - 变现曝光
-  unit: 次
+  unit: count
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
@@ -6995,7 +6995,7 @@ metrics:
   description: 变现广告点击
   synonyms:
   - 变现点击
-  unit: 次
+  unit: count
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
@@ -7008,7 +7008,7 @@ metrics:
   description: 首期变现广告收入
   synonyms:
   - GA4广告收入
-  unit: 美元
+  unit: USD
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
@@ -7021,7 +7021,7 @@ metrics:
   description: 首期总收入
   synonyms:
   - GA4总收入
-  unit: 美元
+  unit: USD
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
@@ -7047,7 +7047,7 @@ metrics:
   description: 人均变现广告展示
   synonyms:
   - IPU
-  unit: 次/人
+  unit: count_per_user
   additivity: non_additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user
@@ -7060,7 +7060,7 @@ metrics:
   description: 首日广告收入
   synonyms:
   - D0广告收入
-  unit: 美元
+  unit: USD
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7099,7 +7099,7 @@ metrics:
   description: D6内购总流水
   synonyms:
   - 7日内购税前收入
-  unit: 美元
+  unit: USD
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7112,7 +7112,7 @@ metrics:
   description: D6内购净收入
   synonyms:
   - 7日税后内购收入
-  unit: 美元
+  unit: USD
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7125,7 +7125,7 @@ metrics:
   description: D6广告收入
   synonyms:
   - 7日累计广告收入
-  unit: 美元
+  unit: USD
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7138,7 +7138,7 @@ metrics:
   description: D89内购总流水
   synonyms:
   - 90日内购税前收入
-  unit: 美元
+  unit: USD
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7157,7 +7157,7 @@ metrics:
   description: D89内购净收入
   synonyms:
   - 90日税后内购收入
-  unit: 美元
+  unit: USD
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7173,7 +7173,7 @@ metrics:
   description: D89广告收入
   synonyms:
   - 90日累计广告收入
-  unit: 美元
+  unit: USD
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7261,7 +7261,7 @@ metrics:
   synonyms:
   - D0人均价值
   - 第0日LTV
-  unit: 美元
+  unit: USD
   additivity: non_additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7275,7 +7275,7 @@ metrics:
   synonyms:
   - D6人均价值
   - 第6日LTV
-  unit: 美元
+  unit: USD
   additivity: non_additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7289,7 +7289,7 @@ metrics:
   synonyms:
   - D29人均价值
   - 第29日LTV
-  unit: 美元
+  unit: USD
   additivity: non_additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7305,7 +7305,7 @@ metrics:
   synonyms:
   - D89人均价值
   - 第89日LTV
-  unit: 美元
+  unit: USD
   additivity: non_additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7367,7 +7367,7 @@ metrics:
   synonyms:
   - iap_count
   - 试用次数
-  unit: 次
+  unit: count
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
@@ -7382,7 +7382,7 @@ metrics:
   synonyms:
   - trial_convert_count
   - 转正次数
-  unit: 次
+  unit: count
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
@@ -7397,7 +7397,7 @@ metrics:
   synonyms:
   - renew_count
   - 续订次数
-  unit: 次
+  unit: count
   additivity: additive
   routes:
   - table_ref: mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_subscription_ltv
@@ -7443,7 +7443,7 @@ metrics:
   description: 归因获客单价
   synonyms:
   - 归因CPI
-  unit: 美元
+  unit: USD
   additivity: non_additive
   depends_on_tables:
   - mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -7461,7 +7461,7 @@ metrics:
   description: 付费获客成本
   synonyms:
   - 首付CPA
-  unit: 美元
+  unit: USD
   additivity: non_additive
   depends_on_tables:
   - mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -7498,7 +7498,7 @@ metrics:
   description: D89内购ARPPU
   synonyms:
   - ARPPU
-  unit: 美元
+  unit: USD
   additivity: non_additive
   depends_on_tables:
   - mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7519,7 +7519,7 @@ metrics:
   description: 变现广告千次展示收入
   synonyms:
   - 变现eCPM
-  unit: 美元
+  unit: USD
   additivity: non_additive
   depends_on_tables:
   - mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7537,7 +7537,7 @@ metrics:
   description: 变现单次点击收入
   synonyms:
   - 变现CPC
-  unit: 美元
+  unit: USD
   additivity: non_additive
   depends_on_tables:
   - mysql_tianji_bi:tianji_bi.ga4_ad_group_new_user_taxed_ltv
@@ -7574,7 +7574,7 @@ metrics:
   description: 试用单价
   synonyms:
   - 内购试用CPA
-  unit: 美元
+  unit: USD
   additivity: non_additive
   depends_on_tables:
   - mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -7593,7 +7593,7 @@ metrics:
   description: 转正单价
   synonyms:
   - 订阅转正CPA
-  unit: 美元
+  unit: USD
   additivity: non_additive
   depends_on_tables:
   - mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -7763,7 +7763,7 @@ metrics:
   synonyms:
   - 打正目标
   - 目标打正线
-  unit: 倍率
+  unit: multiplier
   additivity: non_additive
   depends_on_tables:
   - mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -7779,7 +7779,7 @@ metrics:
   description: 加权目标日耗
   synonyms:
   - 目标日消耗
-  unit: 美元
+  unit: USD
   additivity: non_additive
   depends_on_tables:
   - mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -7836,7 +7836,7 @@ metrics:
   synonyms:
   - 预估利润
   - 预估毛利
-  unit: 美元
+  unit: USD
   additivity: additive
   depends_on_tables:
   - mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily
@@ -7855,7 +7855,7 @@ metrics:
   description: D0预估毛利
   synonyms:
   - 首日预估毛利
-  unit: 美元
+  unit: USD
   additivity: additive
   depends_on_tables:
   - mysql_tianji_bi:tianji_bi.google_ads_ad_group_country_daily

@@ -257,6 +257,7 @@ def plan_table_sync(
                         column_name=col.column_name,
                         name=col_display_name,
                         description=cleaned_comment,
+                        data_type=col.data_type,
                         privacy="normal",
                     )
                 )

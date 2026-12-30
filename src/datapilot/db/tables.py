@@ -249,9 +249,17 @@ agent_turns = Table(
     Column("produced_obj_ids", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
     Column("tool_trace", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
     Column("token_usage", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("report_blocks", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("frozen_objects", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("session_id", "turn_index", name="uq_agent_turns_session_turn"),
     CheckConstraint("turn_index >= 1", name="ck_agent_turns_turn_index"),
+    Index(
+        "ix_agent_turns_reports_session_created",
+        "session_id",
+        "created_at",
+        postgresql_where=text("jsonb_array_length(report_blocks) > 0"),
+    ),
 )
 
 agent_data_objects = Table(

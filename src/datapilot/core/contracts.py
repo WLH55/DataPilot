@@ -10,10 +10,12 @@ from zoneinfo import ZoneInfo
 
 Additivity = Literal["additive", "semi_additive", "non_additive"]
 ColumnSourceKind = Literal["metric", "column", "derived"]
+ColumnValueType = Literal["temporal", "numeric", "categorical", "boolean"]
+ColumnSemanticRole = Literal["temporal", "dimension", "measure", "id"]
 DataObjectSourceKind = Literal["warehouse", "duckdb"]
 GuardrailLane = Literal["green", "yellow"]
 ChatRole = Literal["system", "user", "assistant", "tool"]
-AgentEventKind = Literal["thinking", "tool_start", "tool_result", "final"]
+AgentEventKind = Literal["thinking", "tool_start", "tool_result", "report_block", "final", "error"]
 SessionStatus = Literal["active", "waiting_user", "completed", "failed"]
 
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
@@ -26,7 +28,9 @@ __all__ = [
     "ChatRole",
     "ChatToolCall",
     "ColumnDisplayMeta",
+    "ColumnSemanticRole",
     "ColumnSourceKind",
+    "ColumnValueType",
     "DataObjectMeta",
     "DataObjectSourceKind",
     "GuardrailLane",
@@ -55,6 +59,8 @@ class ColumnDisplayMeta:
     is_masked: bool = False
     has_value_anchors: bool = False
     additivity: Additivity | None = None
+    value_type: ColumnValueType | None = None
+    semantic_role: ColumnSemanticRole | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +171,8 @@ class SessionTurnRecord:
     tool_trace: tuple[Mapping[str, Any], ...] = ()
     token_usage: Mapping[str, int] = field(default_factory=dict)
     created_at: datetime | None = None
+    report_blocks: tuple[Mapping[str, Any], ...] = ()
+    frozen_objects: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

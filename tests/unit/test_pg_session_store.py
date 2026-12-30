@@ -200,3 +200,82 @@ async def test_pg_session_store_roundtrip_optimistic_lock_and_ownership(
     async with pg_engine.begin() as conn:
         await conn.execute(delete(agent_sessions).where(agent_sessions.c.session_id == "sess_pg_1"))
     assert await store.load("sess_pg_1") is None
+
+
+async def test_alembic_rev_0007_upgrade_downgrade_roundtrip(
+    migrated_pg_url: str,
+    pg_engine: AsyncEngine,
+) -> None:
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import text
+
+    repo_root = Path(__file__).resolve().parents[2]
+    cfg = Config(str(repo_root / "alembic.ini"))
+    cfg.set_main_option("sqlalchemy.url", migrated_pg_url)
+
+    async def _inspect_rev_0007() -> tuple[set[str], bool]:
+        async with pg_engine.connect() as conn:
+            cols = set(
+                (
+                    await conn.execute(
+                        text(
+                            "SELECT column_name FROM information_schema.columns "
+                            "WHERE table_name = 'agent_turns' "
+                            "AND column_name IN ('report_blocks', 'frozen_objects')"
+                        )
+                    )
+                ).scalars()
+            )
+            idx_exists = bool(
+                await conn.scalar(
+                    text(
+                        "SELECT EXISTS ("
+                        "  SELECT 1 FROM pg_indexes "
+                        "  WHERE tablename = 'agent_turns' "
+                        "    AND indexname = 'ix_agent_turns_reports_session_created'"
+                        ")"
+                    )
+                )
+            )
+            return cols, idx_exists
+
+    # 1. Verify head (0007) has both columns and partial index.
+    cols_head, idx_head = await _inspect_rev_0007()
+    assert cols_head == {"report_blocks", "frozen_objects"}
+    assert idx_head is True
+
+    # 2. Downgrade to 0006 -> columns & partial index removed cleanly.
+    command.downgrade(cfg, "0006")
+    try:
+        cols_down, idx_down = await _inspect_rev_0007()
+        assert cols_down == set()
+        assert idx_down is False
+    finally:
+        # 3. Always restore head (0007) so subsequent tests see the latest schema.
+        command.upgrade(cfg, "head")
+
+    cols_up, idx_up = await _inspect_rev_0007()
+    assert cols_up == {"report_blocks", "frozen_objects"}
+    assert idx_up is True
+
+    # Verify JSONB defaults on plain insert into agent_turns.
+    async with pg_engine.begin() as conn:
+        await conn.execute(
+            text("INSERT INTO agent_sessions (session_id, actor) VALUES ('sess_0007', 'alice')")
+        )
+        row = (
+            await conn.execute(
+                text(
+                    "INSERT INTO agent_turns "
+                    "(session_id, turn_index, user_question, assistant_answer) "
+                    "VALUES ('sess_0007', 1, 'q', 'a') "
+                    "RETURNING report_blocks, frozen_objects"
+                )
+            )
+        ).one()
+        assert row[0] == []
+        assert row[1] == {}
+        await conn.execute(delete(agent_sessions).where(agent_sessions.c.session_id == "sess_0007"))

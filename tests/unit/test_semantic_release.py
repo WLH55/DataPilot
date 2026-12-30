@@ -252,3 +252,45 @@ def test_parse_release_package_ignores_unknown_legacy_fields() -> None:
 
     parsed = parse_release_package(raw)
     assert parsed.model_dump_json() == pkg.model_dump_json()
+
+
+def test_build_release_package_enriches_physical_types_and_legacy_snapshot_compat() -> None:
+    records = [
+        AssetRecord(DomainAsset(code="mod_p", name="模块P", table_refs=[T1])),
+        AssetRecord(
+            TableAsset(
+                datasource="doris_main",
+                table_fqn="tianji_bi.ads_daily",
+                name="日表",
+                category="business",
+            )
+        ),
+        AssetRecord(ColumnAsset(table_ref=T1, column_name="stat_date", name="统计日期")),
+        AssetRecord(
+            ColumnAsset(
+                table_ref=T1,
+                column_name="cost_micros",
+                name="花费",
+                data_type="DECIMAL(18,2)",
+            )
+        ),
+    ]
+    pkg = build_release_package(
+        "mod_p",
+        records,
+        physical_types={
+            (T1, "STAT_DATE"): "DATE",
+            (T1, "cost_micros"): "BIGINT",
+        },
+    )
+    types_by_col = {c.column_name: c.data_type for c in pkg.columns}
+    # Missing data_type is enriched from physical_types; explicit data_type is preserved.
+    assert types_by_col["stat_date"] == "DATE"
+    assert types_by_col["cost_micros"] == "DECIMAL(18,2)"
+
+    # Legacy snapshots without data_type key on columns deserialize cleanly as None.
+    legacy_raw = pkg.model_dump()
+    for raw_col in legacy_raw["columns"]:
+        raw_col.pop("data_type", None)
+    parsed_legacy = parse_release_package(legacy_raw)
+    assert all(c.data_type is None for c in parsed_legacy.columns)

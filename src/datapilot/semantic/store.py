@@ -952,7 +952,46 @@ class SemanticAssetStore:
                             f"无法发布模块 {domain_code}: 静态体检未通过",
                             issues=[issue.message for issue in lint_report.errors],
                         )
-                    package = build_release_package(domain_code, records)
+                    domain_asset = next(
+                        (
+                            rec.asset
+                            for rec in records
+                            if isinstance(rec.asset, DomainAsset) and rec.asset.code == domain_code
+                        ),
+                        None,
+                    )
+                    physical_types: dict[tuple[str, str], str] = {}
+                    if domain_asset is not None and domain_asset.table_refs:
+                        state_rows = (
+                            (
+                                await conn.execute(
+                                    select(
+                                        warehouse_table_states.c.table_ref,
+                                        warehouse_table_states.c.columns_snapshot,
+                                    ).where(
+                                        warehouse_table_states.c.table_ref.in_(
+                                            domain_asset.table_refs
+                                        )
+                                    )
+                                )
+                            )
+                            .mappings()
+                            .all()
+                        )
+                        for row in state_rows:
+                            t_ref = str(row["table_ref"])
+                            for raw_col in row["columns_snapshot"] or ():
+                                if not isinstance(raw_col, Mapping):
+                                    continue
+                                col_name = str(raw_col.get("column_name") or "").strip()
+                                data_type = str(raw_col.get("data_type") or "").strip()
+                                if col_name and data_type:
+                                    physical_types[(t_ref, col_name.casefold())] = data_type
+                    package = build_release_package(
+                        domain_code,
+                        records,
+                        physical_types=physical_types or None,
+                    )
                     prev_rel_row = (
                         (
                             await conn.execute(

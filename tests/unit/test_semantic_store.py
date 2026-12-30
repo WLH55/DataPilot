@@ -863,3 +863,35 @@ def test_store_rejects_blank_actor() -> None:
     with pytest.raises(ValueError, match="actor"):
         _require_actor("   ")
     assert _require_actor(" alice ") == "alice"
+
+
+async def test_publish_enriches_column_data_type_from_warehouse_table_states(
+    pg_engine: AsyncEngine,
+) -> None:
+    from datapilot.db.tables import warehouse_table_states
+
+    store = SemanticAssetStore(pg_engine)
+    await _seed_realtime_module(store, actor="alice")
+
+    # Seed warehouse_table_states with physical column types for T_ADS.
+    async with pg_engine.begin() as conn:
+        await conn.execute(
+            warehouse_table_states.insert().values(
+                table_ref=T_ADS,
+                schema_fingerprint="sha256:test",
+                columns_snapshot=[
+                    {"column_name": "stat_date", "data_type": "DATE"},
+                    {"column_name": "cost_micros", "data_type": "BIGINT"},
+                    {"column_name": "project_id", "data_type": "BIGINT"},
+                ],
+            )
+        )
+
+    snap = await store.publish("realtime", actor="alice")
+    types_by_col = {(c.table_ref, c.column_name): c.data_type for c in snap.package.columns}
+    assert types_by_col[(T_ADS, "stat_date")] == "DATE"
+    assert types_by_col[(T_ADS, "cost_micros")] == "BIGINT"
+    assert types_by_col[(T_ADS, "project_id")] == "BIGINT"
+    # Column absent from warehouse_table_states stays None without failing publish.
+    assert types_by_col[(T_ADS, "asset_type")] is None
+    assert types_by_col[(T_PROJ, "id")] is None

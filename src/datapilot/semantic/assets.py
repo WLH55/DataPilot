@@ -169,6 +169,7 @@ class ColumnAsset(_StrictModel):
     conversion_hint: str | None = None
     additivity: Additivity | None = None
     unit: str | None = None
+    data_type: str | None = None
     privacy: PrivacyLevel = "normal"
     rls_dimension: str | None = None
 

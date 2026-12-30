@@ -105,7 +105,11 @@ def test_plan_table_sync_initial_draft_and_duplicate_comment_disambiguation() ->
     assert ads_diff.fingerprint_changed is True
 
     col_names = {c.column_name: c.name for c in ads_diff.draft_columns}
+    col_types = {c.column_name: c.data_type for c in ads_diff.draft_columns}
     assert col_names["stat_date"] == "统计日期"
+    assert col_types["stat_date"] == "date"
+    assert col_types["project_id"] == "bigint"
+    assert col_types["country_code"] == "varchar"
     assert col_names["country_code"] == "国家字典补充 (country_code)"
     assert col_names["country_name"] == "国家字典补充 (country_name)"
     assert col_names["raw_status"] == "status (raw_status)"

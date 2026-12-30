@@ -77,7 +77,12 @@ def parse_release_package(data: Mapping[str, Any]) -> ReleasePackage:
     )
 
 
-def build_release_package(domain_code: str, records: Sequence[AssetRecord]) -> ReleasePackage:
+def build_release_package(
+    domain_code: str,
+    records: Sequence[AssetRecord],
+    *,
+    physical_types: Mapping[tuple[str, str], str] | None = None,
+) -> ReleasePackage:
     """Pack a module's active edit-area assets into a deterministic ReleasePackage."""
     domain_record = next(
         (
@@ -115,6 +120,13 @@ def build_release_package(domain_code: str, records: Sequence[AssetRecord]) -> R
         )
 
     bound_refs = set(domain.table_refs)
+    normalized_types: dict[tuple[str, str], str] = {}
+    if physical_types:
+        for (t_ref, col_name), dtype in physical_types.items():
+            cleaned = dtype.strip()
+            if cleaned:
+                normalized_types[(t_ref, col_name.casefold())] = cleaned
+
     tables: list[TableAsset] = []
     columns: list[ColumnAsset] = []
     value_anchors: list[ValueAnchorAsset] = []
@@ -130,6 +142,12 @@ def build_release_package(domain_code: str, records: Sequence[AssetRecord]) -> R
         if isinstance(asset, TableAsset) and asset.table_ref in bound_refs:
             tables.append(asset)
         elif isinstance(asset, ColumnAsset) and asset.table_ref in bound_refs:
+            if not asset.data_type and normalized_types:
+                inferred_type = normalized_types.get(
+                    (asset.table_ref, asset.column_name.casefold())
+                )
+                if inferred_type is not None:
+                    asset = asset.model_copy(update={"data_type": inferred_type})
             columns.append(asset)
         elif isinstance(asset, ValueAnchorAsset) and asset.table_ref in bound_refs:
             value_anchors.append(asset)

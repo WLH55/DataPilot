@@ -109,6 +109,17 @@ def test_investment_analysis_yaml_lint_and_counts() -> None:
     assert len(confidential_cols) == 12
     assert len(rls_cols) == 12
 
+    # All column & metric unit fields must use canonical English international standard codes.
+    cjk_re = re.compile(r"[\u4e00-\u9fff]")
+    bad_units = [
+        (f"column:{c.table_ref}|{c.column_name}", c.unit)
+        for c in pkg.columns
+        if c.unit and cjk_re.search(c.unit)
+    ] + [(f"metric:{m.code}", m.unit) for m in pkg.metrics if m.unit and cjk_re.search(m.unit)]
+    assert bad_units == [], f"Found non-canonical CJK units: {bad_units}"
+    all_units = {c.unit for c in pkg.columns if c.unit} | {m.unit for m in pkg.metrics if m.unit}
+    assert {"USD", "%", "count"}.issubset(all_units)
+
 
 def test_eval_datasets_schema_counts_and_zero_leakage() -> None:
     """Dev and heldout JSONLs have exact counts, complete snapshots, and zero overlap."""

@@ -55,9 +55,12 @@ def test_all_eight_asset_types_valid_and_identities() -> None:
         conversion_hint="cost_micros / 1000000.0",
         additivity="additive",
         unit="USD",
+        data_type="BIGINT",
         privacy="normal",
         rls_dimension="country",
     )
+    assert column.data_type == "BIGINT"
+    assert ColumnAsset(table_ref=ADS_TABLE_REF, column_name="c", name="默认类型").data_type is None
     anchor = ValueAnchorAsset(
         table_ref=ADS_TABLE_REF,
         column_name="country_name",

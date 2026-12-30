@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "ConfigurationError",
+    "ConflictError",
+    "DataObjectExpiredError",
+    "DataPilotError",
+    "ForbiddenError",
+    "NotFoundError",
+]
+
 
 class DataPilotError(Exception):
     """Base exception for DataPilot domain and application errors."""
@@ -21,3 +30,7 @@ class ConflictError(DataPilotError):
 
 class ForbiddenError(DataPilotError):
     """Raised when a caller is not authorized to access or mutate a resource."""
+
+
+class DataObjectExpiredError(DataPilotError):
+    """Raised when an un-frozen DataObject cache has expired or been evicted."""
