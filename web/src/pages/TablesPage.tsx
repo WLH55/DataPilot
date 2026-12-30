@@ -229,8 +229,29 @@ export function TablesPage() {
     mutationFn: (key: string) => api.disableAsset("table", key),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["assets", "table"] });
+      void queryClient.invalidateQueries({ queryKey: ["domains"] });
       setImpactTarget(null);
       notify("amber", "该数据表已停用");
+    },
+    onError: (err) => notifyError(err),
+  });
+
+  const enableTableMut = useMutation({
+    mutationFn: (key: string) => api.enableAsset("table", key),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["assets", "table"] });
+      void queryClient.invalidateQueries({ queryKey: ["domains"] });
+      notify("emerald", "该数据表已重新启用");
+    },
+    onError: (err) => notifyError(err),
+  });
+
+  const enableColMut = useMutation({
+    mutationFn: (key: string) => api.enableAsset("column", key),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["assets", "column", activeTableRef] });
+      void queryClient.invalidateQueries({ queryKey: ["domains"] });
+      notify("emerald", "字段已重新启用");
     },
     onError: (err) => notifyError(err),
   });
@@ -392,7 +413,7 @@ export function TablesPage() {
                     >
                       编辑表属性
                     </Button>
-                    {tbl.status === "active" && (
+                    {tbl.status === "active" ? (
                       <Button
                         size="sm"
                         variant="ghost"
@@ -402,6 +423,18 @@ export function TablesPage() {
                         }}
                       >
                         停用
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={enableTableMut.isPending}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          enableTableMut.mutate(tbl.asset_key);
+                        }}
+                      >
+                        重新启用
                       </Button>
                     )}
                   </div>
@@ -454,7 +487,10 @@ export function TablesPage() {
                   return (
                     <tr key={col.asset_key}>
                       <td className="py-2.5 pr-3">
-                        <div className="font-medium text-slate-900">{String(c.name ?? "")}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-slate-900">{String(c.name ?? "")}</span>
+                          {col.status === "disabled" && <Badge tone="rose">已停用</Badge>}
+                        </div>
                         <div className="font-mono text-[11px] text-slate-500">
                           {String(c.column_name ?? "")}
                         </div>
@@ -484,9 +520,21 @@ export function TablesPage() {
                         {String(c.conversion_hint ?? "-")}
                       </td>
                       <td className="py-2.5 text-right">
-                        <Button size="sm" variant="ghost" onClick={() => openEditCol(col)}>
-                          编辑
-                        </Button>
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <Button size="sm" variant="ghost" onClick={() => openEditCol(col)}>
+                            编辑
+                          </Button>
+                          {col.status === "disabled" && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={enableColMut.isPending}
+                              onClick={() => enableColMut.mutate(col.asset_key)}
+                            >
+                              重新启用
+                            </Button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

@@ -502,11 +502,11 @@ def lint_domain_records(domain_code: str, records: Sequence[AssetRecord]) -> Lin
         asset_key: str,
         field_name: str,
         raw_sql: str | None,
-    ) -> None:
+    ) -> exp.Expression | None:
         if raw_sql is None or not raw_sql.strip():
-            return
+            return None
         try:
-            parse_safe_query(raw_sql)
+            return parse_safe_query(raw_sql)
         except ValueError as exc:
             issues.append(
                 LintIssue(
@@ -518,6 +518,7 @@ def lint_domain_records(domain_code: str, records: Sequence[AssetRecord]) -> Lin
                     message=f"{asset_key}.{field_name} SQL 校验失败: {exc}",
                 )
             )
+            return None
 
     def _check_privacy_refs(
         asset_type: AssetType,
@@ -797,9 +798,36 @@ def lint_domain_records(domain_code: str, records: Sequence[AssetRecord]) -> Lin
         _validate_sql_expr(AssetType.RULE, r_key, "sql_condition", rule.sql_condition)
 
     # Verified query SQL checks
+    bound_fqns = {_split_table_ref(ref) for ref in bound_refs}
+    bound_shorts = {short for _, short in bound_fqns}
     for vq in verified_queries:
         vq_key = compute_asset_key(vq)
-        _validate_sql_query(AssetType.VERIFIED_QUERY, vq_key, "sql", vq.sql)
+        if _validate_sql_query(AssetType.VERIFIED_QUERY, vq_key, "sql", vq.sql) is None:
+            continue
+        seen_unbound: set[str] = set()
+        for sql_db, sql_tbl in extract_table_refs(vq.sql):
+            is_bound = (
+                sql_tbl in bound_shorts if sql_db is None else (sql_db, sql_tbl) in bound_fqns
+            )
+            if is_bound:
+                continue
+            tbl_label = f"{sql_db}.{sql_tbl}" if sql_db else sql_tbl
+            if tbl_label in seen_unbound:
+                continue
+            seen_unbound.add(tbl_label)
+            issues.append(
+                LintIssue(
+                    severity="warning",
+                    category="reference",
+                    code="verified_query_table_out_of_domain",
+                    asset_type=AssetType.VERIFIED_QUERY,
+                    asset_key=vq_key,
+                    message=(
+                        f"黄金案例 {vq_key} 的 SQL 引用了未绑定到模块 {domain_code} 的表 "
+                        f"'{tbl_label}'"
+                    ),
+                )
+            )
 
     # 2. Name & synonym collision checks within each scope
     _check_term_collisions(

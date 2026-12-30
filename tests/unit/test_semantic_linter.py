@@ -451,3 +451,65 @@ def test_linter_blocks_executable_comments_and_trailing_hints() -> None:
     assert any(
         i.category == "sql_safety" and i.asset_key == "realtime|bad_hint_vq" for i in report.errors
     )
+
+
+def test_verified_query_unbound_table_emits_warning_only() -> None:
+    records = _healthy_records()
+    records.extend(
+        [
+            AssetRecord(
+                VerifiedQueryAsset(
+                    domain_code="realtime",
+                    code="vq_unbound",
+                    question="引用未绑表与异库表",
+                    sql=(
+                        "SELECT a.stat_date "
+                        "FROM tianji_bi.other_tbl a "
+                        "JOIN tianji_bi.other_tbl b ON a.id = b.id "
+                        "JOIN other_db.ads_daily c ON a.stat_date = c.stat_date"
+                    ),
+                )
+            ),
+            AssetRecord(
+                VerifiedQueryAsset(
+                    domain_code="realtime",
+                    code="vq_cte_bound",
+                    question="使用 CTE 与无库名绑表",
+                    sql="WITH tmp AS (SELECT stat_date FROM ads_daily) SELECT * FROM tmp",
+                )
+            ),
+        ]
+    )
+    report = lint_domain_records("realtime", records)
+    assert report.ok
+    assert not report.has_errors
+    vq_warnings = [
+        i
+        for i in report.warnings
+        if i.category == "reference" and i.code == "verified_query_table_out_of_domain"
+    ]
+    assert len(vq_warnings) == 2
+    assert all(i.asset_key == "realtime|vq_unbound" for i in vq_warnings)
+    assert any("tianji_bi.other_tbl" in i.message for i in vq_warnings)
+    assert any("other_db.ads_daily" in i.message for i in vq_warnings)
+
+    unsafe_records = _healthy_records()
+    unsafe_records.append(
+        AssetRecord(
+            VerifiedQueryAsset(
+                domain_code="realtime",
+                code="vq_unsafe",
+                question="非法写语句",
+                sql="DROP TABLE tianji_bi.other_tbl",
+            )
+        )
+    )
+    unsafe_report = lint_domain_records("realtime", unsafe_records)
+    assert any(
+        i.code == "unsafe_sql_query" and i.asset_key == "realtime|vq_unsafe"
+        for i in unsafe_report.errors
+    )
+    assert not any(
+        i.code == "verified_query_table_out_of_domain" and i.asset_key == "realtime|vq_unsafe"
+        for i in unsafe_report.warnings
+    )
