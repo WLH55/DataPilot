@@ -89,6 +89,9 @@ jobs:
       - name: Run frontend TypeScript typecheck
         run: pnpm --dir web typecheck
 
+      - name: Run frontend unit tests
+        run: pnpm --dir web test
+
       - name: Run frontend production build
         run: pnpm --dir web build
 

@@ -18,6 +18,7 @@ import {
   KeyRound,
   Layers,
   Rocket,
+  Sparkles,
   TableProperties,
   UserCheck,
 } from "lucide-react";
@@ -189,11 +190,24 @@ export function Layout({ children }: { children?: ReactNode }) {
               </div>
               <div>
                 <div className="text-sm font-semibold tracking-tight text-slate-900">
-                  DataPilot 语义治理台
+                  DataPilot
                 </div>
                 <div className="text-xs text-slate-500">
                   数仓元数据 · 口径版本包 · SQL 护栏演练
                 </div>
+              </div>
+              <div className="ml-2 inline-flex items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5">
+                <NavLink
+                  to="/workbench"
+                  className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>智能问数工作台</span>
+                </NavLink>
+                <span className="inline-flex items-center gap-1.5 rounded-md bg-white px-2.5 py-1 text-xs font-semibold text-indigo-700 shadow-2xs">
+                  <Database className="h-3.5 w-3.5" />
+                  <span>语义治理台</span>
+                </span>
               </div>
             </div>
 

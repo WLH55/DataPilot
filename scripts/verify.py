@@ -176,6 +176,7 @@ def build_checks(
     if has_web_changes and (repo_root / "web" / "package.json").is_file():
         pnpm_bin = shutil.which("pnpm") or "pnpm"
         checks.append(("web typecheck", (pnpm_bin, "--dir", "web", "typecheck")))
+        checks.append(("web test", (pnpm_bin, "--dir", "web", "test")))
         checks.append(("web build", (pnpm_bin, "--dir", "web", "build")))
     return checks
 

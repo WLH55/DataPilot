@@ -317,6 +317,10 @@ export interface GuardrailDecision {
   referenced_tables: string[];
 }
 
+export type ColumnValueType = "temporal" | "numeric" | "categorical" | "boolean";
+export type ColumnSemanticRole = "temporal" | "dimension" | "measure" | "id";
+export type Additivity = "additive" | "semi_additive" | "non_additive";
+
 export interface ColumnDisplayMeta {
   key: string;
   display_name: string;
@@ -327,6 +331,220 @@ export interface ColumnDisplayMeta {
   table_ref: string | null;
   column_name: string | null;
   is_masked: boolean;
+  has_value_anchors?: boolean;
+  additivity?: Additivity | null;
+  value_type?: ColumnValueType | null;
+  semantic_role?: ColumnSemanticRole | null;
+}
+
+export type ChartType =
+  | "table"
+  | "kpi"
+  | "bar"
+  | "horizontal_bar"
+  | "line"
+  | "area"
+  | "stacked_bar"
+  | "stacked_area"
+  | "pie"
+  | "donut"
+  | "dual_axis"
+  | "scatter";
+
+export interface KpiMetricItem {
+  column_key: string;
+  label: string;
+  row_index: number;
+  delta_column_key?: string | null;
+  delta_label?: string | null;
+}
+
+export interface ChartEncodings {
+  x?: string | null;
+  y: string[];
+  y2?: string[];
+  series?: string | null;
+}
+
+export interface ChartSort {
+  field: string;
+  direction: "asc" | "desc";
+}
+
+export interface ChartSpec {
+  chart_type: ChartType;
+  encodings: ChartEncodings;
+  sort_by?: ChartSort | null;
+  top_n?: number | null;
+  stacked?: boolean;
+  smooth?: boolean;
+}
+
+export interface KpiReportBlock {
+  block_id: string;
+  kind: "kpi";
+  title: string;
+  obj_id: string;
+  metrics: KpiMetricItem[];
+}
+
+export interface ChartReportBlock {
+  block_id: string;
+  kind: "chart";
+  title: string;
+  obj_id: string;
+  chart_spec: ChartSpec;
+}
+
+export interface TableReportBlock {
+  block_id: string;
+  kind: "table";
+  title: string;
+  obj_id: string;
+  columns?: string[] | null;
+  default_page_size?: number;
+}
+
+export type ReportBlock = KpiReportBlock | ChartReportBlock | TableReportBlock;
+
+export interface DataObjectMeta {
+  obj_id: string;
+  sql: string;
+  columns: ColumnDisplayMeta[];
+  row_count: number;
+  lane: "green" | "yellow";
+  yellow_reasons: string[];
+  parquet_uri?: string | null;
+  parent_obj_ids?: string[];
+  referenced_tables?: string[];
+  domain_code?: string | null;
+  source_kind?: "warehouse" | "duckdb";
+  is_truncated?: boolean;
+  datasource_code?: string | null;
+  watermark_snapshot?: Record<string, string>;
+  access_scope_hash?: string | null;
+  created_at?: string | null;
+  expires_at?: string | null;
+  invalidated_at?: string | null;
+}
+
+export interface FrozenObjectSnapshot {
+  frozen_at: string;
+  columns: ColumnDisplayMeta[];
+  rows: Array<Record<string, unknown>>;
+  value_labels: Record<string, Record<string, string>>;
+  row_count?: number;
+  is_truncated?: boolean;
+  lane?: "green" | "yellow";
+  yellow_reasons?: string[];
+  sql?: string;
+}
+
+export interface SessionTurnRecord {
+  turn_index: number;
+  user_question: string;
+  assistant_answer: string;
+  grounding_severity?: string;
+  produced_obj_ids: string[];
+  tool_trace?: Array<Record<string, unknown>>;
+  token_usage?: Record<string, number>;
+  created_at?: string | null;
+  report_blocks?: ReportBlock[];
+  frozen_objects?: Record<string, FrozenObjectSnapshot>;
+}
+
+export interface SessionDetail {
+  session_id: string;
+  actor: string;
+  domain_code: string | null;
+  status: string;
+  version: number;
+  access_scope_hash?: string | null;
+  visible_table_refs: string[];
+  compression_summary?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  turns: SessionTurnRecord[];
+  data_objects: DataObjectMeta[];
+}
+
+export interface SessionListItem {
+  session_id: string;
+  title: string;
+  domain_code: string | null;
+  turn_count: number;
+  has_reports: boolean;
+  status?: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface SessionListResponse {
+  items: SessionListItem[];
+  total: number;
+}
+
+export interface ReportListItem {
+  turn_id?: number;
+  session_id: string;
+  turn_index: number;
+  title: string;
+  domain_code?: string | null;
+  block_count: number;
+  block_kinds?: Array<"kpi" | "chart" | "table">;
+  frozen_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface ReportListResponse {
+  items: ReportListItem[];
+  total: number;
+}
+
+export interface ObjectRowsResponse {
+  obj_id: string;
+  source: "frozen_snapshot" | "parquet";
+  frozen_at: string | null;
+  columns: ColumnDisplayMeta[];
+  rows: Array<Record<string, unknown>>;
+  value_labels: Record<string, Record<string, string>>;
+  total_rows: number;
+  offset: number;
+  limit: number;
+  is_truncated: boolean;
+  lane: "green" | "yellow";
+  yellow_reasons: string[];
+  sql: string;
+}
+
+export interface AgentAskStreamRequest {
+  question: string;
+  domain_code?: string | null;
+  session_id?: string | null;
+  allowed_table_refs?: string[] | null;
+  rls_filters?: Record<string, string[]>;
+  rls_bypass?: boolean;
+  can_view_masked?: boolean;
+  can_view_confidential?: boolean;
+  reference_date?: string | null;
+  enable_visualization?: boolean;
+}
+
+export type AgentStreamEventKind =
+  | "thinking"
+  | "tool_start"
+  | "tool_result"
+  | "report_block"
+  | "final"
+  | "error";
+
+export interface AgentStreamEvent {
+  event: AgentStreamEventKind;
+  step?: number;
+  message?: string;
+  tool_name?: string | null;
+  tool_call_id?: string | null;
+  data: Record<string, unknown>;
 }
 
 export interface GuardedQueryResult {

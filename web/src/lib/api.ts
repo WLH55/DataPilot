@@ -11,12 +11,16 @@ import type {
   ImpactReport,
   JoinProbeResult,
   LintReport,
+  ObjectRowsResponse,
   ProposalItem,
   ProposalStatus,
   ProposalType,
   ReleaseSnapshot,
   ReleaseSummary,
+  ReportListResponse,
   RetrievalResult,
+  SessionDetail,
+  SessionListResponse,
   SmokePreviewReport,
   StoredAsset,
   TableStateSnapshot,
@@ -32,6 +36,12 @@ let onUnauthorizedHandler: (() => void) | null = null;
 
 export function setUnauthorizedHandler(fn: () => void): void {
   onUnauthorizedHandler = fn;
+}
+
+export function triggerUnauthorized(): void {
+  if (onUnauthorizedHandler) {
+    onUnauthorizedHandler();
+  }
 }
 
 export function getStoredToken(): string {
@@ -78,7 +88,11 @@ export class ApiError extends Error {
 
 async function request<T>(
   path: string,
-  options: { method?: string; body?: unknown; params?: Record<string, string | boolean | undefined> } = {},
+  options: {
+    method?: string;
+    body?: unknown;
+    params?: Record<string, string | number | boolean | undefined>;
+  } = {},
 ): Promise<T> {
   const url = new URL(path, window.location.origin);
   if (options.params) {
@@ -339,4 +353,31 @@ export const api = {
       method: "POST",
       body,
     }),
+
+  // Agent Workbench Sessions, Reports & Paginated Object Rows
+  listAgentSessions: (params: { limit?: number; offset?: number } = {}) =>
+    request<SessionListResponse>("/api/v1/agent/sessions", { params }),
+  getAgentSession: (sessionId: string) =>
+    request<SessionDetail>(`/api/v1/agent/sessions/${encodeURIComponent(sessionId)}`),
+  deleteAgentSession: (sessionId: string) =>
+    request<{ session_id: string; deleted: boolean }>(
+      `/api/v1/agent/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" },
+    ),
+  listAgentReports: (params: { limit?: number; offset?: number } = {}) =>
+    request<ReportListResponse>("/api/v1/agent/reports", { params }),
+  getObjectRows: (
+    sessionId: string,
+    objId: string,
+    params: {
+      offset?: number;
+      limit?: number;
+      sort_by?: string;
+      sort_dir?: "asc" | "desc";
+    } = {},
+  ) =>
+    request<ObjectRowsResponse>(
+      `/api/v1/agent/sessions/${encodeURIComponent(sessionId)}/objects/${encodeURIComponent(objId)}/rows`,
+      { params },
+    ),
 };

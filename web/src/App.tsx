@@ -7,6 +7,7 @@ import { MetricsPage } from "@/pages/MetricsPage";
 import { PublishPage } from "@/pages/PublishPage";
 import { RulesPage } from "@/pages/RulesPage";
 import { TablesPage } from "@/pages/TablesPage";
+import { WorkbenchPage } from "@/pages/WorkbenchPage";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -22,16 +23,18 @@ export function App() {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <Routes>
+          <Route path="/" element={<Navigate to="/workbench" replace />} />
+          <Route path="/workbench" element={<WorkbenchPage />} />
+          <Route path="/workbench/:sessionId" element={<WorkbenchPage />} />
           <Route element={<Layout />}>
-            <Route path="/" element={<Navigate to="/domains" replace />} />
             <Route path="/domains" element={<DomainsPage />} />
             <Route path="/tables" element={<TablesPage />} />
             <Route path="/joins" element={<JoinsPage />} />
             <Route path="/metrics" element={<MetricsPage />} />
             <Route path="/rules" element={<RulesPage />} />
             <Route path="/publish" element={<PublishPage />} />
-            <Route path="*" element={<Navigate to="/domains" replace />} />
           </Route>
+          <Route path="*" element={<Navigate to="/workbench" replace />} />
         </Routes>
       </BrowserRouter>
     </QueryClientProvider>
