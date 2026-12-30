@@ -33,6 +33,7 @@ from datapilot.core.env import load_env_mapping
 from datapilot.core.errors import (
     ConfigurationError,
     ConflictError,
+    DataObjectExpiredError,
     DataPilotError,
     ForbiddenError,
     NotFoundError,
@@ -603,6 +604,13 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(ConflictError)
     async def _handle_session_conflict(request: Request, exc: ConflictError) -> JSONResponse:
         return error_response(409, "CONFLICT", str(exc), request=request)
+
+    @app.exception_handler(DataObjectExpiredError)
+    async def _handle_data_object_expired(
+        request: Request,
+        exc: DataObjectExpiredError,
+    ) -> JSONResponse:
+        return error_response(410, "DATA_OBJECT_EXPIRED", str(exc), request=request)
 
     @app.exception_handler(ProposalConflictError)
     async def _handle_conflict(request: Request, exc: ProposalConflictError) -> JSONResponse:

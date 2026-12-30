@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from datapilot.agent import (
+    ACTIVE_OBJECTS_MANIFEST_PREFIX,
     ROLLING_SUMMARY_PREFIX,
     AgentRunner,
     DomainSummary,
@@ -94,6 +95,7 @@ class _FakeChatClient:
         self._model_name = model_name
         self._context_window = context_window
         self.received_messages: list[list[ChatMessage]] = []
+        self.received_tools: list[list[str]] = []
 
     @property
     def model_name(self) -> str:
@@ -112,8 +114,9 @@ class _FakeChatClient:
         max_tokens: int | None = None,
         step_hint: int = 0,
     ) -> ChatResponse:
-        del tools, temperature, max_tokens, step_hint
+        del temperature, max_tokens, step_hint
         self.received_messages.append(list(messages))
+        self.received_tools.append([t.name for t in tools])
         return self._responses.pop(0)
 
     async def stream(
@@ -1430,9 +1433,9 @@ async def test_spec_b_duckdb_tool_shared_retry_budget_and_level1_protection(
                             "domain_code": "investment_analysis",
                             "sql": (
                                 "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost, "
-                                "MAX(roi_6) AS roi_6 "
+                                "roi_6 "
                                 "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
-                                "GROUP BY project_id"
+                                "GROUP BY project_id, roi_6"
                             ),
                         },
                     )
@@ -1620,7 +1623,8 @@ async def test_spec_b_level2_compression_boundaries_and_fail_open() -> None:
     )
     assert did is True
     assert summary is not None and "obj_1" in summary
-    assert compressed[0].role == "system" and "obj_1" in (compressed[0].content or "")
+    # Prompt Cache invariant: messages[0] MUST remain 100% byte-identical after compression.
+    assert compressed[0] == msgs[0]
     assert compressed[1].role == "user" and (compressed[1].content or "").startswith(
         ROLLING_SUMMARY_PREFIX
     )
@@ -1856,3 +1860,324 @@ async def test_spec_b_multiturn_resume_grounding_draft_cleanup_and_leaf_fallback
     fb_raw = render_deterministic_fallback([m_raw_only], reason="测试")
     assert "返回空结果（0 行）" not in fb_raw
     assert "42" in fb_raw
+
+
+async def test_prompt_cache_tail_migration_and_level2_boundary(tmp_path: Path) -> None:
+    store = InMemorySessionStore()
+    ports = _FakeAgentPorts(
+        rows_by_sql_substring={
+            "ads_daily": [
+                {"project_id": 1, "cost": Decimal("200.00"), "roi_6": Decimal("0.50")},
+                {"project_id": 2, "cost": Decimal("300.00"), "roi_6": Decimal("0.70")},
+            ]
+        },
+        parquet_dir=tmp_path / "pq_cache",
+    )
+    scope = AccessScope(rls_filters={"project_id": ("1", "2")})
+
+    # Turn 1 (default enable_visualization=False): no synthetic manifest before user turn
+    c1 = _FakeChatClient(
+        [
+            _tool_resp([("t1", "retrieve_context", {"query": "花费"})]),
+            _tool_resp(
+                [
+                    (
+                        "t2",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost, "
+                                "roi_6 "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "GROUP BY project_id, roi_6"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            _text_resp("项目 1 花费 $200.00，项目 2 花费 $300.00。"),
+        ]
+    )
+    r1 = await AgentRunner(router=ModelRouter(reasoning=c1), ports=ports, session_store=store).run(
+        "查项目花费",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_cache_1",
+        actor="alice",
+    )
+    assert r1.report_blocks == ()
+    assert "render_report_block" not in c1.received_tools[0]
+    sys_msg_t1 = c1.received_messages[0][0].content
+    assert sys_msg_t1 is not None and "render_report_block" not in sys_msg_t1
+    assert not any(
+        (m.content or "").startswith(ACTIVE_OBJECTS_MANIFEST_PREFIX)
+        for m in c1.received_messages[0]
+    )
+
+    # Non-report turn must keep frozen_objects empty
+    detail_t1 = await store.get_session_detail("sess_cache_1", actor="alice")
+    assert detail_t1.turns[0].report_blocks == ()
+    assert detail_t1.turns[0].frozen_objects == {}
+
+    # Turn 2 (visualization OFF, active obj_1 exists): messages[0] stays byte-identical,
+    # and trailing synthetic manifest pair is appended without consecutive role='user' messages.
+    c2 = _FakeChatClient([_text_resp("上轮总花费 $500.00。")])
+    await AgentRunner(router=ModelRouter(reasoning=c2), ports=ports, session_store=store).run(
+        "汇总一下",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_cache_1",
+        actor="alice",
+    )
+    assert c2.received_messages[0][0].content == sys_msg_t1
+    t2_msgs = c2.received_messages[0]
+    assert t2_msgs[-3].role == "user"
+    assert (t2_msgs[-3].content or "").startswith(ACTIVE_OBJECTS_MANIFEST_PREFIX)
+    assert "obj_1" in (t2_msgs[-3].content or "")
+    assert t2_msgs[-2].role == "assistant"
+    assert t2_msgs[-1].role == "user" and t2_msgs[-1].content == "汇总一下"
+    # Verify no consecutive role='user' messages anywhere
+    for prev_m, next_m in zip(t2_msgs, t2_msgs[1:], strict=False):
+        assert not (prev_m.role == "user" and next_m.role == "user")
+
+    # Turn 3 (enable_visualization=True): messages[0] STILL byte-identical!
+    c3 = _FakeChatClient([_text_resp("已为你生成可视化明细表，总花费 $500.00。")])
+    r3 = await AgentRunner(router=ModelRouter(reasoning=c3), ports=ports, session_store=store).run(
+        "把刚才结果转成可视化报告",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_cache_1",
+        actor="alice",
+        enable_visualization=True,
+    )
+    assert c3.received_messages[0][0].content == sys_msg_t1
+    assert "render_report_block" in c3.received_tools[0]
+    # Automatic table fallback reused historical obj_1 without running new SQL!
+    assert len(r3.report_blocks) == 1
+    assert r3.report_blocks[0]["block_id"] == "blk_fallback_1"
+    assert r3.report_blocks[0]["kind"] == "table"
+    assert r3.report_blocks[0]["obj_id"] == "obj_1"
+    detail_t3 = await store.get_session_detail("sess_cache_1", actor="alice")
+    assert "obj_1" in detail_t3.turns[2].frozen_objects
+    assert detail_t3.turns[2].frozen_objects["obj_1"]["row_count"] == 2
+
+    # Level-2 compression skips synthetic ACTIVE_OBJECTS_MANIFEST_PREFIX pairs in middle
+    # and keeps exact last 2 real user turns.
+    synthetic_msgs = [
+        ChatMessage(role="system", content="static-sys"),
+        ChatMessage(role="user", content="Real Q1"),
+        ChatMessage(role="assistant", content="Real A1"),
+        ChatMessage(role="user", content=f"{ACTIVE_OBJECTS_MANIFEST_PREFIX}manifest 1"),
+        ChatMessage(role="assistant", content="收到，已同步当前会话有效数据对象清单与输出模式。"),
+        ChatMessage(role="user", content="Real Q2"),
+        ChatMessage(role="assistant", content="Real A2"),
+        ChatMessage(role="user", content=f"{ACTIVE_OBJECTS_MANIFEST_PREFIX}manifest 2"),
+        ChatMessage(role="assistant", content="收到，已同步当前会话有效数据对象清单与输出模式。"),
+        ChatMessage(role="user", content="Real Q3"),
+        ChatMessage(role="assistant", content="Real A3"),
+        ChatMessage(role="user", content=f"{ACTIVE_OBJECTS_MANIFEST_PREFIX}manifest 3"),
+        ChatMessage(role="assistant", content="收到，已同步当前会话有效数据对象清单与输出模式。"),
+        ChatMessage(role="user", content="Real Q4"),
+    ]
+    split = split_messages_for_level2_compression(synthetic_msgs, keep_recent_turns=2)
+    assert split is not None
+    head, middle, tail = split
+    assert head.content == "static-sys"
+    assert not any((m.content or "").startswith(ACTIVE_OBJECTS_MANIFEST_PREFIX) for m in middle)
+    assert [m.content for m in middle if m.role == "user"] == ["Real Q1", "Real Q2"]
+    assert tail[0].content == "Real Q3"
+    assert tail[-1].content == "Real Q4"
+
+
+async def test_visualization_batch_atomic_validation_on_event_and_budget_isolation(
+    tmp_path: Path,
+) -> None:
+    store = InMemorySessionStore()
+    ports = _FakeAgentPorts(
+        rows_by_sql_substring={
+            "ads_daily": [
+                {"project_id": 1, "cost": Decimal("200.00"), "roi_6": Decimal("0.50")},
+                {"project_id": 2, "cost": Decimal("300.00"), "roi_6": Decimal("0.70")},
+            ]
+        },
+        parquet_dir=tmp_path / "pq_viz",
+    )
+    scope = AccessScope(rls_filters={"project_id": ("1", "2")})
+
+    # Step 1: retrieve_context
+    # Step 2: run_warehouse_sql -> obj_1
+    # Step 3: invalid render_report_block batch (non_additive roi_6 on pie) -> atomic reject
+    # Step 4: valid render_report_block batch (kpi + bar + table) -> accepted & live events
+    # Step 5: final grounded text
+    bad_batch = [
+        {
+            "block_id": "blk_kpi_1",
+            "kind": "kpi",
+            "title": "总览",
+            "obj_id": "obj_1",
+            "metrics": [{"column_key": "cost", "label": "项目1花费", "row_index": 0}],
+        },
+        {
+            "block_id": "blk_bad_pie",
+            "kind": "chart",
+            "title": "ROI 饼图",
+            "obj_id": "obj_1",
+            "chart_spec": {
+                "chart_type": "pie",
+                "encodings": {"x": "project_id", "y": ["roi_6"]},
+            },
+        },
+    ]
+    good_batch = [
+        {
+            "block_id": "blk_kpi_1",
+            "kind": "kpi",
+            "title": "核心指标",
+            "obj_id": "obj_1",
+            "metrics": [{"column_key": "cost", "label": "项目1花费", "row_index": 0}],
+        },
+        {
+            "block_id": "blk_bar_1",
+            "kind": "chart",
+            "title": "各项目花费对比",
+            "obj_id": "obj_1",
+            "chart_spec": {
+                "chart_type": "bar",
+                "encodings": {"x": "project_id", "y": ["cost"]},
+            },
+        },
+        {
+            "block_id": "blk_tbl_1",
+            "kind": "table",
+            "title": "明细表",
+            "obj_id": "obj_1",
+        },
+    ]
+    client = _FakeChatClient(
+        [
+            _tool_resp([("c1", "retrieve_context", {"query": "花费 ROI"})]),
+            _tool_resp(
+                [
+                    (
+                        "c2",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost, "
+                                "roi_6 "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "GROUP BY project_id, roi_6"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            _tool_resp([("c3", "render_report_block", {"blocks": bad_batch})]),
+            _tool_resp([("c4", "render_report_block", {"blocks": good_batch})]),
+            _text_resp("项目 1 花费 $200.00（ROI 50%），项目 2 花费 $300.00（ROI 70%）。"),
+        ]
+    )
+
+    live_events: list[str] = []
+
+    async def _capture(ev: Any) -> None:
+        live_events.append(ev.kind)
+
+    res = await AgentRunner(
+        router=ModelRouter(reasoning=client),
+        ports=ports,
+        session_store=store,
+    ).run(
+        "生成项目花费和 ROI 报告",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_viz_1",
+        actor="alice",
+        enable_visualization=True,
+        on_event=_capture,
+    )
+
+    assert res.grounding_passed is True
+    assert res.brake_triggered is None
+    assert len(res.report_blocks) == 3
+    assert [b["block_id"] for b in res.report_blocks] == ["blk_kpi_1", "blk_bar_1", "blk_tbl_1"]
+    # Exactly 3 report_block events emitted (0 from rejected batch) and final comes last
+    assert live_events.count("report_block") == 3
+    assert live_events[-1] == "final"
+    # render_report_block error did NOT increment sql_attempts
+    assert res.sql_attempts == 1
+
+    # Deduplicated frozen_objects saved on turn 1
+    detail = await store.get_session_detail("sess_viz_1", actor="alice")
+    assert len(detail.turns) == 1
+    assert len(detail.turns[0].report_blocks) == 3
+    assert list(detail.turns[0].frozen_objects.keys()) == ["obj_1"]
+    frozen_obj = detail.turns[0].frozen_objects["obj_1"]
+    assert frozen_obj["row_count"] == 2
+    assert frozen_obj["rows"][0]["cost"] == 200.0
+    assert frozen_obj["frozen_at"]
+
+    # Hard brake with visualization enabled still attaches fallback table block for obj_1
+    brake_client = _FakeChatClient(
+        [
+            _tool_resp([("b1", "retrieve_context", {"query": "花费"})]),
+            _tool_resp(
+                [
+                    (
+                        "b2",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "GROUP BY project_id"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            # 3 consecutive invalid arg calls trigger hard brake
+            _tool_resp([("e1", "render_report_block", "{bad")]),
+            _tool_resp([("e2", "render_report_block", "{bad")]),
+            _tool_resp([("e3", "render_report_block", "{bad")]),
+        ]
+    )
+    brake_res = await AgentRunner(
+        router=ModelRouter(reasoning=brake_client),
+        ports=ports,
+        session_store=store,
+    ).run(
+        "测试硬刹车兜底表",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_viz_brake",
+        actor="alice",
+        enable_visualization=True,
+    )
+    assert brake_res.brake_triggered == "max_consecutive_invalid_args"
+    assert len(brake_res.report_blocks) == 1
+    assert brake_res.report_blocks[0]["block_id"] == "blk_fallback_1"
+    assert brake_res.report_blocks[0]["obj_id"] == "obj_1"
+
+    # Verify max_steps expands from 12 to 14 when enable_visualization=True
+    policy_13_client = _FakeChatClient(
+        [
+            *[_tool_resp([(f"s{i}", "retrieve_context", {"query": f"q{i}"})]) for i in range(12)],
+            _text_resp("第 13 步成功交付。"),
+        ]
+    )
+    res_13 = await AgentRunner(
+        router=ModelRouter(reasoning=policy_13_client),
+        ports=ports,
+    ).run(
+        "测试 14 步上限",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        enable_visualization=True,
+    )
+    assert res_13.brake_triggered is None
+    assert res_13.steps == 13
+    assert res_13.answer == "第 13 步成功交付。"

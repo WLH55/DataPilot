@@ -215,6 +215,7 @@ class AgentAskRequest(_StrictRequest):
     can_view_masked: bool = True
     can_view_confidential: bool = False
     reference_date: date | None = None
+    enable_visualization: bool = False
 
 
 class AgentAskResponse(BaseModel):
@@ -227,9 +228,62 @@ class AgentAskResponse(BaseModel):
     grounding_retries: int
     grounding_fallback_used: bool
     brake_triggered: str | None = None
+    report_blocks: list[dict[str, Any]] = Field(default_factory=list)
     data_objects: list[dict[str, Any]] = Field(default_factory=list)
     events: list[dict[str, Any]] = Field(default_factory=list)
     usage: dict[str, int] = Field(default_factory=dict)
+
+
+class ObjectRowsResponse(BaseModel):
+    session_id: str
+    obj_id: str
+    source: Literal["frozen_snapshot", "parquet"]
+    frozen_at: str | None = None
+    columns: list[dict[str, Any]] = Field(default_factory=list)
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+    value_labels: dict[str, dict[str, str]] = Field(default_factory=dict)
+    total_rows: int = 0
+    offset: int = 0
+    limit: int = 50
+    is_truncated: bool = False
+    lane: Literal["green", "yellow"] = "green"
+    yellow_reasons: list[str] = Field(default_factory=list)
+    sql: str = ""
+
+
+class SessionListItem(BaseModel):
+    session_id: str
+    title: str
+    domain_code: str | None = None
+    turn_count: int = 0
+    has_reports: bool = False
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class SessionListResponse(BaseModel):
+    items: list[SessionListItem] = Field(default_factory=list)
+    total: int = 0
+    limit: int = 20
+    offset: int = 0
+
+
+class ReportListItem(BaseModel):
+    turn_id: int
+    session_id: str
+    turn_index: int
+    title: str
+    block_count: int
+    block_kinds: list[str] = Field(default_factory=list)
+    frozen_at: str | None = None
+    created_at: str | None = None
+
+
+class ReportListResponse(BaseModel):
+    items: list[ReportListItem] = Field(default_factory=list)
+    total: int = 0
+    limit: int = 20
+    offset: int = 0
 
 
 class AgentSessionDetailResponse(BaseModel):

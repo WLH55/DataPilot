@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, desc, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -17,7 +17,9 @@ from datapilot.core.contracts import (
     ChatRole,
     ChatToolCall,
     ColumnDisplayMeta,
+    ColumnSemanticRole,
     ColumnSourceKind,
+    ColumnValueType,
     DataObjectMeta,
     DataObjectSourceKind,
     GuardrailLane,
@@ -99,6 +101,8 @@ def _serialize_column_meta(col: ColumnDisplayMeta) -> dict[str, Any]:
         "is_masked": col.is_masked,
         "has_value_anchors": col.has_value_anchors,
         "additivity": col.additivity,
+        "value_type": col.value_type,
+        "semantic_role": col.semantic_role,
     }
 
 
@@ -117,7 +121,37 @@ def _deserialize_column_meta(raw: Mapping[str, Any]) -> ColumnDisplayMeta:
         additivity=(
             None if raw.get("additivity") is None else cast(Additivity, str(raw["additivity"]))
         ),
+        value_type=(
+            None if raw.get("value_type") is None else cast(ColumnValueType, str(raw["value_type"]))
+        ),
+        semantic_role=(
+            None
+            if raw.get("semantic_role") is None
+            else cast(ColumnSemanticRole, str(raw["semantic_role"]))
+        ),
     )
+
+
+def _truncate_title(text: str, max_len: int = 60) -> str:
+    cleaned = " ".join(text.split())
+    if not cleaned:
+        return "新对话"
+    if len(cleaned) <= max_len:
+        return cleaned
+    return cleaned[: max_len - 3].rstrip() + "..."
+
+
+def _extract_frozen_at(
+    frozen_objects: Mapping[str, Any] | None,
+    fallback_dt: datetime | None,
+) -> str | None:
+    if isinstance(frozen_objects, Mapping):
+        for snap in frozen_objects.values():
+            if isinstance(snap, Mapping):
+                val = snap.get("frozen_at")
+                if isinstance(val, str) and val.strip():
+                    return val
+    return fallback_dt.isoformat() if fallback_dt is not None else None
 
 
 def _row_to_data_object_meta(row: Mapping[Any, Any]) -> DataObjectMeta:
@@ -297,6 +331,8 @@ class PgSessionStore:
                         produced_obj_ids=list(pt.produced_obj_ids),
                         tool_trace=[dict(item) for item in pt.tool_trace],
                         token_usage={str(k): int(v) for k, v in pt.token_usage.items()},
+                        report_blocks=[dict(b) for b in pt.report_blocks],
+                        frozen_objects={str(k): dict(v) for k, v in pt.frozen_objects.items()},
                         created_at=pt.created_at or now,
                     )
                 )
@@ -394,6 +430,20 @@ class PgSessionStore:
                     else {}
                 ),
                 created_at=r["created_at"],
+                report_blocks=tuple(
+                    dict(item)
+                    for item in (r.get("report_blocks") or ())
+                    if isinstance(item, Mapping)
+                ),
+                frozen_objects=(
+                    {
+                        str(k): dict(v)
+                        for k, v in r["frozen_objects"].items()
+                        if isinstance(v, Mapping)
+                    }
+                    if isinstance(r.get("frozen_objects"), Mapping)
+                    else {}
+                ),
             )
             for r in turn_rows
         )
@@ -421,6 +471,249 @@ class PgSessionStore:
             turns=turns,
             data_objects=objects,
         )
+
+    async def list_sessions(
+        self,
+        *,
+        actor: str,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """List actor-owned sessions ordered by updated_at DESC with turn/report summaries."""
+        async with self._engine.connect() as conn:
+            total = int(
+                (
+                    await conn.execute(
+                        select(func.count())
+                        .select_from(agent_sessions)
+                        .where(agent_sessions.c.actor == actor)
+                    )
+                ).scalar_one()
+            )
+            if total == 0:
+                return [], 0
+
+            sess_rows = (
+                (
+                    await conn.execute(
+                        select(
+                            agent_sessions.c.session_id,
+                            agent_sessions.c.domain_code,
+                            agent_sessions.c.created_at,
+                            agent_sessions.c.updated_at,
+                        )
+                        .where(agent_sessions.c.actor == actor)
+                        .order_by(
+                            desc(agent_sessions.c.updated_at),
+                            desc(agent_sessions.c.session_id),
+                        )
+                        .limit(limit)
+                        .offset(offset)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            if not sess_rows:
+                return [], total
+
+            sids = [str(r["session_id"]) for r in sess_rows]
+            agg_rows = (
+                (
+                    await conn.execute(
+                        select(
+                            agent_turns.c.session_id,
+                            func.count().label("turn_count"),
+                            func.bool_or(
+                                func.jsonb_array_length(agent_turns.c.report_blocks) > 0
+                            ).label("has_reports"),
+                        )
+                        .where(agent_turns.c.session_id.in_(sids))
+                        .group_by(agent_turns.c.session_id)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            agg_by_sid = {
+                str(r["session_id"]): (int(r["turn_count"]), bool(r["has_reports"]))
+                for r in agg_rows
+            }
+            first_turn_rows = (
+                (
+                    await conn.execute(
+                        select(agent_turns.c.session_id, agent_turns.c.user_question)
+                        .distinct(agent_turns.c.session_id)
+                        .where(agent_turns.c.session_id.in_(sids))
+                        .order_by(agent_turns.c.session_id, agent_turns.c.turn_index)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            title_by_sid = {
+                str(r["session_id"]): _truncate_title(str(r["user_question"]))
+                for r in first_turn_rows
+            }
+
+        items: list[dict[str, Any]] = []
+        for r in sess_rows:
+            sid = str(r["session_id"])
+            turn_count, has_reports = agg_by_sid.get(sid, (0, False))
+            items.append(
+                {
+                    "session_id": sid,
+                    "title": title_by_sid.get(sid, "新对话"),
+                    "domain_code": None if r["domain_code"] is None else str(r["domain_code"]),
+                    "turn_count": turn_count,
+                    "has_reports": has_reports,
+                    "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+                    "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None,
+                }
+            )
+        return items, total
+
+    async def delete_session(self, session_id: str, *, actor: str) -> None:
+        """Delete one actor-owned session (cascading turns and data objects)."""
+        async with self._engine.begin() as conn:
+            row = (
+                (
+                    await conn.execute(
+                        select(agent_sessions.c.actor).where(
+                            agent_sessions.c.session_id == session_id
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                raise NotFoundError(f"会话 '{session_id}' 不存在")
+            if str(row["actor"]) != actor:
+                raise ForbiddenError("无权删除其他用户的会话记录")
+            await conn.execute(
+                delete(agent_sessions).where(agent_sessions.c.session_id == session_id)
+            )
+
+    async def list_reports(
+        self,
+        *,
+        actor: str,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """List actor-owned turns with non-empty report_blocks ordered by created_at DESC."""
+        report_filter = (
+            agent_sessions.c.actor == actor,
+            func.jsonb_array_length(agent_turns.c.report_blocks) > 0,
+        )
+        joined = agent_turns.join(
+            agent_sessions,
+            agent_turns.c.session_id == agent_sessions.c.session_id,
+        )
+        async with self._engine.connect() as conn:
+            total = int(
+                (
+                    await conn.execute(
+                        select(func.count()).select_from(joined).where(*report_filter)
+                    )
+                ).scalar_one()
+            )
+            if total == 0:
+                return [], 0
+            rows = (
+                (
+                    await conn.execute(
+                        select(
+                            agent_turns.c.id,
+                            agent_turns.c.session_id,
+                            agent_turns.c.turn_index,
+                            agent_turns.c.user_question,
+                            agent_turns.c.report_blocks,
+                            agent_turns.c.frozen_objects,
+                            agent_turns.c.created_at,
+                        )
+                        .select_from(joined)
+                        .where(*report_filter)
+                        .order_by(desc(agent_turns.c.created_at), desc(agent_turns.c.id))
+                        .limit(limit)
+                        .offset(offset)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            blocks = [b for b in (r["report_blocks"] or ()) if isinstance(b, Mapping)]
+            first_title = blocks[0].get("title") if blocks else None
+            title = (
+                str(first_title).strip()
+                if isinstance(first_title, str) and first_title.strip()
+                else _truncate_title(str(r["user_question"]))
+            )
+            created_dt = r["created_at"]
+            items.append(
+                {
+                    "turn_id": int(r["id"]),
+                    "session_id": str(r["session_id"]),
+                    "turn_index": int(r["turn_index"]),
+                    "title": title,
+                    "block_count": len(blocks),
+                    "block_kinds": [str(b.get("kind", "")) for b in blocks],
+                    "frozen_at": _extract_frozen_at(r["frozen_objects"], created_dt),
+                    "created_at": created_dt.isoformat() if created_dt else None,
+                }
+            )
+        return items, total
+
+    async def load_frozen_object(
+        self,
+        session_id: str,
+        obj_id: str,
+        *,
+        actor: str,
+    ) -> dict[str, Any] | None:
+        """Load the latest frozen snapshot of obj_id within an actor-owned session."""
+        async with self._engine.connect() as conn:
+            sess_row = (
+                (
+                    await conn.execute(
+                        select(agent_sessions.c.actor).where(
+                            agent_sessions.c.session_id == session_id
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if sess_row is None:
+                raise NotFoundError(f"会话 '{session_id}' 不存在")
+            if str(sess_row["actor"]) != actor:
+                raise ForbiddenError("无权查看其他用户的会话记录")
+
+            turn_row = (
+                (
+                    await conn.execute(
+                        select(agent_turns.c.frozen_objects)
+                        .where(
+                            agent_turns.c.session_id == session_id,
+                            func.jsonb_exists(agent_turns.c.frozen_objects, obj_id),
+                        )
+                        .order_by(desc(agent_turns.c.turn_index))
+                        .limit(1)
+                    )
+                )
+                .mappings()
+                .first()
+            )
+        if turn_row is None:
+            return None
+        frozen_map = turn_row["frozen_objects"]
+        if isinstance(frozen_map, Mapping) and isinstance(frozen_map.get(obj_id), Mapping):
+            return dict(frozen_map[obj_id])
+        return None
 
     async def mark_objects_invalidated(
         self,

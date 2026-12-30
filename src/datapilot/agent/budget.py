@@ -21,10 +21,10 @@ MAX_TOOL_CELL_CHARS = 200
 MAX_TOOL_OUTPUT_CHARS = 20_000
 _MIN_FOLDABLE_TOOL_CHARS = 200
 ROLLING_SUMMARY_PREFIX = "[早期对话滚动摘要]"
-_MANIFEST_START = "<!-- DATAPILOT_ACTIVE_OBJECTS_START -->"
-_MANIFEST_END = "<!-- DATAPILOT_ACTIVE_OBJECTS_END -->"
+ACTIVE_OBJECTS_MANIFEST_PREFIX = "[系统上下文·当前会话有效数据对象清单]\n"
 
 __all__ = [
+    "ACTIVE_OBJECTS_MANIFEST_PREFIX",
     "EFFECTIVE_CONTEXT_CAP",
     "LEVEL1_PRUNE_RATIO",
     "LEVEL2_COMPRESS_RATIO",
@@ -32,6 +32,7 @@ __all__ = [
     "MAX_TOOL_OUTPUT_CHARS",
     "MAX_TOOL_PREVIEW_ROWS",
     "ROLLING_SUMMARY_PREFIX",
+    "build_turn_context_message",
     "current_prompt_tokens",
     "effective_context_limit",
     "estimate_messages_tokens",
@@ -39,7 +40,6 @@ __all__ = [
     "format_active_objects_manifest",
     "maybe_compress_context_level2",
     "prune_old_tool_outputs",
-    "refresh_system_manifest",
     "split_messages_for_level2_compression",
     "truncate_cell_value",
     "truncate_rows_preview",
@@ -292,7 +292,7 @@ def format_active_objects_manifest(
     *,
     scope_drifted: bool = False,
 ) -> str:
-    """Render a compact deterministic manifest of active DataObjects for the system prompt."""
+    """Render a compact deterministic manifest of active DataObjects for trailing turn context."""
     lines: list[str] = []
     if scope_drifted:
         lines.append(
@@ -302,7 +302,10 @@ def format_active_objects_manifest(
     if active_objects:
         for obj in active_objects:
             cols_preview = ", ".join(
-                f"{c.key}({c.display_name}" + (f",{c.additivity}" if c.additivity else "") + ")"
+                f"{c.key}({c.display_name}"
+                + (f",{c.additivity}" if c.additivity else "")
+                + (f",{c.semantic_role}" if c.semantic_role else "")
+                + ")"
                 for c in obj.columns[:12]
             )
             if len(obj.columns) > 12:
@@ -315,32 +318,40 @@ def format_active_objects_manifest(
             )
     if not lines:
         return ""
-    return "## 当前会话有效数据对象清单（可直接供 `run_duckdb_sql` 复用）\n" + "\n".join(lines)
+    header = "## 当前会话有效数据对象清单（可直接供 `run_duckdb_sql` 或可视化复用）"
+    return f"{header}\n" + "\n".join(lines)
 
 
-def refresh_system_manifest(
-    messages: Sequence[ChatMessage],
+_VISUALIZATION_TURN_GUIDANCE = (
+    "## 可视化报告输出模式（本轮已开启）\n"
+    "- 请在获取所需数据对象后，优先通过一次 `render_report_block(blocks=[...])` 批量提交"
+    "完整报告块（支持 `kpi`、`chart`、`table`），再输出简洁精准的中文分析结论。\n"
+    "- 若上方有效数据对象清单中已有满足当前可视化需求的 `obj_*`，可直接绑定该 `obj_id` "
+    "生成报告块，无需重复查询数仓。\n"
+    "- 严格遵守纯数据契约与图表资格红线：`kpi` 指标必须绑定 `(obj_id, column_key, row_index)` "
+    "严禁手填静态数值；`chart_spec` 严禁包含任何 JS 表达式；不可加指标（`non_additive`）"
+    "禁止使用 `pie`/`donut`/`stacked_bar`/`stacked_area`；半可加指标（`semi_additive`）"
+    "沿时间轴禁止堆叠/饼图；含负值或已截断结果表禁止使用 `pie`/`donut`；"
+    "`line`/`area`/`stacked_area` 要求 X 轴为时间列（`temporal`）。"
+)
+
+
+def build_turn_context_message(
     active_objects: Sequence[DataObjectMeta],
     *,
     scope_drifted: bool = False,
-) -> list[ChatMessage]:
-    """Deterministically inject or refresh the active DataObject manifest inside messages[0]."""
-    out = list(messages)
-    if not out or out[0].role != "system":
-        return out
-    base = out[0].content or ""
-    if _MANIFEST_START in base and _MANIFEST_END in base:
-        pre, _, rest = base.partition(_MANIFEST_START)
-        _, _, post = rest.partition(_MANIFEST_END)
-        base = (pre.rstrip() + ("\n\n" + post.lstrip() if post.strip() else "")).rstrip()
-
+    enable_visualization: bool = False,
+) -> str | None:
+    """Build trailing turn-context content without mutating messages[0], or None if unneeded."""
+    sections: list[str] = []
     manifest = format_active_objects_manifest(active_objects, scope_drifted=scope_drifted)
     if manifest:
-        updated = f"{base}\n\n{_MANIFEST_START}\n{manifest}\n{_MANIFEST_END}"
-    else:
-        updated = base
-    out[0] = ChatMessage(role="system", content=updated)
-    return out
+        sections.append(manifest)
+    if enable_visualization:
+        sections.append(_VISUALIZATION_TURN_GUIDANCE)
+    if not sections:
+        return None
+    return ACTIVE_OBJECTS_MANIFEST_PREFIX + "\n\n".join(sections)
 
 
 def _is_real_user_turn(msg: ChatMessage) -> bool:
@@ -348,6 +359,8 @@ def _is_real_user_turn(msg: ChatMessage) -> bool:
         return False
     content = (msg.content or "").lstrip()
     if content.startswith(ROLLING_SUMMARY_PREFIX):
+        return False
+    if content.startswith(ACTIVE_OBJECTS_MANIFEST_PREFIX):
         return False
     if content.startswith("数字溯源核查未通过："):
         return False
@@ -375,8 +388,12 @@ def split_messages_for_level2_compression(
     idx = 1
     while idx < tail_start:
         msg = messages[idx]
-        if msg.role == "user" and (msg.content or "").lstrip().startswith(ROLLING_SUMMARY_PREFIX):
-            # Skip prior rolling summary block + its short assistant ack (passed via prior_summary).
+        msg_content = (msg.content or "").lstrip()
+        if msg.role == "user" and (
+            msg_content.startswith(ROLLING_SUMMARY_PREFIX)
+            or msg_content.startswith(ACTIVE_OBJECTS_MANIFEST_PREFIX)
+        ):
+            # Skip prior synthetic summary / turn-manifest block + its short assistant ack.
             idx += 1
             if (
                 idx < tail_start
@@ -473,17 +490,14 @@ async def maybe_compress_context_level2(
         logger.warning("Level-2 fast summarization failed (fail-open skip): %s", exc)
         return list(messages), prior_summary, False
 
-    refreshed_head = refresh_system_manifest(
-        [head_system],
-        active_objects,
-        scope_drifted=scope_drifted,
-    )[0]
+    # Keep messages[0] byte-identical to protect LLM Prompt Cache prefix.
+    del active_objects, scope_drifted
     compressed = [
-        refreshed_head,
+        head_system,
         ChatMessage(role="user", content=f"{ROLLING_SUMMARY_PREFIX}\n{summary_text}"),
         ChatMessage(
             role="assistant",
-            content="收到，我已同步早期对话摘要与当前有效数据对象清单。",
+            content="收到，我已同步早期对话摘要。",
         ),
         *tail,
     ]

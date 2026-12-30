@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
+import inspect
 import json
+import math
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from datapilot.agent.budget import (
     LEVEL2_COMPRESS_RATIO,
     MAX_TOOL_PREVIEW_ROWS,
+    build_turn_context_message,
     current_prompt_tokens,
     effective_context_limit,
     maybe_compress_context_level2,
     prune_old_tool_outputs,
-    refresh_system_manifest,
     truncate_tool_payload,
 )
 from datapilot.agent.grounding import (
@@ -37,6 +40,7 @@ from datapilot.agent.policy import (
 )
 from datapilot.agent.prompts import build_system_prompt
 from datapilot.agent.tools import (
+    RENDER_REPORT_BLOCK_TOOL_DEFINITION,
     TOOL_DEFINITIONS,
     AgentPorts,
     AgentToolExecutor,
@@ -46,6 +50,7 @@ from datapilot.core.contracts import (
     AgentEvent,
     ChatMessage,
     ChatToolCall,
+    ColumnDisplayMeta,
     DataObjectMeta,
     SessionDetail,
     SessionState,
@@ -54,6 +59,7 @@ from datapilot.core.contracts import (
     check_object_invalidation_reason,
 )
 from datapilot.core.errors import ConflictError, ForbiddenError, NotFoundError
+from datapilot.core.visualization import TableReportBlock
 from datapilot.data.guardrails.models import GuardrailContext
 from datapilot.data.guardrails.translator import format_cell_display
 from datapilot.llm.chat import ModelRouter
@@ -115,13 +121,34 @@ def reconcile_dangling_tool_calls(messages: Sequence[ChatMessage]) -> list[ChatM
     return reconciled
 
 
+def _truncate_title(text: str, max_len: int = 60) -> str:
+    cleaned = " ".join(text.split())
+    if not cleaned:
+        return "新对话"
+    if len(cleaned) <= max_len:
+        return cleaned
+    return cleaned[: max_len - 3].rstrip() + "..."
+
+
+def _extract_frozen_at(
+    frozen_objects: Mapping[str, Mapping[str, Any]],
+    fallback_dt: datetime | None,
+) -> str | None:
+    for snap in frozen_objects.values():
+        val = snap.get("frozen_at")
+        if isinstance(val, str) and val.strip():
+            return val
+    return fallback_dt.isoformat() if fallback_dt is not None else None
+
+
 class InMemorySessionStore:
     """In-memory SessionStore supporting optimistic locking and lossless turns for tests/evals."""
 
     def __init__(self) -> None:
         self._sessions: dict[str, SessionState] = {}
-        self._turns: dict[str, list[SessionTurnRecord]] = {}
+        self._turns: dict[str, list[tuple[int, SessionTurnRecord]]] = {}
         self._timestamps: dict[str, tuple[datetime, datetime]] = {}
+        self._next_turn_id = 1
 
     async def load(self, session_id: str) -> SessionState | None:
         state = self._sessions.get(session_id)
@@ -161,7 +188,8 @@ class InMemorySessionStore:
 
         turns = self._turns.setdefault(state.session_id, [])
         if state.pending_turn is not None:
-            turns.append(state.pending_turn)
+            turns.append((self._next_turn_id, state.pending_turn))
+            self._next_turn_id += 1
             state.turn_count = max(state.turn_count, state.pending_turn.turn_index)
             state.pending_turn = None
 
@@ -201,9 +229,108 @@ class InMemorySessionStore:
             compression_summary=state.compression_summary,
             created_at=created_at,
             updated_at=updated_at,
-            turns=tuple(self._turns.get(session_id, ())),
+            turns=tuple(rec for _tid, rec in self._turns.get(session_id, ())),
             data_objects=tuple(state.data_objects),
         )
+
+    async def list_sessions(
+        self,
+        *,
+        actor: str,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        owned = [
+            (sid, st, self._timestamps[sid])
+            for sid, st in self._sessions.items()
+            if st.actor == actor
+        ]
+        owned.sort(key=lambda item: (item[2][1], item[0]), reverse=True)
+        total = len(owned)
+        items: list[dict[str, Any]] = []
+        for sid, st, (created_at, updated_at) in owned[offset : offset + limit]:
+            turn_records = [rec for _tid, rec in self._turns.get(sid, ())]
+            title = _truncate_title(turn_records[0].user_question) if turn_records else "新对话"
+            items.append(
+                {
+                    "session_id": sid,
+                    "title": title,
+                    "domain_code": st.domain_code,
+                    "turn_count": len(turn_records),
+                    "has_reports": any(bool(t.report_blocks) for t in turn_records),
+                    "created_at": created_at.isoformat(),
+                    "updated_at": updated_at.isoformat(),
+                }
+            )
+        return items, total
+
+    async def delete_session(self, session_id: str, *, actor: str) -> None:
+        state = self._sessions.get(session_id)
+        if state is None:
+            raise NotFoundError(f"会话 '{session_id}' 不存在")
+        if state.actor != actor:
+            raise ForbiddenError("无权删除其他用户的会话记录")
+        self._sessions.pop(session_id, None)
+        self._turns.pop(session_id, None)
+        self._timestamps.pop(session_id, None)
+
+    async def list_reports(
+        self,
+        *,
+        actor: str,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        entries: list[tuple[datetime, int, dict[str, Any]]] = []
+        for sid, st in self._sessions.items():
+            if st.actor != actor:
+                continue
+            for turn_id, rec in self._turns.get(sid, ()):
+                if not rec.report_blocks:
+                    continue
+                first_title = rec.report_blocks[0].get("title")
+                title = (
+                    str(first_title).strip()
+                    if isinstance(first_title, str) and first_title.strip()
+                    else _truncate_title(rec.user_question)
+                )
+                created_dt = rec.created_at or self._timestamps[sid][1]
+                entries.append(
+                    (
+                        created_dt,
+                        turn_id,
+                        {
+                            "turn_id": turn_id,
+                            "session_id": sid,
+                            "turn_index": rec.turn_index,
+                            "title": title,
+                            "block_count": len(rec.report_blocks),
+                            "block_kinds": [str(b.get("kind", "")) for b in rec.report_blocks],
+                            "frozen_at": _extract_frozen_at(rec.frozen_objects, created_dt),
+                            "created_at": created_dt.isoformat(),
+                        },
+                    )
+                )
+        entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        total = len(entries)
+        return [entry[2] for entry in entries[offset : offset + limit]], total
+
+    async def load_frozen_object(
+        self,
+        session_id: str,
+        obj_id: str,
+        *,
+        actor: str,
+    ) -> dict[str, Any] | None:
+        state = self._sessions.get(session_id)
+        if state is None:
+            raise NotFoundError(f"会话 '{session_id}' 不存在")
+        if state.actor != actor:
+            raise ForbiddenError("无权查看其他用户的会话记录")
+        for _tid, rec in reversed(self._turns.get(session_id, ())):
+            if obj_id in rec.frozen_objects:
+                return dict(rec.frozen_objects[obj_id])
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,6 +358,82 @@ class AgentRunResult:
     total_tokens: int
     model: str
     grounding_severity: GroundingSeverity = "pass"
+    report_blocks: tuple[Mapping[str, Any], ...] = ()
+
+
+def _json_safe_value(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, Decimal):
+        return float(value) if value.is_finite() else None
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return str(value)
+
+
+def _serialize_column_display_meta(col: ColumnDisplayMeta) -> dict[str, Any]:
+    return {
+        "key": col.key,
+        "display_name": col.display_name,
+        "source_kind": col.source_kind,
+        "lane": col.lane,
+        "unit": col.unit,
+        "metric_code": col.metric_code,
+        "table_ref": col.table_ref,
+        "column_name": col.column_name,
+        "is_masked": col.is_masked,
+        "has_value_anchors": col.has_value_anchors,
+        "additivity": col.additivity,
+        "value_type": col.value_type,
+        "semantic_role": col.semantic_role,
+    }
+
+
+def _select_non_empty_leaf_objects(
+    mats: Sequence[MaterializedDataObject],
+) -> list[MaterializedDataObject]:
+    non_empty = [m for m in mats if m.meta.row_count > 0 or len(m.rows) > 0]
+    if not non_empty:
+        return []
+    parent_ids = {pid for m in mats for pid in m.meta.parent_obj_ids}
+    leaves = [m for m in non_empty if m.meta.obj_id not in parent_ids]
+    return leaves or non_empty
+
+
+def _build_frozen_objects(
+    referenced_obj_ids: Sequence[str],
+    mats_by_id: Mapping[str, MaterializedDataObject],
+    guardrail_context: GuardrailContext,
+    *,
+    frozen_at_iso: str,
+) -> dict[str, dict[str, Any]]:
+    frozen: dict[str, dict[str, Any]] = {}
+    for oid in dict.fromkeys(referenced_obj_ids):
+        mat = mats_by_id.get(oid)
+        if mat is None:
+            continue
+        value_labels: dict[str, dict[str, str]] = {}
+        for col in mat.meta.columns:
+            if col.table_ref and col.column_name:
+                anchors = guardrail_context.value_anchors_by_col.get(
+                    (col.table_ref, col.column_name.casefold()), ()
+                )
+                if anchors:
+                    value_labels[col.key] = {a.raw_value: a.label for a in anchors}
+        frozen[oid] = {
+            "frozen_at": frozen_at_iso,
+            "columns": [_serialize_column_display_meta(c) for c in mat.meta.columns],
+            "rows": [{str(k): _json_safe_value(v) for k, v in row.items()} for row in mat.rows],
+            "value_labels": value_labels,
+            "row_count": len(mat.rows),
+            "is_truncated": mat.meta.is_truncated,
+            "lane": mat.meta.lane,
+            "yellow_reasons": list(mat.meta.yellow_reasons),
+            "sql": mat.meta.sql,
+        }
+    return frozen
 
 
 def _parse_tool_arguments(raw_args: str) -> dict[str, Any]:
@@ -300,11 +503,24 @@ class AgentRunner:
         reference_date: date | None = None,
         session_id: str | None = None,
         actor: str = "default",
+        enable_visualization: bool = False,
+        on_event: Callable[[AgentEvent], Awaitable[None] | None] | None = None,
     ) -> AgentRunResult:
         """Execute one Agent turn end to end with multi-turn resume and DuckDB support."""
         cleaned_question = question.strip()
         if not cleaned_question:
             raise ValueError("提问内容不能为空")
+
+        active_tools = (
+            (*TOOL_DEFINITIONS, RENDER_REPORT_BLOCK_TOOL_DEFINITION)
+            if enable_visualization
+            else TOOL_DEFINITIONS
+        )
+        turn_policy = (
+            replace(self._policy, max_steps=max(self._policy.max_steps, 14))
+            if enable_visualization
+            else self._policy
+        )
 
         ref_date = (
             reference_date if reference_date is not None else datetime.now(DEFAULT_TIMEZONE).date()
@@ -424,24 +640,21 @@ class AgentRunner:
             and not scope_drifted
             and (obj.access_scope_hash is None or obj.access_scope_hash == scope_hash)
         ]
-        state.messages = refresh_system_manifest(
-            state.messages,
+        state.messages = reconcile_dangling_tool_calls(state.messages)
+        turn_ctx = build_turn_context_message(
             active_hist_objects,
             scope_drifted=scope_drifted,
+            enable_visualization=enable_visualization,
         )
-        state.messages = reconcile_dangling_tool_calls(state.messages)
+        if turn_ctx is not None:
+            state.messages.append(ChatMessage(role="user", content=turn_ctx))
+            state.messages.append(
+                ChatMessage(
+                    role="assistant",
+                    content="收到，已同步当前会话有效数据对象清单与输出模式。",
+                )
+            )
         state.messages.append(ChatMessage(role="user", content=cleaned_question))
-
-        tool_executor = AgentToolExecutor(
-            ports=self._ports,
-            initial_context=initial_ctx,
-            preferred_domain_code=effective_domain,
-            max_sql_rows=self._max_sql_rows,
-            session_id=sid,
-            access_scope_hash=scope_hash,
-            existing_objects=state.data_objects,
-            parquet_ttl_hours=self._parquet_ttl_hours,
-        )
 
         historical_materialized_cache: list[MaterializedDataObject] | None = None
 
@@ -492,8 +705,29 @@ class AgentRunner:
             historical_materialized_cache = loaded
             return loaded
 
+        tool_executor = AgentToolExecutor(
+            ports=self._ports,
+            initial_context=initial_ctx,
+            preferred_domain_code=effective_domain,
+            max_sql_rows=self._max_sql_rows,
+            session_id=sid,
+            access_scope_hash=scope_hash,
+            existing_objects=state.data_objects,
+            parquet_ttl_hours=self._parquet_ttl_hours,
+            enable_visualization=enable_visualization,
+            load_historical_objects=_ensure_historical_materialized,
+        )
+
         counters = LoopCounters()
         events: list[AgentEvent] = []
+
+        async def _emit(event: AgentEvent) -> None:
+            events.append(event)
+            if on_event is not None:
+                maybe = on_event(event)
+                if inspect.isawaitable(maybe):
+                    await maybe
+
         tool_trace: list[dict[str, Any]] = []
         fold_summaries: dict[str, str] = {}
         latest_data_obj_tool_call_id: str | None = None
@@ -515,7 +749,10 @@ class AgentRunner:
         final_answer = ""
         retry_draft_start_idx: int | None = None
 
-        def _handle_invalid_tool_args(tc: ChatToolCall, exc: ToolArgumentError) -> BrakeDecision:
+        async def _handle_invalid_tool_args(
+            tc: ChatToolCall,
+            exc: ToolArgumentError,
+        ) -> BrakeDecision:
             counters.consecutive_invalid_args += 1
             counters.tool_error_counts[tc.name] = counters.tool_error_counts.get(tc.name, 0) + 1
             err_content = truncate_tool_payload({"status": "error", "error": str(exc)})
@@ -528,7 +765,7 @@ class AgentRunner:
                 )
             )
             tool_trace.append({"step": counters.steps, "tool": tc.name, "status": "invalid_args"})
-            events.append(
+            await _emit(
                 AgentEvent(
                     kind="tool_result",
                     step=counters.steps,
@@ -538,11 +775,11 @@ class AgentRunner:
                     data={"status": "invalid_args"},
                 )
             )
-            return check_hard_brakes(counters, self._policy)
+            return check_hard_brakes(counters, turn_policy)
 
         while True:
             state.messages = reconcile_dangling_tool_calls(state.messages)
-            brake = check_hard_brakes(counters, self._policy)
+            brake = check_hard_brakes(counters, turn_policy)
             if brake.triggered:
                 brake_triggered = brake.reason
                 final_answer = render_deterministic_fallback(
@@ -600,7 +837,7 @@ class AgentRunner:
                     retry_draft_start_idx = None
 
             next_step = counters.steps + 1
-            events.append(
+            await _emit(
                 AgentEvent(
                     kind="thinking",
                     step=next_step,
@@ -611,7 +848,7 @@ class AgentRunner:
             resp = await self._router.complete(
                 "reasoning",
                 state.messages,
-                tools=TOOL_DEFINITIONS,
+                tools=active_tools,
                 step_hint=prior_assistant_steps + next_step,
             )
             active_model = resp.model or active_model
@@ -653,7 +890,7 @@ class AgentRunner:
                     try:
                         parsed_args = _parse_tool_arguments(tc.arguments)
                     except ToolArgumentError as exc:
-                        mid_brake = _handle_invalid_tool_args(tc, exc)
+                        mid_brake = await _handle_invalid_tool_args(tc, exc)
                         if mid_brake.triggered:
                             stop_loop_reason = mid_brake.reason
                             stop_loop_message = mid_brake.message
@@ -663,7 +900,7 @@ class AgentRunner:
                     counters.call_signature_counts[sig] = (
                         counters.call_signature_counts.get(sig, 0) + 1
                     )
-                    dup_brake = check_hard_brakes(counters, self._policy)
+                    dup_brake = check_hard_brakes(counters, turn_policy)
                     if dup_brake.triggered:
                         state.messages.append(
                             ChatMessage(
@@ -682,7 +919,7 @@ class AgentRunner:
                         stop_loop_message = dup_brake.message
                         continue
 
-                    events.append(
+                    await _emit(
                         AgentEvent(
                             kind="tool_start",
                             step=counters.steps,
@@ -695,7 +932,7 @@ class AgentRunner:
                     try:
                         outcome = await tool_executor.execute(tc.name, parsed_args)
                     except ToolArgumentError as exc:
-                        mid_brake = _handle_invalid_tool_args(tc, exc)
+                        mid_brake = await _handle_invalid_tool_args(tc, exc)
                         if mid_brake.triggered:
                             stop_loop_reason = mid_brake.reason
                             stop_loop_message = mid_brake.message
@@ -731,7 +968,7 @@ class AgentRunner:
                             "status": outcome.event_data.get("status", "ok"),
                         }
                     )
-                    events.append(
+                    await _emit(
                         AgentEvent(
                             kind="tool_result",
                             step=counters.steps,
@@ -741,8 +978,23 @@ class AgentRunner:
                             data=dict(outcome.event_data),
                         )
                     )
+                    if tc.name == "render_report_block" and not outcome.is_error:
+                        accepted_blocks = outcome.event_data.get("blocks")
+                        if isinstance(accepted_blocks, list):
+                            for blk in accepted_blocks:
+                                if isinstance(blk, Mapping):
+                                    await _emit(
+                                        AgentEvent(
+                                            kind="report_block",
+                                            step=counters.steps,
+                                            tool_name="render_report_block",
+                                            tool_call_id=tc.id,
+                                            message=f"已生成报告块：{blk.get('title', '')}",
+                                            data={"block": dict(blk)},
+                                        )
+                                    )
 
-                    post_brake = check_hard_brakes(counters, self._policy)
+                    post_brake = check_hard_brakes(counters, turn_policy)
                     if post_brake.triggered:
                         stop_loop_reason = post_brake.reason
                         stop_loop_message = post_brake.message
@@ -816,8 +1068,8 @@ class AgentRunner:
 
             ungrounded_numbers = check.ungrounded_numbers
             if (
-                grounding_retries < self._policy.max_grounding_retries
-                and counters.steps < self._policy.max_steps
+                grounding_retries < turn_policy.max_grounding_retries
+                and counters.steps < turn_policy.max_steps
             ):
                 if retry_draft_start_idx is None:
                     retry_draft_start_idx = len(state.messages) - 1
@@ -857,23 +1109,56 @@ class AgentRunner:
                 state.messages[-1] = ChatMessage(role="assistant", content=final_answer)
             break
 
+        report_blocks_list: list[dict[str, Any]] = [
+            b.model_dump(mode="json") for b in tool_executor.report_blocks
+        ]
+        if enable_visualization and not report_blocks_list:
+            candidate_leaves = _select_non_empty_leaf_objects(tool_executor.materialized_objects)
+            if not candidate_leaves and eligible_hist_objects:
+                candidate_leaves = _select_non_empty_leaf_objects(
+                    await _ensure_historical_materialized()
+                )
+            if candidate_leaves:
+                target_obj = candidate_leaves[-1]
+                fb_block = TableReportBlock(
+                    block_id="blk_fallback_1",
+                    kind="table",
+                    title=f"查询结果明细（{target_obj.meta.obj_id}）",
+                    obj_id=target_obj.meta.obj_id,
+                )
+                fb_dict = fb_block.model_dump(mode="json")
+                report_blocks_list.append(fb_dict)
+                await _emit(
+                    AgentEvent(
+                        kind="report_block",
+                        step=counters.steps,
+                        message=f"已自动生成交互明细表：{fb_block.title}",
+                        data={"block": fb_dict},
+                    )
+                )
+
+        frozen_objects: dict[str, dict[str, Any]] = {}
+        if report_blocks_list:
+            mats_by_id: dict[str, MaterializedDataObject] = {
+                m.meta.obj_id: m for m in tool_executor.materialized_objects
+            }
+            referenced_ids = list(dict.fromkeys(str(b["obj_id"]) for b in report_blocks_list))
+            if any(oid not in mats_by_id for oid in referenced_ids) and eligible_hist_objects:
+                for hm in await _ensure_historical_materialized():
+                    mats_by_id.setdefault(hm.meta.obj_id, hm)
+            frozen_objects = _build_frozen_objects(
+                referenced_ids,
+                mats_by_id,
+                tool_executor.guardrail_context,
+                frozen_at_iso=datetime.now(UTC).isoformat(),
+            )
+
         state.domain_code = tool_executor.guardrail_context.domain_code or state.domain_code
         state.visible_table_refs = sorted(
             set(state.visible_table_refs) | set(tool_executor.guardrail_context.tables.keys())
         )
         state.access_scope_hash = scope_hash
         state.data_objects.extend(tool_executor.data_object_metas)
-        active_post_objects = [
-            obj
-            for obj in state.data_objects
-            if obj.invalidated_at is None
-            and (obj.access_scope_hash is None or obj.access_scope_hash == scope_hash)
-        ]
-        state.messages = refresh_system_manifest(
-            state.messages,
-            active_post_objects,
-            scope_drifted=False,
-        )
         state.pending_turn = SessionTurnRecord(
             turn_index=state.turn_count + 1,
             user_question=cleaned_question,
@@ -887,19 +1172,24 @@ class AgentRunner:
                 "total_tokens": total_tokens,
             },
             created_at=datetime.now(UTC),
+            report_blocks=tuple(report_blocks_list),
+            frozen_objects=frozen_objects,
         )
         state.status = "completed"
         await self._session_store.save(state)
 
-        events.append(
+        await _emit(
             AgentEvent(
                 kind="final",
                 step=counters.steps,
                 message=final_answer,
                 data={
+                    "session_id": sid,
+                    "report_blocks": list(report_blocks_list),
                     "data_objects": [m.obj_id for m in tool_executor.data_object_metas],
                     "grounding_passed": grounding_passed,
                     "grounding_severity": grounding_severity,
+                    "grounding_retries": grounding_retries,
                     "grounding_fallback_used": grounding_fallback_used,
                     "brake_triggered": brake_triggered,
                 },
@@ -930,4 +1220,5 @@ class AgentRunner:
             total_tokens=total_tokens,
             model=active_model,
             grounding_severity=grounding_severity,
+            report_blocks=tuple(report_blocks_list),
         )

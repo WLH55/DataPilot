@@ -29,6 +29,7 @@ from datapilot.data.guardrails.translator import (
     ResultTranslator,
     build_empty_result_suggestions,
     build_freshness_notices,
+    classify_column_meta,
     format_cell_display,
     mask_sensitive_value,
 )
@@ -55,6 +56,7 @@ __all__ = [
     "apply_top_level_limit_clamp",
     "build_empty_result_suggestions",
     "build_freshness_notices",
+    "classify_column_meta",
     "format_cell_display",
     "has_executable_comment_or_hint",
     "mask_sensitive_value",

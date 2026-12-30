@@ -44,7 +44,11 @@ from datapilot.data.guardrails.models import (
     GuardrailViolation,
 )
 from datapilot.data.guardrails.sql_guardrail import apply_top_level_limit_clamp
-from datapilot.data.guardrails.translator import _format_header_name, format_cell_display
+from datapilot.data.guardrails.translator import (
+    _format_header_name,
+    classify_column_meta,
+    format_cell_display,
+)
 from datapilot.data.parquet_store import ParquetStore
 
 __all__ = ["DuckDbExecutor"]
@@ -140,6 +144,7 @@ class _DuckColInfo:
     referenced_metas: tuple[ColumnDisplayMeta, ...] = ()
     is_masked: bool = False
     additivity: Additivity | None = None
+    inferred_data_type: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,6 +328,42 @@ def _infer_duck_additivity(
             if l_add == "non_additive":
                 return "non_additive"
             return "additive" if (r_lit == 0.0 and l_add == "additive") else None
+    return None
+
+
+def _infer_duck_sql_data_type(expr: exp.Expr | None) -> str | None:
+    if expr is None:
+        return None
+    node = _strip_alias_and_parens(expr)
+    if isinstance(node, (exp.Cast, exp.TryCast)) and node.to is not None:
+        return node.to.sql(dialect="duckdb")
+    if isinstance(node, (exp.Round, exp.Abs, exp.Neg, exp.Nullif)):
+        inner = _infer_duck_sql_data_type(node.this)
+        return inner or ("double" if isinstance(node, (exp.Round, exp.Abs, exp.Neg)) else None)
+    if isinstance(node, (exp.Div, exp.IntDiv, exp.Mul, exp.Add, exp.Sub, exp.Sum, exp.Avg)):
+        return "double"
+    if isinstance(node, exp.Count):
+        return "bigint"
+    if isinstance(
+        node,
+        (
+            exp.DateTrunc,
+            exp.DateAdd,
+            exp.DateSub,
+            exp.Date,
+            exp.StrToDate,
+            exp.CurrentDate,
+            exp.CurrentTimestamp,
+        ),
+    ):
+        return "date"
+    if isinstance(node, (exp.Concat, exp.Lower, exp.Upper, exp.Substring, exp.Trim)):
+        return "varchar"
+    if isinstance(
+        node,
+        (exp.Boolean, exp.And, exp.Or, exp.Not, exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE),
+    ):
+        return "boolean"
     return None
 
 
@@ -732,12 +773,14 @@ class DuckDbExecutor:
                     is_masked = any(r.is_masked for r in refs)
                     derived_ref_metas = tuple(m for r in refs for m in r.referenced_metas)
                     inferred_add = _infer_duck_additivity(proj, col_resolver)
+                    inferred_dt = _infer_duck_sql_data_type(proj)
                     ci = _DuckColInfo(
                         name=out_name,
                         upstream_meta=None,
                         referenced_metas=derived_ref_metas,
                         is_masked=is_masked,
                         additivity=inferred_add,
+                        inferred_data_type=inferred_dt,
                     )
                 out_cols.append(ci)
                 out_map[out_name.casefold()] = ci
@@ -799,6 +842,8 @@ class DuckDbExecutor:
             raw_tuples = raw_tuples[:max_rows]
             is_truncated = True
 
+        rows = [dict(zip(col_names, tup, strict=False)) for tup in raw_tuples]
+
         # Build 3-layer ColumnDisplayMeta aligned with actual DuckDB output columns.
         root_out = scope_outputs.get(id(root_scope))
         ast_cols = root_out.ordered_cols if root_out is not None else ()
@@ -816,11 +861,25 @@ class DuckDbExecutor:
             custom_label = labels.get(key) or labels_cf.get(key.casefold())
             is_masked = col_info.is_masked if col_info is not None else False
             official_metric = metrics_by_code_cf.get(key.casefold())
+            col_samples = tuple(val for r in rows[:100] if (val := r.get(key)) is not None)[:1]
 
             # Layer 1: Pass-through / single-col agg inherits upstream ColumnDisplayMeta.
             if col_info is not None and col_info.upstream_meta is not None:
                 up = col_info.upstream_meta
                 disp_name = custom_label.strip() if custom_label else up.display_name
+                eff_add = col_info.additivity if col_info.additivity is not None else up.additivity
+                if up.value_type is not None and up.semantic_role is not None:
+                    val_type, sem_role = up.value_type, up.semantic_role
+                else:
+                    val_type, sem_role = classify_column_meta(
+                        key,
+                        source_kind=up.source_kind,
+                        has_value_anchors=up.has_value_anchors,
+                        additivity=eff_add,
+                        unit=up.unit,
+                        sample_values=col_samples,
+                        column_name=up.column_name,
+                    )
                 col_meta = ColumnDisplayMeta(
                     key=key,
                     display_name=disp_name,
@@ -832,9 +891,9 @@ class DuckDbExecutor:
                     column_name=up.column_name,
                     is_masked=up.is_masked or is_masked,
                     has_value_anchors=up.has_value_anchors,
-                    additivity=(
-                        col_info.additivity if col_info.additivity is not None else up.additivity
-                    ),
+                    additivity=eff_add,
+                    value_type=val_type,
+                    semantic_role=sem_role,
                 )
                 columns_meta.append(col_meta)
                 if col_meta.lane == "yellow":
@@ -855,6 +914,8 @@ class DuckDbExecutor:
                         metric_code=official_metric.code,
                         is_masked=is_masked,
                         additivity=official_metric.additivity,
+                        value_type="numeric",
+                        semantic_role="measure",
                     )
                 )
                 derived_names.append(key)
@@ -866,6 +927,14 @@ class DuckDbExecutor:
                     disp_name = key
                 else:
                     disp_name = key
+                derived_add = col_info.additivity if col_info is not None else None
+                val_type, sem_role = classify_column_meta(
+                    key,
+                    source_kind="derived",
+                    data_type=col_info.inferred_data_type if col_info is not None else None,
+                    additivity=derived_add,
+                    sample_values=col_samples,
+                )
                 columns_meta.append(
                     ColumnDisplayMeta(
                         key=key,
@@ -873,12 +942,13 @@ class DuckDbExecutor:
                         source_kind="derived",
                         lane="yellow",
                         is_masked=is_masked,
-                        additivity=col_info.additivity if col_info is not None else None,
+                        additivity=derived_add,
+                        value_type=val_type,
+                        semantic_role=sem_role,
                     )
                 )
                 derived_names.append(key)
 
-        rows = [dict(zip(col_names, tup, strict=False)) for tup in raw_tuples]
         # Lazy top-N display_rows formatting (never double-mask upstream masked strings).
         effective_preview = max(preview_limit, 0)
         display_rows: list[dict[str, str | None]] = []

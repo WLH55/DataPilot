@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
-from collections.abc import AsyncIterator, Mapping, Sequence
-from datetime import UTC, date, datetime
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -19,6 +21,7 @@ from datapilot.api.app import create_app
 from datapilot.api.deps import ApiServices
 from datapilot.api.settings import ApiSettings
 from datapilot.core.contracts import (
+    AgentEvent,
     ChatMessage,
     ChatToolCall,
     ColumnDisplayMeta,
@@ -34,6 +37,7 @@ from datapilot.data.guardrails import (
     ResultTranslator,
     SqlGuardrail,
 )
+from datapilot.data.parquet_store import LocalParquetStore
 from datapilot.llm.chat import (
     ChatResponse,
     ChatStreamChunk,
@@ -309,6 +313,7 @@ def _make_stub_services(
     dev_allow_anonymous: bool = False,
     llm_router: ModelRouter | None = None,
     session_store: Any = None,
+    parquet_store: Any = None,
 ) -> ApiServices:
     # Engine is never connected because tests inject fake AgentRunner / ports.
     engine = create_async_engine("postgresql+psycopg://postgres@127.0.0.1:5432/datapilot")
@@ -326,6 +331,7 @@ def _make_stub_services(
         retriever=SemanticRetriever(engine),
         executor=SafeQueryExecutor(),
         llm_router=llm_router,
+        parquet_store=parquet_store,
         session_store=session_store,
         owns_engine=False,
     )
@@ -409,6 +415,8 @@ async def test_agent_ask_fail_closed_rls_and_explicit_params(
                 reference_date: date | None = None,
                 session_id: str | None = None,
                 actor: str = "default",
+                enable_visualization: bool = False,
+                on_event: Callable[[AgentEvent], Awaitable[None] | None] | None = None,
             ) -> Any:
                 captured_scopes.append(access_scope)
                 captured_dates.append(reference_date)
@@ -419,6 +427,8 @@ async def test_agent_ask_fail_closed_rls_and_explicit_params(
                     reference_date=reference_date,
                     session_id=session_id,
                     actor=actor,
+                    enable_visualization=enable_visualization,
+                    on_event=on_event,
                 )
 
         return _SpyRunner(router=router, ports=ports)
@@ -603,6 +613,8 @@ def test_cli_parse_rls_and_ask_invocation(
                 reference_date: date | None = None,
                 session_id: str | None = None,
                 actor: str = "default",
+                enable_visualization: bool = False,
+                on_event: Callable[[AgentEvent], Awaitable[None] | None] | None = None,
             ) -> Any:
                 recorded["question"] = question
                 recorded["scope"] = access_scope
@@ -616,6 +628,8 @@ def test_cli_parse_rls_and_ask_invocation(
                     reference_date=reference_date,
                     session_id=session_id,
                     actor=actor,
+                    enable_visualization=enable_visualization,
+                    on_event=on_event,
                 )
 
         return _RecordingRunner(router=router, ports=ports)
@@ -789,3 +803,465 @@ def test_cli_ask_rejects_invalid_session_id_before_building_services(
     assert rc == 1
     captured = capsys.readouterr()
     assert "非法 session_id" in captured.err
+
+
+def _parse_sse_frames(raw_text: str) -> tuple[list[tuple[str, dict[str, Any]]], int]:
+    frames: list[tuple[str, dict[str, Any]]] = []
+    pings = 0
+    for chunk in raw_text.split("\n\n"):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if chunk == ": ping":
+            pings += 1
+            continue
+        event_name = ""
+        data_lines: list[str] = []
+        for line in chunk.splitlines():
+            if line.startswith("event:"):
+                event_name = line.removeprefix("event:").strip()
+            elif line.startswith("data:"):
+                data_lines.append(line.removeprefix("data:").strip())
+        if event_name and data_lines:
+            frames.append((event_name, json.loads("\n".join(data_lines))))
+    return frames, pings
+
+
+async def test_agent_ask_stream_sse_heartbeat_error_and_background_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datapilot.api.routes import agent as agent_routes
+
+    mem_store = InMemorySessionStore()
+    ports = _StubAgentPorts(rows_by_sql_substring={"ads_daily": [{"cost": Decimal("500.00")}]})
+    services = _make_stub_services(admin_token="tok-sse", session_store=mem_store)
+    app = create_app(services=services)
+
+    # 1. Pre-stream validation (missing LLM -> 503 JSON, missing auth -> 401 JSON)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        r_401 = await client.post("/api/v1/agent/ask/stream", json={"question": "你好"})
+        assert r_401.status_code == 401
+
+        r_503 = await client.post(
+            "/api/v1/agent/ask/stream",
+            json={"question": "你好"},
+            headers={"Authorization": "Bearer tok-sse"},
+        )
+        assert r_503.status_code == 503
+        assert r_503.json()["code"] == "SERVICE_UNAVAILABLE"
+
+        # 2. Live SSE frames + report_block + final + heartbeat (: ping)
+        monkeypatch.setattr(agent_routes, "SSE_HEARTBEAT_SECONDS", 0.02)
+
+        class _SlowChatClient(_ScriptedChatClient):
+            async def complete(self, *args: Any, **kwargs: Any) -> ChatResponse:
+                await asyncio.sleep(0.05)
+                return await super().complete(*args, **kwargs)
+
+        responses = [
+            ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    tool_calls=(
+                        ChatToolCall(
+                            id="s1", name="retrieve_context", arguments='{"query":"花费"}'
+                        ),
+                    ),
+                ),
+                usage=TokenUsage(prompt_tokens=100, completion_tokens=10, total_tokens=110),
+                model="scripted-llm",
+            ),
+            ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    tool_calls=(
+                        ChatToolCall(
+                            id="s2",
+                            name="run_warehouse_sql",
+                            arguments=json.dumps(
+                                {
+                                    "domain_code": "investment_analysis",
+                                    "sql": (
+                                        "SELECT SUM(cost_micros)/1000000.0 AS cost "
+                                        "FROM tianji_bi.ads_daily WHERE stat_date = '2026-06-01'"
+                                    ),
+                                }
+                            ),
+                        ),
+                    ),
+                ),
+                usage=TokenUsage(prompt_tokens=120, completion_tokens=15, total_tokens=135),
+                model="scripted-llm",
+            ),
+            ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    tool_calls=(
+                        ChatToolCall(
+                            id="s3",
+                            name="render_report_block",
+                            arguments=json.dumps(
+                                {
+                                    "blocks": [
+                                        {
+                                            "block_id": "blk_kpi_1",
+                                            "kind": "kpi",
+                                            "title": "总花费",
+                                            "obj_id": "obj_1",
+                                            "metrics": [
+                                                {
+                                                    "column_key": "cost",
+                                                    "label": "总花费",
+                                                    "row_index": 0,
+                                                }
+                                            ],
+                                        }
+                                    ]
+                                },
+                                ensure_ascii=False,
+                            ),
+                        ),
+                    ),
+                ),
+                usage=TokenUsage(prompt_tokens=140, completion_tokens=20, total_tokens=160),
+                model="scripted-llm",
+            ),
+            ChatResponse(
+                message=ChatMessage(role="assistant", content="2026-06-01 总花费为 $500.00。"),
+                usage=TokenUsage(prompt_tokens=160, completion_tokens=20, total_tokens=180),
+                model="scripted-llm",
+            ),
+        ]
+        monkeypatch.setattr(
+            agent_routes,
+            "build_agent_runner",
+            lambda _s: AgentRunner(
+                router=ModelRouter(reasoning=_SlowChatClient(responses)),
+                ports=ports,
+                session_store=mem_store,
+            ),
+        )
+        r_stream = await client.post(
+            "/api/v1/agent/ask/stream",
+            json={
+                "question": "查 2026-06-01 花费报告",
+                "session_id": "sess_sse_1",
+                "rls_filters": {"project_id": ["1"]},
+                "enable_visualization": True,
+            },
+            headers={"Authorization": "Bearer tok-sse", "X-Actor": "alice"},
+        )
+        assert r_stream.status_code == 200
+        assert "text/event-stream" in r_stream.headers["content-type"]
+        assert r_stream.headers["cache-control"] == "no-cache, no-transform"
+        assert r_stream.headers["x-accel-buffering"] == "no"
+        frames, pings = _parse_sse_frames(r_stream.text)
+        assert pings >= 1
+        kinds = [name for name, _ in frames]
+        assert "thinking" in kinds
+        assert "tool_start" in kinds
+        assert "tool_result" in kinds
+        assert "report_block" in kinds
+        assert kinds[-1] == "final"
+        final_payload = frames[-1][1]
+        assert final_payload["session_id"] == "sess_sse_1"
+        assert final_payload["answer"] == "2026-06-01 总花费为 $500.00。"
+        assert len(final_payload["report_blocks"]) == 1
+        assert final_payload["report_blocks"][0]["block_id"] == "blk_kpi_1"
+        assert len(final_payload["data_objects"]) == 1
+
+        # 3. In-stream exception -> structured event: error
+        class _ErrRunner:
+            async def run(self, *_args: Any, **_kwargs: Any) -> Any:
+                raise ConflictError("版本冲突")
+
+        monkeypatch.setattr(agent_routes, "build_agent_runner", lambda _s: _ErrRunner())
+        r_err = await client.post(
+            "/api/v1/agent/ask/stream",
+            json={"question": "冲突"},
+            headers={"Authorization": "Bearer tok-sse", "X-Actor": "alice"},
+        )
+        assert r_err.status_code == 200
+        err_frames, _ = _parse_sse_frames(r_err.text)
+        assert err_frames[-1][0] == "error"
+        assert err_frames[-1][1]["code"] == "CONFLICT"
+        assert "版本冲突" in err_frames[-1][1]["message"]
+        assert err_frames[-1][1]["request_id"]
+
+        # 4. Unintended client disconnect still lets background task finish and commit
+        done_flag = asyncio.Event()
+
+        class _DelayedCommitRunner:
+            async def run(self, *_args: Any, **kwargs: Any) -> Any:
+                on_event = kwargs.get("on_event")
+                if on_event is not None:
+                    await on_event(AgentEvent(kind="thinking", step=1, message="思考中"))
+                await asyncio.sleep(0.05)
+                st = SessionState(
+                    session_id="sess_bg_commit",
+                    actor="alice",
+                    status="completed",
+                    version=0,
+                    pending_turn=SessionTurnRecord(
+                        turn_index=1,
+                        user_question="断连测试",
+                        assistant_answer="后台已完成落库",
+                        created_at=datetime.now(UTC),
+                    ),
+                )
+                await mem_store.save(st)
+                done_flag.set()
+                return await AgentRunner(
+                    router=ModelRouter(
+                        reasoning=_ScriptedChatClient(
+                            [
+                                ChatResponse(
+                                    message=ChatMessage(role="assistant", content="后台已完成落库"),
+                                    usage=TokenUsage(
+                                        prompt_tokens=1, completion_tokens=1, total_tokens=2
+                                    ),
+                                    model="scripted-llm",
+                                )
+                            ]
+                        )
+                    ),
+                    ports=ports,
+                ).run("断连测试", access_scope=AccessScope(rls_bypass=True))
+
+        monkeypatch.setattr(agent_routes, "build_agent_runner", lambda _s: _DelayedCommitRunner())
+        async with client.stream(
+            "POST",
+            "/api/v1/agent/ask/stream",
+            json={"question": "断连测试"},
+            headers={"Authorization": "Bearer tok-sse", "X-Actor": "alice"},
+        ) as resp_disc:
+            async for line in resp_disc.aiter_lines():
+                if line.startswith("event: thinking"):
+                    break  # Simulate client closing connection mid-stream
+
+        await asyncio.wait_for(done_flag.wait(), timeout=2.0)
+        bg_detail = await mem_store.get_session_detail("sess_bg_commit", actor="alice")
+        assert bg_detail.turns[0].assistant_answer == "后台已完成落库"
+    await services.engine.dispose()
+
+
+async def test_object_rows_pagination_410_and_session_report_history_routes(
+    tmp_path: Path,
+) -> None:
+    mem_store = InMemorySessionStore()
+    pq_store = LocalParquetStore(tmp_path / "pq_api")
+    now = datetime.now(UTC)
+    col_slot = ColumnDisplayMeta(
+        key="slot",
+        display_name="广告位",
+        source_kind="column",
+        lane="green",
+        has_value_anchors=True,
+        value_type="numeric",
+        semantic_role="dimension",
+    )
+    col_cost = ColumnDisplayMeta(
+        key="cost",
+        display_name="花费 (USD)",
+        source_kind="metric",
+        lane="green",
+        unit="USD",
+        additivity="additive",
+        value_type="numeric",
+        semantic_role="measure",
+    )
+
+    # Session 1 (alice): obj_1 frozen in PG (no Parquet), obj_2 live Parquet, obj_3 expired
+    pq_rows: list[dict[str, Any]] = [
+        {"slot": 2, "cost": Decimal("10.00")},
+        {"slot": 4, "cost": Decimal("30.00")},
+        {"slot": 1, "cost": None},
+    ]
+    pq_store.write_rows("sess_rows_1", "obj_2", pq_rows, (col_slot, col_cost))
+    obj1 = DataObjectMeta(
+        obj_id="obj_1",
+        sql="SELECT slot, cost FROM t",
+        columns=(col_slot, col_cost),
+        row_count=3,
+        lane="green",
+        created_at=now - timedelta(days=3),
+        expires_at=now - timedelta(days=2),
+    )
+    obj2 = DataObjectMeta(
+        obj_id="obj_2",
+        sql="SELECT slot, cost FROM t2",
+        columns=(col_slot, col_cost),
+        row_count=3,
+        lane="green",
+        parquet_uri="sess_rows_1/obj_2.parquet",
+        created_at=now,
+        expires_at=now + timedelta(hours=24),
+    )
+    obj3 = DataObjectMeta(
+        obj_id="obj_3",
+        sql="SELECT slot, cost FROM t3",
+        columns=(col_slot, col_cost),
+        row_count=1,
+        lane="green",
+        parquet_uri="sess_rows_1/obj_3.parquet",
+        created_at=now - timedelta(days=2),
+        expires_at=now - timedelta(days=1),
+    )
+    frozen_obj1 = {
+        "frozen_at": now.isoformat(),
+        "columns": [
+            {
+                "key": "slot",
+                "display_name": "广告位",
+                "value_type": "numeric",
+                "semantic_role": "dimension",
+            },
+            {
+                "key": "cost",
+                "display_name": "花费 (USD)",
+                "unit": "USD",
+                "additivity": "additive",
+                "value_type": "numeric",
+                "semantic_role": "measure",
+            },
+        ],
+        "rows": [
+            {"slot": 2, "cost": 100.0},
+            {"slot": 4, "cost": None},
+            {"slot": 1, "cost": 300.0},
+        ],
+        "value_labels": {"slot": {"1": "Banner", "2": "Search Top", "4": "Feed"}},
+        "row_count": 3,
+        "is_truncated": False,
+        "lane": "green",
+        "yellow_reasons": [],
+        "sql": "SELECT slot, cost FROM t",
+    }
+    await mem_store.save(
+        SessionState(
+            session_id="sess_rows_1",
+            actor="alice",
+            domain_code="investment_analysis",
+            status="completed",
+            version=0,
+            data_objects=[obj1, obj2, obj3],
+            pending_turn=SessionTurnRecord(
+                turn_index=1,
+                user_question="查广告位花费报告",
+                assistant_answer="报告已生成",
+                produced_obj_ids=("obj_1", "obj_2", "obj_3"),
+                report_blocks=(
+                    {
+                        "block_id": "blk_1",
+                        "kind": "table",
+                        "title": "广告位花费明细",
+                        "obj_id": "obj_1",
+                    },
+                ),
+                frozen_objects={"obj_1": frozen_obj1},
+                created_at=now,
+            ),
+        )
+    )
+    # Bob session
+    await mem_store.save(
+        SessionState(
+            session_id="sess_rows_bob",
+            actor="bob",
+            status="completed",
+            version=0,
+            pending_turn=SessionTurnRecord(
+                turn_index=1, user_question="bob q", assistant_answer="bob a", created_at=now
+            ),
+        )
+    )
+
+    services = _make_stub_services(
+        admin_token="tok-rows",
+        session_store=mem_store,
+        parquet_store=pq_store,
+    )
+    app = create_app(services=services)
+    headers_alice = {"Authorization": "Bearer tok-rows", "X-Actor": "alice"}
+    headers_bob = {"Authorization": "Bearer tok-rows", "X-Actor": "bob"}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        # 1. Frozen snapshot serves even though obj_1 expired & has no Parquet; None-safe desc sort
+        r_frozen = await client.get(
+            "/api/v1/agent/sessions/sess_rows_1/objects/obj_1/rows?offset=0&limit=2&sort_by=cost&sort_dir=desc",
+            headers=headers_alice,
+        )
+        assert r_frozen.status_code == 200
+        d_frozen = _unwrap(r_frozen)
+        assert d_frozen["source"] == "frozen_snapshot"
+        assert d_frozen["total_rows"] == 3
+        assert [r["cost"] for r in d_frozen["rows"]] == [300.0, 100.0]
+        assert d_frozen["value_labels"]["slot"]["2"] == "Search Top"
+
+        # Page 2 gets the trailing None row
+        r_frozen_p2 = await client.get(
+            "/api/v1/agent/sessions/sess_rows_1/objects/obj_1/rows?offset=2&limit=2&sort_by=cost&sort_dir=desc",
+            headers=headers_alice,
+        )
+        assert _unwrap(r_frozen_p2)["rows"] == [{"slot": 4, "cost": None}]
+
+        # 2. Live Parquet source
+        r_pq = await client.get(
+            "/api/v1/agent/sessions/sess_rows_1/objects/obj_2/rows?sort_by=cost&sort_dir=asc",
+            headers=headers_alice,
+        )
+        assert r_pq.status_code == 200
+        d_pq = _unwrap(r_pq)
+        assert d_pq["source"] == "parquet"
+        assert [r["cost"] for r in d_pq["rows"]] == [10.0, 30.0, None]
+
+        # 3. Expired non-frozen Parquet -> HTTP 410 DATA_OBJECT_EXPIRED
+        r_410 = await client.get(
+            "/api/v1/agent/sessions/sess_rows_1/objects/obj_3/rows",
+            headers=headers_alice,
+        )
+        assert r_410.status_code == 410
+        assert r_410.json()["code"] == "DATA_OBJECT_EXPIRED"
+
+        # 4. Cross-actor 403 & unknown object 404
+        r_403 = await client.get(
+            "/api/v1/agent/sessions/sess_rows_1/objects/obj_1/rows",
+            headers=headers_bob,
+        )
+        assert r_403.status_code == 403
+        r_404 = await client.get(
+            "/api/v1/agent/sessions/sess_rows_1/objects/obj_99/rows",
+            headers=headers_alice,
+        )
+        assert r_404.status_code == 404
+
+        # 5. GET /sessions and GET /reports enforce actor isolation
+        r_sess = await client.get("/api/v1/agent/sessions", headers=headers_alice)
+        d_sess = _unwrap(r_sess)
+        assert d_sess["total"] == 1
+        assert d_sess["items"][0]["session_id"] == "sess_rows_1"
+        assert d_sess["items"][0]["has_reports"] is True
+
+        r_rep = await client.get("/api/v1/agent/reports", headers=headers_alice)
+        d_rep = _unwrap(r_rep)
+        assert d_rep["total"] == 1
+        assert d_rep["items"][0]["title"] == "广告位花费明细"
+        assert d_rep["items"][0]["block_kinds"] == ["table"]
+
+        # 6. DELETE /sessions/{sid} enforces ownership and removes local Parquet directory
+        r_del_forbid = await client.delete(
+            "/api/v1/agent/sessions/sess_rows_1", headers=headers_bob
+        )
+        assert r_del_forbid.status_code == 403
+        assert pq_store.exists("sess_rows_1", "obj_2") is True
+
+        r_del = await client.delete("/api/v1/agent/sessions/sess_rows_1", headers=headers_alice)
+        assert r_del.status_code == 200
+        assert _unwrap(r_del)["deleted"] is True
+        assert pq_store.exists("sess_rows_1", "obj_2") is False
+        assert await mem_store.load("sess_rows_1") is None
+    await services.engine.dispose()

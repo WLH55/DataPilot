@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
+
+from pydantic import TypeAdapter, ValidationError
 
 from datapilot.agent.budget import (
     MAX_TOOL_CELL_CHARS,
@@ -19,6 +21,7 @@ from datapilot.agent.grounding import MaterializedDataObject
 from datapilot.agent.prompts import DomainSummary
 from datapilot.core.contracts import ColumnDisplayMeta, DataObjectMeta
 from datapilot.core.errors import DataPilotError
+from datapilot.core.visualization import ReportBlock, validate_report_blocks
 from datapilot.data.guardrails.models import GuardedQueryResult, GuardrailContext
 from datapilot.llm.chat import ToolDefinition
 from datapilot.semantic.assets import (
@@ -41,11 +44,14 @@ from datapilot.semantic.retriever import (
 __all__ = [
     "AgentPorts",
     "AgentToolExecutor",
+    "RENDER_REPORT_BLOCK_TOOL_DEFINITION",
     "TOOL_DEFINITIONS",
     "ToolArgumentError",
     "ToolExecutionOutcome",
     "compress_columns_for_llm",
 ]
+
+_REPORT_BLOCKS_ADAPTER: TypeAdapter[list[ReportBlock]] = TypeAdapter(list[ReportBlock])
 
 _INDEXED_COL_RE = re.compile(r"^(?P<prefix>.+?)_(?P<idx>\d+)$")
 MAX_REFERENCE_SQL_CHARS = 3_000
@@ -169,6 +175,115 @@ TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
             "required": ["sql"],
         },
     ),
+)
+
+RENDER_REPORT_BLOCK_TOOL_DEFINITION = ToolDefinition(
+    name="render_report_block",
+    description=(
+        "批量原子提交可视化报告块（kpi 指标卡、chart 图表、table 交互数据表），"
+        "所有指标与图表均严格绑定当前会话有效 DataObject 的列，严禁静态手填数值或 JS 表达式。"
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "blocks": {
+                "type": "array",
+                "minItems": 1,
+                "description": "按展示顺序排列的报告块列表，整批原子校验通过后立即渲染",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "block_id": {
+                            "type": "string",
+                            "description": "本轮唯一的块标识，如 blk_kpi_1、blk_chart_1",
+                        },
+                        "kind": {
+                            "type": "string",
+                            "enum": ["kpi", "chart", "table"],
+                            "description": "报告块类型",
+                        },
+                        "title": {"type": "string", "description": "报告块中文标题"},
+                        "obj_id": {
+                            "type": "string",
+                            "description": "绑定的当前会话有效数据对象 ID（如 obj_1）",
+                        },
+                        "metrics": {
+                            "type": "array",
+                            "description": "kind='kpi' 时必填：列绑定指标卡数组（严禁静态数值）",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "column_key": {"type": "string"},
+                                    "label": {"type": "string"},
+                                    "row_index": {"type": "integer", "minimum": 0},
+                                    "delta_column_key": {"type": "string"},
+                                    "delta_label": {"type": "string"},
+                                },
+                                "required": ["column_key", "label"],
+                            },
+                        },
+                        "chart_spec": {
+                            "type": "object",
+                            "description": "kind='chart' 时必填：纯数据图表规格（严禁 JS）",
+                            "properties": {
+                                "chart_type": {
+                                    "type": "string",
+                                    "enum": [
+                                        "table",
+                                        "kpi",
+                                        "bar",
+                                        "horizontal_bar",
+                                        "line",
+                                        "area",
+                                        "stacked_bar",
+                                        "stacked_area",
+                                        "pie",
+                                        "donut",
+                                        "dual_axis",
+                                        "scatter",
+                                    ],
+                                },
+                                "encodings": {
+                                    "type": "object",
+                                    "properties": {
+                                        "x": {"type": "string"},
+                                        "y": {"type": "array", "items": {"type": "string"}},
+                                        "y2": {"type": "array", "items": {"type": "string"}},
+                                        "series": {"type": "string"},
+                                    },
+                                },
+                                "sort_by": {
+                                    "type": "object",
+                                    "properties": {
+                                        "field": {"type": "string"},
+                                        "direction": {"type": "string", "enum": ["asc", "desc"]},
+                                    },
+                                    "required": ["field"],
+                                },
+                                "top_n": {"type": "integer", "minimum": 1, "maximum": 200},
+                                "stacked": {"type": "boolean"},
+                                "smooth": {"type": "boolean"},
+                            },
+                            "required": ["chart_type", "encodings"],
+                        },
+                        "columns": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "kind='table' 时可选：指定展示列 key 顺序",
+                        },
+                        "default_page_size": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 200,
+                            "description": "kind='table' 时可选：每页行数（默认 50）",
+                        },
+                    },
+                    "required": ["block_id", "kind", "title", "obj_id"],
+                },
+            }
+        },
+        "required": ["blocks"],
+    },
 )
 
 
@@ -627,6 +742,10 @@ class AgentToolExecutor:
         access_scope_hash: str | None = None,
         existing_objects: Sequence[DataObjectMeta] = (),
         parquet_ttl_hours: int = 24,
+        enable_visualization: bool = False,
+        load_historical_objects: (
+            Callable[[], Awaitable[Sequence[MaterializedDataObject]]] | None
+        ) = None,
     ) -> None:
         self._ports = ports
         self._guardrail_context = initial_context
@@ -635,11 +754,14 @@ class AgentToolExecutor:
         self._session_id = session_id
         self._access_scope_hash = access_scope_hash
         self._parquet_ttl_hours = parquet_ttl_hours
+        self._enable_visualization = enable_visualization
+        self._load_historical_objects = load_historical_objects
         self._next_obj_seq = (
             max((_parse_obj_seq(m.obj_id) for m in existing_objects), default=0) + 1
         )
         self._session_objects: dict[str, DataObjectMeta] = {m.obj_id: m for m in existing_objects}
         self._materialized_objects: list[MaterializedDataObject] = []
+        self._report_blocks: list[ReportBlock] = []
         self._retrieved_constant_texts: list[str] = []
         self._executed_sqls: list[dict[str, Any]] = []
 
@@ -657,6 +779,11 @@ class AgentToolExecutor:
     def materialized_objects(self) -> tuple[MaterializedDataObject, ...]:
         """All successful DataObjects produced during this turn."""
         return tuple(self._materialized_objects)
+
+    @property
+    def report_blocks(self) -> tuple[ReportBlock, ...]:
+        """All validated ReportBlocks accepted during this turn."""
+        return tuple(self._report_blocks)
 
     @property
     def data_object_metas(self) -> tuple[DataObjectMeta, ...]:
@@ -685,6 +812,8 @@ class AgentToolExecutor:
             return await self._run_warehouse_sql(args)
         if tool_name == "run_duckdb_sql":
             return await self._run_duckdb_sql(args)
+        if tool_name == "render_report_block" and self._enable_visualization:
+            return await self._run_render_report_block(args)
         raise ToolArgumentError(f"未知工具名: '{tool_name}'")
 
     async def _run_retrieve_context(self, args: Mapping[str, Any]) -> ToolExecutionOutcome:
@@ -1084,6 +1213,8 @@ class AgentToolExecutor:
                     "display_name": c.display_name,
                     "unit": c.unit,
                     "additivity": c.additivity,
+                    "value_type": c.value_type,
+                    "semantic_role": c.semantic_role,
                     "lane": c.lane,
                 }
                 for c in result.columns
@@ -1262,6 +1393,8 @@ class AgentToolExecutor:
                     "display_name": c.display_name,
                     "unit": c.unit,
                     "additivity": c.additivity,
+                    "value_type": c.value_type,
+                    "semantic_role": c.semantic_role,
                     "lane": c.lane,
                 }
                 for c in result.columns
@@ -1291,5 +1424,93 @@ class AgentToolExecutor:
                 "row_count": result.row_count,
                 "is_truncated": result.is_truncated,
                 "lane": result.lane,
+            },
+        )
+
+    async def _run_render_report_block(self, args: Mapping[str, Any]) -> ToolExecutionOutcome:
+        raw_blocks = args.get("blocks")
+        if not isinstance(raw_blocks, list) or not raw_blocks:
+            raise ToolArgumentError("参数 'blocks' 必须为非空报告块数组")
+
+        try:
+            parsed_blocks = _REPORT_BLOCKS_ADAPTER.validate_python(raw_blocks)
+        except ValidationError as exc:
+            violations = [
+                f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()
+            ]
+            err_payload = {
+                "status": "validation_error",
+                "error_message": "报告块格式校验未通过，整批已打回，请修正后重新提交完整 blocks",
+                "violations": violations,
+            }
+            return ToolExecutionOutcome(
+                content=truncate_tool_payload(err_payload, max_chars=MAX_TOOL_OUTPUT_CHARS),
+                is_error=True,
+                is_sql_failure=False,
+                fold_summary=f"[已折叠: render_report_block 格式校验失败 ({len(violations)} 项)]",
+                event_summary=f"报告块格式校验未通过（{len(violations)} 项问题）",
+                event_data={
+                    "status": "validation_error",
+                    "violation_count": len(violations),
+                    "violations": violations,
+                },
+            )
+
+        objects_by_id: dict[str, DataObjectMeta] = {
+            m.meta.obj_id: m.meta for m in self._materialized_objects
+        }
+        rows_by_id: dict[str, Sequence[Mapping[str, Any]]] = {
+            m.meta.obj_id: m.rows for m in self._materialized_objects
+        }
+        needs_historical = any(b.obj_id not in objects_by_id for b in parsed_blocks)
+        if needs_historical and self._load_historical_objects is not None:
+            for hist_mat in await self._load_historical_objects():
+                oid = hist_mat.meta.obj_id
+                if oid not in objects_by_id:
+                    objects_by_id[oid] = hist_mat.meta
+                    rows_by_id[oid] = hist_mat.rows
+
+        violations = validate_report_blocks(parsed_blocks, objects_by_id, rows_by_id)
+        existing_block_ids = {b.block_id for b in self._report_blocks}
+        for idx, block in enumerate(parsed_blocks, start=1):
+            if block.block_id in existing_block_ids:
+                violations.append(f"第 {idx} 个块 ({block.block_id}): block_id 与本轮已提交块重复")
+
+        if violations:
+            err_payload = {
+                "status": "validation_error",
+                "error_message": "报告块整批校验未通过，未生成任何块，请按错误修正后重新提交",
+                "violations": violations,
+            }
+            return ToolExecutionOutcome(
+                content=truncate_tool_payload(err_payload, max_chars=MAX_TOOL_OUTPUT_CHARS),
+                is_error=True,
+                is_sql_failure=False,
+                fold_summary=f"[已折叠: render_report_block 资格校验失败 ({len(violations)} 项)]",
+                event_summary=f"报告块资格校验未通过（{len(violations)} 项问题）",
+                event_data={
+                    "status": "validation_error",
+                    "violation_count": len(violations),
+                    "violations": violations,
+                },
+            )
+
+        self._report_blocks.extend(parsed_blocks)
+        dumped_blocks = [b.model_dump(mode="json") for b in parsed_blocks]
+        ok_payload = {
+            "status": "ok",
+            "accepted_count": len(dumped_blocks),
+            "block_ids": [b["block_id"] for b in dumped_blocks],
+        }
+        return ToolExecutionOutcome(
+            content=truncate_tool_payload(ok_payload, max_chars=MAX_TOOL_OUTPUT_CHARS),
+            is_error=False,
+            is_sql_failure=False,
+            fold_summary=f"[已折叠: render_report_block 已生成 {len(dumped_blocks)} 个报告块]",
+            event_summary=f"已生成 {len(dumped_blocks)} 个可视化报告块",
+            event_data={
+                "status": "ok",
+                "block_count": len(dumped_blocks),
+                "blocks": dumped_blocks,
             },
         )

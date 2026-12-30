@@ -279,3 +279,224 @@ async def test_alembic_rev_0007_upgrade_downgrade_roundtrip(
         assert row[0] == []
         assert row[1] == {}
         await conn.execute(delete(agent_sessions).where(agent_sessions.c.session_id == "sess_0007"))
+
+
+def test_column_meta_serialize_deserialize_backward_compat() -> None:
+    from datapilot.memory.session_store import _deserialize_column_meta, _serialize_column_meta
+
+    col_full = ColumnDisplayMeta(
+        key="cost",
+        display_name="花费 (USD)",
+        source_kind="metric",
+        lane="green",
+        unit="USD",
+        additivity="additive",
+        value_type="numeric",
+        semantic_role="measure",
+    )
+    rt = _deserialize_column_meta(_serialize_column_meta(col_full))
+    assert rt.value_type == "numeric"
+    assert rt.semantic_role == "measure"
+    legacy = _deserialize_column_meta(
+        {"key": "old_col", "display_name": "旧列", "source_kind": "column", "lane": "green"}
+    )
+    assert legacy.value_type is None
+    assert legacy.semantic_role is None
+
+
+async def test_pg_session_store_frozen_reports_history_and_column_meta_compat(
+    pg_engine: AsyncEngine,
+) -> None:
+    from datapilot.memory.session_store import _serialize_column_meta
+
+    col_full = ColumnDisplayMeta(
+        key="cost",
+        display_name="花费 (USD)",
+        source_kind="metric",
+        lane="green",
+        unit="USD",
+        additivity="additive",
+        value_type="numeric",
+        semantic_role="measure",
+    )
+
+    # PG roundtrip for report_blocks, frozen_objects, list_sessions, list_reports,
+    # load_frozen_object, and delete_session with actor isolation.
+    store = PgSessionStore(pg_engine)
+    base_ts = datetime(2026, 7, 1, 10, 0, tzinfo=UTC)
+    sids = ["sess_hist_a1", "sess_hist_a2", "sess_hist_bob"]
+    async with pg_engine.begin() as conn:
+        await conn.execute(delete(agent_sessions).where(agent_sessions.c.session_id.in_(sids)))
+
+    try:
+        # Alice session 1: Turn 1 text-only, Turn 2 report (obj_1), Turn 3 report (obj_2)
+        st1 = SessionState(
+            session_id="sess_hist_a1",
+            actor="alice",
+            domain_code="investment_analysis",
+            status="completed",
+            version=0,
+            data_objects=[
+                DataObjectMeta(
+                    obj_id="obj_1",
+                    sql="SELECT 1",
+                    columns=(col_full,),
+                    row_count=1,
+                    created_at=base_ts,
+                )
+            ],
+            pending_turn=SessionTurnRecord(
+                turn_index=1,
+                user_question="第一轮纯文本查花费",
+                assistant_answer="总花费 $100.00",
+                produced_obj_ids=("obj_1",),
+                created_at=base_ts,
+            ),
+        )
+        await store.save(st1)
+
+        st1_loaded = await store.load("sess_hist_a1")
+        assert st1_loaded is not None
+        assert st1_loaded.data_objects[0].columns[0].value_type == "numeric"
+        assert st1_loaded.data_objects[0].columns[0].semantic_role == "measure"
+
+        blk_t2 = {
+            "block_id": "blk_1",
+            "kind": "chart",
+            "title": "7月消耗趋势",
+            "obj_id": "obj_1",
+            "chart_spec": {"chart_type": "bar", "encodings": {"x": "d", "y": ["cost"]}},
+        }
+        frozen_t2 = {
+            "obj_1": {
+                "frozen_at": (base_ts + timedelta(minutes=1)).isoformat(),
+                "columns": [_serialize_column_meta(col_full)],
+                "rows": [{"cost": 100.0}],
+                "value_labels": {},
+                "row_count": 1,
+                "is_truncated": False,
+                "lane": "green",
+                "sql": "SELECT 1",
+            }
+        }
+        st1_loaded.pending_turn = SessionTurnRecord(
+            turn_index=2,
+            user_question="画消耗图",
+            assistant_answer="已生成消耗图",
+            report_blocks=(blk_t2,),
+            frozen_objects=frozen_t2,
+            created_at=base_ts + timedelta(minutes=1),
+        )
+        await store.save(st1_loaded)
+
+        st1_loaded2 = await store.load("sess_hist_a1")
+        assert st1_loaded2 is not None
+        blk_t3 = {
+            "block_id": "blk_2",
+            "kind": "table",
+            "title": "最新明细表",
+            "obj_id": "obj_1",
+        }
+        frozen_t3 = {
+            "obj_1": {
+                "frozen_at": (base_ts + timedelta(minutes=2)).isoformat(),
+                "columns": [_serialize_column_meta(col_full)],
+                "rows": [{"cost": 250.0}],
+                "value_labels": {"slot": {"2": "Search Top"}},
+                "row_count": 1,
+                "is_truncated": False,
+                "lane": "green",
+                "sql": "SELECT 2",
+            }
+        }
+        st1_loaded2.pending_turn = SessionTurnRecord(
+            turn_index=3,
+            user_question="再出明细表",
+            assistant_answer="已生成明细表",
+            report_blocks=(blk_t3,),
+            frozen_objects=frozen_t3,
+            created_at=base_ts + timedelta(minutes=2),
+        )
+        await store.save(st1_loaded2)
+
+        # Alice session 2: pure text (no reports)
+        st2 = SessionState(
+            session_id="sess_hist_a2",
+            actor="alice",
+            domain_code="investment_analysis",
+            status="completed",
+            version=0,
+            pending_turn=SessionTurnRecord(
+                turn_index=1,
+                user_question="你好纯聊天",
+                assistant_answer="你好",
+                created_at=base_ts + timedelta(minutes=3),
+            ),
+        )
+        await store.save(st2)
+
+        # Bob session: invisible to Alice
+        st_bob = SessionState(
+            session_id="sess_hist_bob",
+            actor="bob",
+            domain_code="investment_analysis",
+            status="completed",
+            version=0,
+            pending_turn=SessionTurnRecord(
+                turn_index=1,
+                user_question="Bob 的报告",
+                assistant_answer="Bob",
+                report_blocks=(
+                    {"block_id": "b1", "kind": "table", "title": "Bob表", "obj_id": "obj_1"},
+                ),
+                frozen_objects={},
+                created_at=base_ts + timedelta(minutes=4),
+            ),
+        )
+        await store.save(st_bob)
+
+        # get_session_detail returns report_blocks & frozen_objects
+        detail = await store.get_session_detail("sess_hist_a1", actor="alice")
+        assert len(detail.turns) == 3
+        assert detail.turns[0].report_blocks == ()
+        assert detail.turns[1].report_blocks[0]["title"] == "7月消耗趋势"
+        assert detail.turns[2].frozen_objects["obj_1"]["rows"] == [{"cost": 250.0}]
+
+        # load_frozen_object returns latest turn's snapshot & enforces actor ownership
+        snap = await store.load_frozen_object("sess_hist_a1", "obj_1", actor="alice")
+        assert snap is not None
+        assert snap["rows"] == [{"cost": 250.0}]
+        assert snap["value_labels"] == {"slot": {"2": "Search Top"}}
+        assert await store.load_frozen_object("sess_hist_a1", "obj_999", actor="alice") is None
+        with pytest.raises(ForbiddenError):
+            await store.load_frozen_object("sess_hist_a1", "obj_1", actor="bob")
+
+        # list_sessions returns only Alice's sessions ordered by updated_at DESC
+        sess_items, sess_total = await store.list_sessions(actor="alice", limit=10, offset=0)
+        assert sess_total >= 2
+        alice_map = {item["session_id"]: item for item in sess_items}
+        assert "sess_hist_bob" not in alice_map
+        assert alice_map["sess_hist_a1"]["turn_count"] == 3
+        assert alice_map["sess_hist_a1"]["has_reports"] is True
+        assert alice_map["sess_hist_a1"]["title"] == "第一轮纯文本查花费"
+        assert alice_map["sess_hist_a2"]["has_reports"] is False
+
+        # list_reports returns Alice's 2 report turns in DESC order (excludes Bob & Turn 1 text)
+        rep_items, rep_total = await store.list_reports(actor="alice", limit=10, offset=0)
+        a1_reports = [r for r in rep_items if r["session_id"] == "sess_hist_a1"]
+        assert rep_total >= 2
+        assert [r["turn_index"] for r in a1_reports] == [3, 2]
+        assert [r["title"] for r in a1_reports] == ["最新明细表", "7月消耗趋势"]
+        assert [r["block_kinds"] for r in a1_reports] == [["table"], ["chart"]]
+        assert all(r["session_id"] != "sess_hist_bob" for r in rep_items)
+
+        # delete_session enforces ownership & cascades cleanly
+        with pytest.raises(ForbiddenError):
+            await store.delete_session("sess_hist_a1", actor="bob")
+        await store.delete_session("sess_hist_a1", actor="alice")
+        assert await store.load("sess_hist_a1") is None
+        with pytest.raises(NotFoundError):
+            await store.delete_session("sess_hist_a1", actor="alice")
+    finally:
+        async with pg_engine.begin() as conn:
+            await conn.execute(delete(agent_sessions).where(agent_sessions.c.session_id.in_(sids)))

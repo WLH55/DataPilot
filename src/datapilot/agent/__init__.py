@@ -1,6 +1,7 @@
 """Pure business-agnostic Agent orchestration kernel, tools, budget, and 0-Token grounding."""
 
 from datapilot.agent.budget import (
+    ACTIVE_OBJECTS_MANIFEST_PREFIX,
     EFFECTIVE_CONTEXT_CAP,
     LEVEL1_PRUNE_RATIO,
     LEVEL2_COMPRESS_RATIO,
@@ -8,6 +9,7 @@ from datapilot.agent.budget import (
     MAX_TOOL_OUTPUT_CHARS,
     MAX_TOOL_PREVIEW_ROWS,
     ROLLING_SUMMARY_PREFIX,
+    build_turn_context_message,
     current_prompt_tokens,
     effective_context_limit,
     estimate_messages_tokens,
@@ -15,7 +17,6 @@ from datapilot.agent.budget import (
     format_active_objects_manifest,
     maybe_compress_context_level2,
     prune_old_tool_outputs,
-    refresh_system_manifest,
     split_messages_for_level2_compression,
     truncate_cell_value,
     truncate_rows_preview,
@@ -51,6 +52,7 @@ from datapilot.agent.runner import (
     reconcile_dangling_tool_calls,
 )
 from datapilot.agent.tools import (
+    RENDER_REPORT_BLOCK_TOOL_DEFINITION,
     TOOL_DEFINITIONS,
     AgentPorts,
     AgentToolExecutor,
@@ -60,6 +62,7 @@ from datapilot.agent.tools import (
 )
 
 __all__ = [
+    "ACTIVE_OBJECTS_MANIFEST_PREFIX",
     "AgentPorts",
     "AgentRunResult",
     "AgentRunner",
@@ -82,12 +85,14 @@ __all__ = [
     "MAX_TOOL_OUTPUT_CHARS",
     "MAX_TOOL_PREVIEW_ROWS",
     "MaterializedDataObject",
+    "RENDER_REPORT_BLOCK_TOOL_DEFINITION",
     "ROLLING_SUMMARY_PREFIX",
     "TOOL_DEFINITIONS",
     "ToolArgumentError",
     "ToolExecutionOutcome",
     "ValidNumberPool",
     "build_system_prompt",
+    "build_turn_context_message",
     "build_valid_number_pool",
     "canonical_tool_signature",
     "check_hard_brakes",
@@ -101,7 +106,6 @@ __all__ = [
     "maybe_compress_context_level2",
     "prune_old_tool_outputs",
     "reconcile_dangling_tool_calls",
-    "refresh_system_manifest",
     "render_deterministic_fallback",
     "render_soft_grounding_appendix",
     "split_messages_for_level2_compression",

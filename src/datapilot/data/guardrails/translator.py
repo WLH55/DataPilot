@@ -10,6 +10,12 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from datapilot.core.contracts import (
+    Additivity,
+    ColumnSemanticRole,
+    ColumnSourceKind,
+    ColumnValueType,
+)
 from datapilot.data.guardrails.models import (
     ColumnDisplayMeta,
     ColumnLineage,
@@ -28,12 +34,82 @@ __all__ = [
     "ResultTranslator",
     "build_empty_result_suggestions",
     "build_freshness_notices",
+    "classify_column_meta",
     "format_cell_display",
     "mask_sensitive_value",
 ]
 
 _HEADER_IMPLICIT_UNITS = frozenset({"ratio_0_1", "percent", "pct", "%", "count", "integer", "int"})
 _STRICT_EMAIL_RE = re.compile(r"^[^@\s]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
+_CURRENCY_SYMBOLS: Mapping[str, str] = {
+    "usd": "$",
+    "cny": "¥",
+    "rmb": "¥",
+    "eur": "€",
+    "gbp": "£",
+    "jpy": "¥",
+}
+_TINYINT_BOOL_RE = re.compile(r"^tinyint\s*\(\s*1\s*\)", re.IGNORECASE)
+_SQL_TYPE_BASE_RE = re.compile(r"^([a-z0-9_]+)", re.IGNORECASE)
+_BOOLEAN_SQL_TYPES = frozenset({"bool", "boolean"})
+_TEMPORAL_SQL_TYPES = frozenset(
+    {"date", "datev2", "datetime", "datetimev2", "timestamp", "timestamptz", "time", "timetz"}
+)
+_NUMERIC_SQL_TYPES = frozenset(
+    {
+        "tinyint",
+        "smallint",
+        "mediumint",
+        "int",
+        "integer",
+        "bigint",
+        "largeint",
+        "hugeint",
+        "int2",
+        "int4",
+        "int8",
+        "float",
+        "float4",
+        "float8",
+        "double",
+        "real",
+        "decimal",
+        "decimalv3",
+        "numeric",
+        "number",
+        "fixed",
+    }
+)
+_CATEGORICAL_SQL_TYPES = frozenset(
+    {
+        "char",
+        "varchar",
+        "text",
+        "tinytext",
+        "mediumtext",
+        "longtext",
+        "string",
+        "enum",
+        "set",
+        "json",
+        "jsonb",
+        "uuid",
+    }
+)
+_TEMPORAL_NAME_EXACT = frozenset(
+    {"date", "dt", "day", "month", "week", "year", "time", "timestamp"}
+)
+_TEMPORAL_NAME_SUFFIXES = (
+    "_date",
+    "_dt",
+    "_time",
+    "_at",
+    "_day",
+    "_month",
+    "_week",
+    "_timestamp",
+)
+_NUMERIC_UNITS = frozenset({*_CURRENCY_SYMBOLS.keys(), *_HEADER_IMPLICIT_UNITS})
 
 
 def mask_sensitive_value(value: Any) -> Any:
@@ -111,6 +187,110 @@ def _lookup_anchor_label(
     return None
 
 
+def _parse_physical_value_type(data_type: str | None) -> ColumnValueType | None:
+    if not data_type:
+        return None
+    cleaned = data_type.strip().casefold()
+    if not cleaned:
+        return None
+    if _TINYINT_BOOL_RE.match(cleaned):
+        return "boolean"
+    match = _SQL_TYPE_BASE_RE.match(cleaned)
+    if match is None:
+        return None
+    base = match.group(1)
+    if base in _BOOLEAN_SQL_TYPES:
+        return "boolean"
+    if base in _TEMPORAL_SQL_TYPES:
+        return "temporal"
+    if base in _NUMERIC_SQL_TYPES:
+        return "numeric"
+    if base in _CATEGORICAL_SQL_TYPES:
+        return "categorical"
+    return None
+
+
+def _is_id_name(name: str | None) -> bool:
+    if not name:
+        return False
+    cf = name.strip().casefold()
+    return cf == "id" or cf.endswith("_id")
+
+
+def _is_temporal_name(name: str | None) -> bool:
+    if not name:
+        return False
+    cf = name.strip().casefold()
+    return cf in _TEMPORAL_NAME_EXACT or cf.endswith(_TEMPORAL_NAME_SUFFIXES)
+
+
+def classify_column_meta(
+    key: str,
+    *,
+    source_kind: ColumnSourceKind,
+    data_type: str | None = None,
+    is_partition_col: bool = False,
+    has_value_anchors: bool = False,
+    rls_dimension: str | None = None,
+    additivity: Additivity | None = None,
+    unit: str | None = None,
+    sample_values: Sequence[Any] = (),
+    column_name: str | None = None,
+) -> tuple[ColumnValueType, ColumnSemanticRole]:
+    """Deterministically derive (value_type, semantic_role) from SQL type and semantic clues."""
+    value_type = _parse_physical_value_type(data_type)
+    if value_type is None:
+        if source_kind == "metric" or additivity is not None:
+            value_type = "numeric"
+        else:
+            first_non_null = next((v for v in sample_values if v is not None), None)
+            if isinstance(first_non_null, bool):
+                value_type = "boolean"
+            elif isinstance(first_non_null, (date, datetime)):
+                value_type = "temporal"
+            elif isinstance(first_non_null, (int, float, Decimal)):
+                value_type = "numeric"
+            elif is_partition_col or _is_temporal_name(column_name) or _is_temporal_name(key):
+                value_type = "temporal"
+            elif isinstance(first_non_null, str):
+                value_type = "categorical"
+            elif unit is not None and unit.strip().casefold() in _NUMERIC_UNITS:
+                value_type = "numeric"
+            else:
+                value_type = "categorical"
+
+    is_id = _is_id_name(key) or _is_id_name(column_name)
+    if value_type == "temporal" or is_partition_col:
+        semantic_role: ColumnSemanticRole = "temporal"
+    elif has_value_anchors:
+        semantic_role = "dimension"
+    elif rls_dimension is not None:
+        semantic_role = "id" if is_id else "dimension"
+    elif source_kind == "metric" or additivity is not None:
+        semantic_role = "measure"
+    elif is_id and additivity is None and unit is None:
+        semantic_role = "id"
+    elif value_type == "numeric":
+        semantic_role = "measure"
+    else:
+        semantic_role = "dimension"
+
+    return value_type, semantic_role
+
+
+def _first_non_null_sample(
+    raw_rows: Sequence[Mapping[str, Any]],
+    key: str,
+    *,
+    scan_limit: int = 100,
+) -> tuple[Any, ...]:
+    for row in raw_rows[:scan_limit]:
+        val = row.get(key)
+        if val is not None:
+            return (val,)
+    return ()
+
+
 def format_cell_display(
     value: Any,
     *,
@@ -141,10 +321,9 @@ def format_cell_display(
             return f"{_format_number_trimmed(pct_val, 2)}%"
         if unit_cf in ("percent", "pct", "%"):
             return f"{_format_number_trimmed(value, 2)}%"
-        if unit_cf == "usd":
-            return _format_currency(value, "$")
-        if unit_cf in ("cny", "rmb"):
-            return _format_currency(value, "¥")
+        currency_symbol = _CURRENCY_SYMBOLS.get(unit_cf)
+        if currency_symbol is not None:
+            return _format_currency(value, currency_symbol)
         if unit_cf in ("count", "integer", "int"):
             return f"{round(value):,}"
         return _format_number_trimmed(value, 2)
@@ -382,7 +561,13 @@ class ResultTranslator:
         derived_names: list[str] = []
 
         for key, lin, is_masked in aligned:
+            samples = _first_non_null_sample(raw_rows, key)
             if lin is None:
+                val_type, sem_role = classify_column_meta(
+                    key,
+                    source_kind="derived",
+                    sample_values=samples,
+                )
                 columns_meta.append(
                     ColumnDisplayMeta(
                         key=key,
@@ -390,6 +575,8 @@ class ResultTranslator:
                         source_kind="derived",
                         lane="yellow",
                         is_masked=is_masked,
+                        value_type=val_type,
+                        semantic_role=sem_role,
                     )
                 )
                 col_anchors[key] = ()
@@ -407,6 +594,13 @@ class ResultTranslator:
             )
             if metric is not None:
                 unit = metric.unit
+                val_type, sem_role = classify_column_meta(
+                    key,
+                    source_kind="metric",
+                    additivity=metric.additivity,
+                    unit=unit,
+                    sample_values=samples,
+                )
                 columns_meta.append(
                     ColumnDisplayMeta(
                         key=key,
@@ -417,6 +611,8 @@ class ResultTranslator:
                         metric_code=metric.code,
                         is_masked=is_masked,
                         additivity=metric.additivity,
+                        value_type=val_type,
+                        semantic_role=sem_role,
                     )
                 )
                 col_anchors[key] = ()
@@ -429,10 +625,28 @@ class ResultTranslator:
                 ref = lin.direct_table_ref
                 col_cf = lin.direct_column_name.casefold()
                 col_asset = context.allowed_columns_by_table.get(ref, {}).get(col_cf)
+                table_asset = context.tables.get(ref)
+                is_partition_col = bool(
+                    table_asset is not None
+                    and table_asset.partition_column is not None
+                    and table_asset.partition_column.casefold() == col_cf
+                )
                 anchors = context.value_anchors_by_col.get((ref, col_cf), ())
                 unit = col_asset.unit if col_asset is not None else None
                 base_name = col_asset.name if col_asset is not None else lin.direct_column_name
                 col_add = col_asset.additivity if col_asset is not None else lin.inferred_additivity
+                val_type, sem_role = classify_column_meta(
+                    key,
+                    source_kind="column",
+                    data_type=col_asset.data_type if col_asset is not None else None,
+                    is_partition_col=is_partition_col,
+                    has_value_anchors=bool(anchors),
+                    rls_dimension=col_asset.rls_dimension if col_asset is not None else None,
+                    additivity=col_add,
+                    unit=unit,
+                    sample_values=samples,
+                    column_name=lin.direct_column_name,
+                )
                 columns_meta.append(
                     ColumnDisplayMeta(
                         key=key,
@@ -445,12 +659,20 @@ class ResultTranslator:
                         is_masked=is_masked,
                         has_value_anchors=bool(anchors),
                         additivity=col_add,
+                        value_type=val_type,
+                        semantic_role=sem_role,
                     )
                 )
                 col_anchors[key] = anchors
                 col_units[key] = unit
             else:
                 # Derived / exploratory expression: allow Chinese names and English acronyms alike
+                val_type, sem_role = classify_column_meta(
+                    key,
+                    source_kind="derived",
+                    additivity=lin.inferred_additivity,
+                    sample_values=samples,
+                )
                 columns_meta.append(
                     ColumnDisplayMeta(
                         key=key,
@@ -459,6 +681,8 @@ class ResultTranslator:
                         lane="yellow",
                         is_masked=is_masked,
                         additivity=lin.inferred_additivity,
+                        value_type=val_type,
+                        semantic_role=sem_role,
                     )
                 )
                 col_anchors[key] = ()

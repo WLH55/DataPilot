@@ -26,6 +26,7 @@ from datapilot.data.guardrails import (
     GuardrailContext,
     ResultTranslator,
     SqlGuardrail,
+    classify_column_meta,
     format_cell_display,
     mask_sensitive_value,
 )
@@ -711,3 +712,113 @@ def test_lazy_top_40_preview_formatting_and_ungrouped_all_null_empty_detection()
     # Real COUNT(*)=5 + SUM=NULL is NOT flagged as empty.
     res_cnt_five = translator.translate(dec_cnt, ctx, [{"row_cnt": 5, "ad_spend": None}])
     assert res_cnt_five.empty_result_suggestions == ()
+
+
+def test_canonical_international_units_and_column_classification_zero_row() -> None:
+    # 1. Canonical English international unit formatting (identical contract with frontend)
+    assert format_cell_display(Decimal("12345.67"), unit="USD") == "$12,345.67"
+    assert format_cell_display(Decimal("-12.5"), unit="usd") == "-$12.50"
+    assert format_cell_display(Decimal("88.5"), unit="CNY") == "¥88.50"
+    assert format_cell_display(Decimal("88.5"), unit="rmb") == "¥88.50"
+    assert format_cell_display(100, unit="EUR") == "€100.00"
+    assert format_cell_display(50.5, unit="GBP") == "£50.50"
+    assert format_cell_display(1000, unit="JPY") == "¥1,000.00"
+    assert format_cell_display(Decimal("44.68"), unit="%") == "44.68%"
+    assert format_cell_display(Decimal("44.68"), unit="percent") == "44.68%"
+    assert format_cell_display(Decimal("44.68"), unit="pct") == "44.68%"
+    assert format_cell_display(Decimal("0.4468"), unit="ratio_0_1") == "44.68%"
+    assert format_cell_display(8900, unit="count") == "8,900"
+    assert format_cell_display(8900, unit="integer") == "8,900"
+    assert format_cell_display(8900, unit="int") == "8,900"
+
+    # 2. Direct classify_column_meta checks across physical types, fallback, and semantic roles
+    assert classify_column_meta(
+        "stat_date", source_kind="column", data_type="DATE", is_partition_col=True
+    ) == ("temporal", "temporal")
+    assert classify_column_meta("is_active", source_kind="column", data_type="TINYINT(1)") == (
+        "boolean",
+        "dimension",
+    )
+    assert classify_column_meta("flag", source_kind="derived", sample_values=(True,)) == (
+        "boolean",
+        "dimension",
+    )
+    assert classify_column_meta(
+        "slot", source_kind="column", data_type="INT", has_value_anchors=True
+    ) == ("numeric", "dimension")
+    assert classify_column_meta(
+        "project_id", source_kind="column", data_type="BIGINT", rls_dimension="project_id"
+    ) == ("numeric", "id")
+    assert classify_column_meta(
+        "country_code", source_kind="column", data_type="VARCHAR(16)", rls_dimension="country"
+    ) == ("categorical", "dimension")
+    assert classify_column_meta("user_id", source_kind="column", data_type="BIGINT") == (
+        "numeric",
+        "id",
+    )
+    assert classify_column_meta("custom_roi", source_kind="derived", additivity="non_additive") == (
+        "numeric",
+        "measure",
+    )
+
+    # 3. ResultTranslator 0-row query derives accurate value_type & semantic_role from data_type
+    domain = DomainAsset(code="viz_zero", name="可视化零行测试", table_refs=[ADS_REF])
+    table = TableAsset(
+        datasource="doris_main",
+        table_fqn="tianji_bi.ads_daily",
+        name="广告日表",
+        category="business",
+        partition_column="stat_date",
+    )
+    cols = [
+        ColumnAsset(table_ref=ADS_REF, column_name="stat_date", name="统计日期", data_type="DATE"),
+        ColumnAsset(
+            table_ref=ADS_REF,
+            column_name="project_id",
+            name="项目ID",
+            data_type="BIGINT",
+            rls_dimension="project_id",
+        ),
+        ColumnAsset(table_ref=ADS_REF, column_name="slot", name="广告位", data_type="INT"),
+        ColumnAsset(
+            table_ref=ADS_REF,
+            column_name="cost",
+            name="花费",
+            data_type="DECIMAL(18,4)",
+            unit="USD",
+            additivity="additive",
+        ),
+    ]
+    anchors = [
+        ValueAnchorAsset(table_ref=ADS_REF, column_name="slot", raw_value="2", label="Search Top")
+    ]
+    pkg = build_release_package(
+        "viz_zero",
+        [
+            AssetRecord(domain),
+            AssetRecord(table),
+            *(AssetRecord(c) for c in cols),
+            *(AssetRecord(a) for a in anchors),
+        ],
+    )
+    ctx = GuardrailContext.from_release_package(
+        pkg, access_scope=AccessScope(rls_filters={"project_id": ("1",)})
+    )
+    guard = SqlGuardrail()
+    dec = guard.validate_and_rewrite(
+        (
+            "SELECT stat_date, project_id, slot, cost "
+            "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26'"
+        ),
+        ctx,
+        dialect="doris",
+    )
+    assert dec.passed
+    res = ResultTranslator().translate(dec, ctx, [])
+    by_key = {c.key: (c.value_type, c.semantic_role) for c in res.columns}
+    assert by_key == {
+        "stat_date": ("temporal", "temporal"),
+        "project_id": ("numeric", "id"),
+        "slot": ("numeric", "dimension"),
+        "cost": ("numeric", "measure"),
+    }

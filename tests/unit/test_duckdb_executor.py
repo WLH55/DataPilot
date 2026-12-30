@@ -448,3 +448,100 @@ async def test_duckdb_watchdog_interrupts_runaway_query_and_truncates_output(
         and "超时" in r_timeout.error_message
         or (r_timeout.error_message is not None and "中断" in r_timeout.error_message)
     )
+
+
+async def test_duckdb_column_value_type_and_semantic_role_3_layers(tmp_path: Path) -> None:
+    store = LocalParquetStore(tmp_path / "pq")
+    now = datetime(2026, 6, 15, 10, 0, tzinfo=UTC)
+    cols_1 = (
+        ColumnDisplayMeta(
+            key="stat_date",
+            display_name="统计日期",
+            source_kind="column",
+            lane="green",
+            value_type="temporal",
+            semantic_role="temporal",
+        ),
+        ColumnDisplayMeta(
+            key="slot",
+            display_name="广告位",
+            source_kind="column",
+            lane="green",
+            has_value_anchors=True,
+            value_type="numeric",
+            semantic_role="dimension",
+        ),
+        ColumnDisplayMeta(
+            key="cost",
+            display_name="花费 (USD)",
+            source_kind="metric",
+            lane="green",
+            unit="USD",
+            additivity="additive",
+            value_type="numeric",
+            semantic_role="measure",
+        ),
+        ColumnDisplayMeta(
+            key="rev",
+            display_name="收入 (USD)",
+            source_kind="metric",
+            lane="green",
+            unit="USD",
+            additivity="additive",
+            value_type="numeric",
+            semantic_role="measure",
+        ),
+    )
+    rows_1 = [
+        {"stat_date": "2026-06-15", "slot": 2, "cost": Decimal("100.00"), "rev": Decimal("150.00")}
+    ]
+    uri = store.write_rows("s_roles", "obj_1", rows_1, cols_1)
+    meta = DataObjectMeta(
+        obj_id="obj_1",
+        sql="SELECT ...",
+        columns=cols_1,
+        row_count=1,
+        parquet_uri=uri,
+        referenced_tables=(T_ADS,),
+        watermark_snapshot={T_ADS: "2026-06-15"},
+        access_scope_hash=SCOPE_HASH,
+        created_at=now,
+        expires_at=now + timedelta(hours=24),
+    )
+
+    executor = DuckDbExecutor()
+    # 0-row filtered result still preserves Layer 1, Layer 2, and Layer 3 types & roles!
+    res = await executor.execute(
+        (
+            "SELECT stat_date, slot, cost, "
+            "rev / NULLIF(cost, 0) AS roi_6, "
+            "rev / NULLIF(cost, 0) AS custom_roi "
+            "FROM obj_1 WHERE cost > 999999"
+        ),
+        session_id="s_roles",
+        available_objects={"obj_1": meta},
+        parquet_store=store,
+        current_access_scope_hash=SCOPE_HASH,
+        current_watermarks={T_ADS: "2026-06-15"},
+        guardrail_context=_make_ctx(),
+        now_utc=now,
+    )
+    assert res.status == "ok", res.error_message
+    assert res.row_count == 0
+    by_key = {c.key: c for c in res.columns}
+    # Layer 1 inherits upstream value_type & semantic_role (encoded slot stays dimension)
+    assert (by_key["stat_date"].value_type, by_key["stat_date"].semantic_role) == (
+        "temporal",
+        "temporal",
+    )
+    assert (by_key["slot"].value_type, by_key["slot"].semantic_role) == ("numeric", "dimension")
+    assert (by_key["cost"].value_type, by_key["cost"].semantic_role) == ("numeric", "measure")
+    # Layer 2 official metric alias -> ("numeric", "measure")
+    assert (by_key["roi_6"].value_type, by_key["roi_6"].semantic_role) == ("numeric", "measure")
+    assert by_key["roi_6"].additivity == "non_additive"
+    # Layer 3 derived division -> ("numeric", "measure", "non_additive")
+    assert (by_key["custom_roi"].value_type, by_key["custom_roi"].semantic_role) == (
+        "numeric",
+        "measure",
+    )
+    assert by_key["custom_roi"].additivity == "non_additive"
