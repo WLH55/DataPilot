@@ -293,3 +293,62 @@ WHERE status = 'incompatible';
 
 - **日常排查速查**：先跑 `EXPLAIN <SQL>`（不真执行）看 `partitions=` 和有没有异常 `VNESTED LOOP JOIN`；如果计划看着正常但实际仍慢，再在测试环境跑 `EXPLAIN ANALYZE <SQL>`（会真跑 SQL）查看每个算子的真实耗时与真实行数。
 
+---
+
+### Q25：什么是「CTE 预聚合（`WITH ... AS`）」？MySQL 8.x 和 Apache Doris 执行 CTE 会不会建临时表存内存/磁盘，查临时表是不是用不了索引？
+
+- **拆开理解**：「CTE」就是 SQL 开头写的 `WITH 临时表 AS (SELECT ...)`，相当于先算好几张干净的中间小表再拼起来；「预聚合」就是**先各自 `GROUP BY` 汇总到同一个颗粒度（1 行对 1 行），再去 `JOIN` 连表**。
+- **经典反例 vs 正例（`gad` 拼 `gnu` 3 倍扇出坑）**：`gad`（广告花费）按 6 维存储，同组同日同国因有 3 个广告网络占 **3 行**；`gnu`（新用户）按 5 维存储只有 **1 行**（假设 `new_users = 100`）。直接裸连会拼出 3 行、每行复制一份 `100`，`SUM(new_users)` 凭空翻倍成 `300`；改成 CTE 预聚合后，先分别把两张表 `GROUP BY` 到相同的 5 个键（1 行对 1 行），再 `LEFT JOIN` 就精确得到真实花费和 `100` 人。
+- **会不会建临时表、能不能用上索引**：
+  - **MySQL 8.2**：带 `GROUP BY` 预聚合的 CTE **确实会被物化成内部临时表**——结果小时放在**内存**（`TempTable` 引擎），超过内存上限（默认 1GB）才会溢出到磁盘。但**并不会因此变慢**：① **索引在 CTE 内部已经先用上了**（分区护栏强制每个事实表 CTE 内自带 `WHERE stat_date BETWEEN ...` 和 `project_id IN (...)`，先把几十万行压成几百/几千行再汇总）；② 外层关联物化临时表时，MySQL 8.0+ 会自动建内存动态索引（`<auto_key0>`）或直接走内存 **Hash Join**，毫秒级完成。
+  - **Apache Doris**：列式 MPP 引擎，CTE 通常不落磁盘建表，而是直接编译为内存流水线算子（Aggregate -> Hash Join），速度更快。
+  - **唯一会炸的情况**：CTE 内漏写日期过滤，把全表几百万行塞进临时表——这正好被 Gate-2.3 分区护栏与 Gate-2.5 `EXPLAIN` 成本拦截兜住。
+
+---
+
+### Q26：`GuardrailContext` 上的 `from_retrieval` / `merge_retrieval` / `merge_expand` 这三个方法分别是什么意思、什么时候调用？
+
+这三个方法定义在 [src/datapilot/data/guardrails/models.py](../src/datapilot/data/guardrails/models.py) 中，管理的是**不可变的「视野白名单（`GuardrailContext`）」**——每当 AI 调用语义检索工具看过新的表或列，代码就用它们把合法表、列、Join 边、指标、水位线与封锁信息**累加合并进去（滚雪球，不覆盖旧内容）**：
+
+1. **`GuardrailContext.from_retrieval(result)`（初始化白名单）**：AI **第 1 次**调 `retrieve_context` 后调用。用本次召回的表、合法列、关联边、指标、水位线、值锚点与漂移封锁表新建初始白名单。
+2. **`ctx.merge_retrieval(result)`（补搜叠加）**：AI **第 2、3 次**换词再次调用 `retrieve_context` 后调用。返回一个包含「旧表 + 新表」的新 `GuardrailContext`（不原地修改旧对象）。
+3. **`ctx.merge_expand(expanded)`（翻书叠加）**：AI 调用 `expand_table("某表")` 展开全量授权列后调用。将该表的合法列、直连边与水位线叠加进白名单，之后 AI 写 SQL 才能合法引用这些新看到的列。
+
+---
+
+### Q27：多环境 `.env` 配置的加载优先级是什么？为什么 `test` 环境要跳过 `.env.local`？
+
+- **统一入口**：仓库所有入口（FastAPI、`uv run datapilot ask`、`python -m datapilot.semantic`、`python -m datapilot.evals` 与 Alembic 迁移）均统一复用纯标准库模块 [src/datapilot/core/env.py](../src/datapilot/core/env.py)，避免“API 读 `.env`、CLI 只读系统环境变量”导致配置分裂；完整变量清单见根目录 [.env.example](../.env.example)。
+- **分层优先级（从低到高，后覆盖前）**：
+  - `dev` / `prod`：`.env` → `.env.<env>` → `.env.local` → `.env.<env>.local` → **系统进程环境变量 `os.environ`（永远最高，Docker/K8s/CI 注入绝不被本地文件覆盖）**。
+  - `test`：`.env` → `.env.test` → `.env.test.local` → `os.environ`——**刻意跳过 `.env.local`**，防止开发者本机在 `.env.local` 里写的临时联调参数污染自动化测试。
+  - 需要完全隔离文件（例如单测验证“缺环境变量必报错”）时，设置 `DATAPILOT_ENV_FILE=none` 即可关闭所有 `.env*` 文件读取。
+- **动态加载与生产防呆**：
+  - [ApiSettings](../src/datapilot/api/settings.py) 通过 `settings_customise_sources` 在**每次实例化时动态解析**当前 `DATAPILOT_ENV` 对应的文件链，避免把 `.env` 路径写死在类导入期。
+  - 当 `DATAPILOT_ENV=prod` 时，若误开启 `DATAPILOT_DEV_ALLOW_ANONYMOUS=true`，启动阶段直接抛出校验错误拦截，杜绝匿名后台上线事故。
+
+---
+
+### Q28：全站 API 为什么采用 `{code, message, data, request_id}` 统一信封，同时保留标准 HTTP 状态码与语义字符串错误码？
+
+- **统一形态**（定义见 [src/datapilot/api/responses.py](../src/datapilot/api/responses.py)）：
+  - **成功（HTTP `200`/`201`）**：`{"code": "OK", "message": "ok", "data": <业务数据>, "request_id": "req_..."}`；
+  - **失败（保留真实 HTTP 状态码 `400/401/404/409/422/500/502/503`）**：`{"code": "NOT_FOUND", "message": "...", "data": null, "issues": [...], "request_id": "req_..."}`；
+  - **全链路追踪**：纯 ASGI 中间件 `RequestIdMiddleware` 为每个请求分配/透传 `X-Request-ID` 响应头，并与响应体 `request_id` 严格一致；纯 ASGI 写法不缓冲响应体，为未来 Spec C 的 SSE 流式推送（`text/event-stream`）留好无痛兼容。
+- **为什么既要统一信封，又要保留真实 HTTP 状态码 + 纯字符串错误码**：
+  1. **前端只需一处解包**：[web/src/lib/api.ts](../web/src/lib/api.ts) 的唯一 `request<T>()` 函数统一校验 `code === "OK"` 并解包 `data`，所有页面无需写重复判断；
+  2. **不破坏标准监控与网关**：Nginx/负载均衡/浏览器 Network 面板仍能靠 `401/422/500/502` 准确统计错误率与告警（不搞“报错也返回 HTTP 200”的反模式）；
+  3. **单一字符串类型更利强类型与排障**：`code` 固定为 `str`（`"OK"` / `"UNAUTHORIZED"` / `"VALIDATION_ERROR"` / `"UPSTREAM_LLM_ERROR"` / `"INTERNAL_ERROR"`），在 `mypy` 与 TypeScript 中零联合类型噪音，看日志无需翻数字码表。
+
+---
+
+### Q29：`@runtime_checkable` 和 `class SessionStore(Protocol)` 是什么语法？和普通继承有什么区别？
+
+- **大白话：像生活里的“三孔插座标准”。**
+  - **`Protocol`（结构化接口协议）**：不写具体实现，只声明“只要你这个类有 `async def load(session_id)` 和 `async def save(state)` 这两个方法，你就合格能插进 `AgentRunner`”。
+  - **和普通继承的区别**：普通继承要求实现类显式写 `class PgSessionStore(BaseSessionStore)`，强绑定父类；`Protocol` 支持**结构化鸭子类型**（只要方法签名对上，`mypy` 静态检查自动认可），让 [src/datapilot/core/contracts.py](../src/datapilot/core/contracts.py) 和 `agent/` 完全零 `sqlalchemy` / 数据库依赖。
+  - **`@runtime_checkable`**：普通的 `Protocol` 仅在写代码阶段给 `mypy` 检查，运行期调用 `isinstance(obj, SessionStore)` 会报错；加上该装饰器后，运行期也能用 `isinstance` 动态校验对象是否实现了对应方法。
+  - **实战价值**：Spec A 注入内存版 `InMemorySessionStore`，未来 Spec B/D 换插 PostgreSQL 版 `PostgresSessionStore` 时，`AgentRunner` 核心循环一行代码都不用改。
+
+
+

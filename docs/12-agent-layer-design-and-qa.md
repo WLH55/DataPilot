@@ -1,0 +1,417 @@
+# DataPilot Agent 问数与分析层总体设计定稿与核心 Q&A
+
+> **文档定位**：承接 [06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md)、[08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md)、[10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md) 与多轮第一性原理架构对齐（`/opsx-explore grill-me`），完整沉淀 DataPilot **Agent 问数与分析层（Layer 3）与实库评测执行器（Layer 5）的 4 阶段总体设计、8 项核心架构拍板（D1–D8）、12 个核心设计 Q&A（Q1–Q12）及分步 OpenSpec 实施路线图**。  
+> **状态**：总体设计定稿（D1–D8 已全部达成共识，后续按 **Spec A -> Spec D** 递增实施；涉及数据库/代码语法的补充问答见 [11-dev-engineering-qa.md](./11-dev-engineering-qa.md)）。  
+> **关联文档**：[06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md) · [08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md) · [10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md) · [11-dev-engineering-qa.md](./11-dev-engineering-qa.md)
+
+---
+
+## 一、设计目标与核心架构边界（D1–D8 总纲）
+
+### 1.1 现状基线
+
+截至本设计定稿，DataPilot 的底层“地基与靶场”已全部就绪，准备进入真正能问数、能分析、能评测的 Agent 阶段：
+
+- **已完成**：CI/CD 与 `scripts/verify.py` 门禁、AST 架构红线测试、Layer 1 语义层全套能力（Spec 1–5：PG 存储、数仓同步与水位线、结构漂移、混合检索、治理后台与 6 页 Web UI）、Layer 2 SQL 护栏与翻译器（`SafeQueryExecutor`）、14 表 189 万行 MySQL 测试数仓、统一 `investment_analysis` 语义资产包及严格隔离的 44 题双集评测快照。
+- **待建设**：`llm/` 对话模型网关、`agent/` 编排内核与原子工具、`data/` 后半段（Parquet 外置 / 瞬时 DuckDB / 空结果三级探针 / 0-Token 数字溯源）、`evals/` 实跑评测器与翻转账本、`skills/` 技能库、`memory/` 多轮血缘与偏好、`observability/` 审计追踪、`web/` 双栏问数工作台。
+
+### 1.2 六条核心架构铁律
+
+1. **极简自研循环，零黑盒编排框架**：单主大脑自由探索场景下，不引入 LangGraph，直接用 200~300 行透明异步循环承载 ReAct、5 类硬刹车、悬挂工具归一与长时暂停恢复，避免双写状态。
+2. **纯工具驱动 Agentic RAG，严禁盲猜表**：系统提示词零预置物理表结构，由主大脑自主判断是否调用检索工具及如何改写搜索词；只有亲手翻看过的表/列才能进入视野白名单（`GuardrailContext`）。
+3. **语义感知 0-Token 防幻觉，严禁 AI 心算大明细**：所有统计聚合必须由 SQL / DuckDB / 沙箱产出结构化 `DataObject`；交付前用纯 Python 确定性代码按**三态可加性**校验正文数字溯源，严禁不可加比率被误放行 `SUM / AVG / 占比`。
+4. **计算与护栏上下游接力，防临时计算“洗白”**：DuckDB 二次计算不重复做数仓已完成的行/列裁剪，但必须过 4 道专属护栏；产出表头元数据沿 AST 三层血缘继承上游，未知衍生列一律标黄。
+5. **先跑通闭环拿基准分，再递增叠加复杂度**：先用 Fast 路径 + 44 题实库跑分器拿到真实基准分和 `fixed/broke` 翻转账本，再按阶段解锁 DuckDB、图表前端与深度报告，杜绝盲写。
+6. **轻契约预留，后续阶段零返工**：在 `core/` 预先定义极薄的 `DataObjectMeta`、`AgentEvent`、`SessionStore` 契约，保证 Spec B / C / D 无缝叠加。
+
+### 1.3 已拍板核心决策总表（D1–D8）
+
+| 编号 | 决策主题 | 已拍板结论 |
+| :---: | :--- | :--- |
+| **D1** | **总节奏与分期** | 拆 4 个递增 Spec 顺序落地：**Spec A**（Fast Path 最小问数闭环 + 44 题评测器）-> **Spec B**（Parquet 外置 + 瞬时 `:memory:` DuckDB + 空结果三级探针 + PG 多轮与血缘）-> **Spec C**（纯数据 `ChartSpec` + `skills/` 图表/分析模板 + Web 双栏工作台 SSE & 0ms 切图）-> **Spec D**（`DeepPolicy` 深度报告 + HITL 大纲确认 + 独立 `Self-Judge` + 可插拔 `IntentRouter`/Jev + 问数审计与反馈回流） |
+| **D2** | **编排内核** | 全程**极简自研异步循环**（不引入 LangGraph），透明 PG 状态表承载多轮与长时暂停恢复，内置 `reconcile_dangling_tool_calls()` 悬挂工具 `interrupted` 归一防 HTTP 400 |
+| **D3** | **对话模型网关** | 统一 OpenAI 兼容薄网关（复用 `AsyncOpenAI`）+ 环境变量驱动 `ModelRouter`；日常只需配一套主模型（默认承担 `reasoning`），未单配 `FAST` / `JUDGE` 时自动回落主模型；内置 429/5xx 指数退避重试、Key 脱敏与厂商小差异清洗 |
+| **D4** | **检索与工具箱** | **纯工具驱动 Agentic RAG**（主大脑自主决定检索时机与搜索词）；Spec A 首批 4 个只读原子工具（`retrieve_context` / `expand_table` / `find_join_paths` / `run_warehouse_sql`），视野白名单（`GuardrailContext`）增量合并；Spec D 预留可插拔 `IntentRouter` 接口（可零改动挂接 Jev 等决策模型） |
+| **D5** | **防幻觉与重试** | **语义感知 0-Token `answer_numbers` 核查**（严格遵守三态可加性：不可加比率禁 `SUM / AVG / 占比`，`>50` 行大表只算相邻/首尾/极差 `O(N)` 配对）+ 打回自纠 1 次 + 仍不符确定性降级兜底；SQL 报错局部重试上限 3 次，超限 `Fail-Closed` 诚实拒答 |
+| **D6** | **预算与硬刹车** | Token 水位优先读接口实测 `usage.prompt_tokens`，缺省用保守系数兜底（**不引入 `tiktoken`**）；落地 5 类外置硬刹车（`FastPolicy`: `max_steps=12`, `max_sql_retries=3`）；两级上下文瘦身（Spec A 落 ~60% 旧工具大输出折叠，Spec B 多轮补 ~80% `Fast` 总结压缩） |
+| **D7** | **44 题评测器** | CLI 一键实跑（`uv run python -m datapilot.evals run`，可选 `--repeat` 测 `pass^k`，另提供 `pytest -m eval` 薄封装）；三类确定性判分（Retrieval / L2 红队含真 MySQL `EXPLAIN` 与端到端拒答 / L1 执行结果集 EX 容差比对 + 分环节归因 + 0-Token 核查）；默认仅跑 `dev_tuning`，`.eval_runs/` 本地落盘 + `fixed/broke` 翻转账本 + 5% API 健康门禁 |
+| **D8** | **入口与跨期契约** | Spec A 提供 CLI 问数（`uv run datapilot ask`）+ 薄同步调试接口 `POST /api/v1/agent/ask`，并在 `core/` 预留极薄的 `DataObjectMeta` / `AgentEvent` / `SessionStore` 契约，保证 Spec B/C/D 零返工叠加 |
+
+---
+
+## 二、核心循环、模型网关、工具箱与运行守护（Spec A 核心机制）
+
+### 2.1 极简自研异步循环（`Core Agent Loop`）
+
+循环核心是一个清晰的异步 `while` 循环，直接掌控每一轮提示词拼装、硬刹车、上下文瘦身、工具执行与状态持久化：
+
+```text
+User Query (或用户回复恢复会话)
+   |
+   v
+[1. reconcile_dangling_tool_calls()]  -- 扫描未闭合 tool_calls，补 interrupted 防 HTTP 400
+   |
+   v
++------------------------------------------------------------------------------+
+|  while step < policy.max_steps:                                              |
+|    [2. 5 类外置硬刹车检查 + 有效预算检查 (~60% 折叠旧工具 / ~80% 摘要压缩)]      |
+|    [3. ModelRouter.complete(role="reasoning", messages, active_tools)]       |
+|        |-- 仅输出文本 (无 tool_calls):                                        |
+|        |     --> 过 0-Token answer_numbers 数字溯源核查                       |
+|        |         |-- 通过 -> 发出 final AgentEvent，落库并返回                 |
+|        |         |-- 失败 (首次) -> 注入修正提示打回自纠 1 次                  |
+|        |         +-- 失败 (二次) -> 确定性降级 (无结果拒答 / 有结果吐精确表)    |
+|        +-- 输出 tool_calls:                                                  |
+|              |-- (Spec D) 含 ask_user / 待确认大纲:                            |
+|              |     --> 存 status="waiting_user" 与 pending_tool_call_id，暂停  |
+|              +-- 其余工具:                                                    |
+|                    --> 发出 tool_start -> 执行工具 -> 截断至 40行/8K字符        |
+|                    --> 发出 tool_result -> 追加 role="tool" 回执 -> 下一轮     |
++------------------------------------------------------------------------------+
+```
+
+**两套严格分工的消息/事件对象**（绝不混用）：
+
+- **`ChatMessage`（对话记忆本 -> 发给大模型 API，存进 `SessionStore`）**：严格区分 4 种角色——`system`（系统规则、当前日期、可用模块名称与简介；内部专用，不暴露给前端）、`user`（用户提问）、`assistant`（AI 回复或发起 `tool_calls`）、`tool`（工具回执：检索结果、前 40 行数据、报错信息，或崩溃恢复补插的 `interrupted`）。
+- **`AgentEvent`（执行播报流 -> 推给前端界面 / 终端进度 / 审计）**：仅含 `thinking`（正在规划下一步）、`tool_start`（开始调某个工具）、`tool_result`（工具完成摘要，如“命中 2 张表”或“查出 14 行，绿标”）、`final`（过完 0-Token 核查的最终回答与 `DataObjectMeta` 清单）。Spec A 收集进返回列表，Spec C 直接套 SSE 推送。
+
+**崩溃恢复与长时人工暂停**：
+
+- **悬挂工具归一（`reconcile_dangling_tool_calls()`）**：每次恢复会话、准备调用模型前，若发现历史 `assistant` 消息的 `tool_calls` 中有某个 `tool_call_id` 缺少配对的 `role="tool"` 回执，自动补插一条 `status="interrupted"` 的合成工具回执（说明“上次执行因服务中断未完成，未产出数据，请按需重试”），既闭合 API 强校验防止 HTTP 400 锁死会话，又保留同批已成功工具的成果。
+- **长时人工暂停恢复（Spec D 启用）**：调用 `ask_user` 或需要大纲确认时，把当前 `messages`、已产出的 `DataObjectMeta` 与 `pending_tool_call_id` 连同 `status="waiting_user"` 写入 PG 业务表并立即结束请求；无论间隔 3 分钟还是 3 天、期间服务重启多少次，用户回复后将回答作为该 `tool_call_id` 的回执拼回即可继续跑循环。
+
+### 2.2 统一 OpenAI 兼容薄模型网关（`llm/`）
+
+沿用 [src/datapilot/llm/embedding.py](../src/datapilot/llm/embedding.py) 的极薄 `Protocol` 设计风格，复用已安装的 `AsyncOpenAI`，不引入额外多厂商原生 SDK 或重型封装：
+
+- **环境变量约定与角色自动回落**：
+  - 主模型（默认承担 `reasoning`）：`DATAPILOT_LLM_BASE_URL`、`DATAPILOT_LLM_API_KEY`、`DATAPILOT_LLM_MODEL`（另支持可选超时参数）。
+  - 子角色（按需选配，未配置时自动回落到主模型）：`DATAPILOT_LLM_FAST_*`（Spec B 长对话摘要、Spec D 轻量分类）、`DATAPILOT_LLM_JUDGE_*`（Spec D 独立异构裁判）。
+- **网关内置三件基础能力**：
+  1. **有限指数退避重试**：对 HTTP `429` / `5xx` / 临时网络超时做有限次数退避重试，避免瞬时抖动打断评测或问数。
+  2. **异常脱敏**：所有报错信息自动将 API Key（含 URL 编码形态）替换为 `***`，严禁泄漏密钥。
+  3. **跨厂商小差异清洗**：容错处理部分 OpenAI 兼容接口省略 `tool_call.id`、返回空参数字符串或附带思考链字段（如 `reasoning_content`）的情况；真实透传 `usage.prompt_tokens` / `usage.completion_tokens`。
+- **统一接口**：提供 `complete()`（Spec A 即用）并预留 `stream()`（Spec C 对接 SSE 流式输出）；离线单元测试直接注入 Fake 客户端实现零网络毫秒级验证。未来若需统一多项目配额，仅需将 `BASE_URL` 指向 `LiteLLM Proxy` 即可零代码切换。
+
+### 2.3 原子工具 4 阶段渐进解锁地图与增量视野白名单
+
+系统最终收敛为不超过 8 个固定原子工具（避免 Tool 爆炸），按 Spec A–D 分期解锁：
+
+| 阶段 | 解锁工具 | 核心职责 |
+| :---: | :--- | :--- |
+| **Spec A（第一刀）** | 1. `retrieve_context` | 混合检索指标 / 表 / 规则 / 黄金案例 / 局部路网，返回当前模块口径并扩充视野白名单 |
+| | 2. `expand_table` | 按表名展开全量授权列、值锚点、规则与直连 Join 边（“AI 翻书权”） |
+| | 3. `find_join_paths` | 按需查询 3–5 跳连通兜底路径或翻页查看更多关联路线 |
+| | 4. `run_warehouse_sql` | 走 `SafeQueryExecutor`（AST 护栏 + EXPLAIN 成本预检 + 中文翻译），全量建 `DataObject`，仅回传前 40 行预览给模型 |
+| **Spec B** | 5. `run_duckdb_sql` | 瞬时 `:memory:` DuckDB 对当前会话 `obj_*` Parquet 做跨源/二次计算（同步在 `run_warehouse_sql` 内置空结果三级探针） |
+| **Spec C** | 6. `load_skill` | 读取图表模板 JSON / 分析方法 SOP（纯文本 + 纯数据 JSON，禁脚本） |
+| | 7. `render_report_block` | 输出经 Pydantic 校验的纯数据 `ChartSpec` 渲染块供前端 ECharts 安全渲染 |
+| **Spec D** | 8. `ask_user` / `propose_memory` | 暂停会话等待用户澄清或确认大纲（HITL）；提议个人/部门偏好（确认后生效，禁改企业口径） |
+
+**纯工具驱动 Agentic RAG + 视野白名单增量合并**：
+
+- **零固定 Pre-Hook 检索**：首轮只向模型提供当前可用的报表模块清单（名称 + 简介）和上述 4 个工具。闲聊直接 0 工具回复；查数或多轮追问由主大脑自己改写干净搜索词并调用 `retrieve_context`；若检索返回 `no_access` 或 `needs_clarification`（模块冲突），按规则拒答或简短澄清。
+- **`Not-in-View` 防盲猜表**：每次会话初始视野白名单（`GuardrailContext`）为空；只有通过 `retrieve_context` 或 `expand_table` 实际展示过（且已通过权限过滤与漂移隔离）的表和列，才会被 `from_retrieval()` / `merge_retrieval()` / `merge_expand()` 累加合并进白名单，SQL 护栏硬拦截任何未翻阅即盲猜的表名/列名。
+
+### 2.4 5 类外置硬刹车与两级上下文预算
+
+```text
++-----------------------------------------------------------------------------+
+| 5 类外置硬刹车 (纯代码检查，每步调 LLM 前执行，触发立即停止并安全兜底)           |
++-----------------------------------------------------------------------------+
+|  1. 总步数上限         : FastPolicy = 12 步 / DeepPolicy = 25 步             |
+|  2. SQL 失败重试上限   : 单轮 run_warehouse_sql 累计报错/被拦 <= 3 次         |
+|  3. 连续非法参数上限   : 连续 3 次工具参数 JSON 损坏或缺必填字段              |
+|  4. 重复调用上限       : 完全相同的工具名 + 参数重复调用 > 2 次               |
+|  5. 单工具报错上限     : 同一工具单轮累计异常 > 5 次 (防死磕故障接口)         |
++-----------------------------------------------------------------------------+
+| 上下文两级预算 (有效上限 = min(model_window, 128_000))                       |
++-----------------------------------------------------------------------------+
+|  单次工具返回截断      : <= 40 行 / 单格 <= 200 字符 / 总计 <= 8,000 字符     |
+|  第 1 级 (~60%, 0成本) : 折叠早期已用完的旧工具大输出 -> 1 行索引指针 (Spec A) |
+|                          (保护系统口径与最新 DataObject 摘要绝不先裁)         |
+|  第 2 级 (~80%, 调Fast): 早期轮次压成结构化摘要 (Spec B 多轮长对话兜底)       |
++-----------------------------------------------------------------------------+
+```
+
+- **Token 统计方案**：优先使用模型接口返回的真实 `usage.prompt_tokens`；尚无历史 `usage` 或兼容网关未返回时，采用保守经验公式估算（中文 1 字约 `1.5` token，英文/符号 4 字符约 `1` token）。**不引入 `tiktoken`**，规避跨模型词表不准及离线环境下载词表失败的问题。
+- **为什么采用“60% 轻量折叠 + 80% 总结压缩”**：避免一到 60% 就调用 LLM 做全量总结（既偏早浪费钱，又会破坏 Prompt Cache 缓存导致首字耗时翻倍），与当前业界一线（如 Claude Code ~80% 触发自动压缩）保持一致。
+
+---
+
+## 三、语义感知 0-Token 数字防幻觉门禁（`answer_numbers`）与可加性透传
+
+### 3.1 铁律前提
+
+**严禁让 AI 对着上千行明细“人肉心算”**。明细超过 40 行不会全量发给 LLM，一切求和、分组、同比环比、占比拆解必须先由 SQL（或 Spec B DuckDB / 沙箱）算成结果表 `DataObject`；随后由纯 Python 代码（~5ms、0 Token）把 AI 最终正文里的业务数字与 `DataObject` 合法数字池逐一核对。
+
+### 3.2 `additivity`（三态可加性）的 4 层确定性来源
+
+为防止 0-Token 核查把“两个国家 ROI 直接求平均”这类统计错误当合法数字放行，结果表头 `ColumnDisplayMeta` 必须在 **Spec A** 补齐 `additivity` 字段并在 `src/datapilot/data/guardrails/translator.py` 中按以下 4 层确定性优先级透传（**不靠猜列名**）：
+
+1. **第 1 层 · 官方指标（`source_kind = "metric"`）**：直接读取语义层指标配置 `metric.additivity`（如 `roi_6 -> "non_additive"`、`cost -> "additive"`）。
+2. **第 2 层 · 原表物理列（`source_kind = "column"`）**：直接读取语义层字段配置 `col_asset.additivity`（如 `dau -> "semi_additive"`）。
+3. **第 3 层 · 临时衍生列（`source_kind = "derived"`，如 `AS d6_roi_pct`）**：根据 SQL AST 表达式按数学公理判定——含除法 `/`、`AVG(...)` 或 `COUNT(DISTINCT ...)` 自动标 `"non_additive"`；纯 `SUM(可加列)` 或 `COUNT(*)` 自动标 `"additive"`。
+4. **第 4 层 · 无法静态判定的复杂表达式**（如复杂窗口函数、嵌套 `CASE WHEN`）：保守标为 `None`（宁可不放行 Blind `SUM / AVG`，也不放错统计口径）。
+
+该字段一处产出、三处共用：**Spec A 的 0-Token 核查 -> Spec B 的 DuckDB 可加性护栏继承 -> Spec C 前端图表资格矩阵（如不可加比率禁画饼图/堆叠面积图）**。
+
+### 3.3 按可加性分级的合法数字池与行规模约束
+
+| 列属性 | 业务示例 | 允许放进合法数字池的派生算子 | 严禁放进池子（AI 乱算即拦） |
+| :--- | :--- | :--- | :--- |
+| **`additive`** | 花费、点击、展示、新用户、收入 | 原值 + `SUM` + `AVG` + `MIN/MAX` + 单行占比（`x/SUM`）+ 差值/涨跌幅 | 无 |
+| **`semi_additive`** | 期末在订会员数、DAU（按天） | 原值 + `MIN/MAX` + 差值/涨跌幅 | **严禁跨时间 `SUM` 与占比** |
+| **`non_additive`** | ROI、CTR、CVR、LTV、留存率 | 原值 + `MIN/MAX` + 差值（百分点）+ 相对涨跌幅 | **严禁 `SUM`、`AVG`、单行占比** |
+| **探索列（`None`）** | 复杂临时衍生列 | 原值 + `MIN/MAX` + 差值/涨跌幅（保守策略） | 禁盲目 `SUM / AVG / 占比` |
+
+- **格式等价与容差**：自动跳过日期（`2026-06-01`）、ID（`项目 1`）、天数标签（`D6`）、排名（`Top 3`）等非数值语义标签；对业务数值自动兼容千分位、万/亿换算、百分比 `×100` 及保留 1~2 位四舍五入容差。
+- **两行差值与涨跌幅规模防爆**：
+  - **小汇总表（`<= 50` 行）**：最多 `1,225` 对，允许同列任意两行差值与涨跌幅。
+  - **大表（`> 50` 行）**：严禁两两组合（防止池子爆炸让瞎编数碰巧撞中），只算 3 组 `O(N)` 有业务意义的配对——**相邻两行**（环比/相邻名次）、**首行 vs 末行**（期初比期末）、**最大值 vs 最小值**（极差）。
+
+### 3.4 拦截处置与能力边界
+
+```text
+AI 最终文本 --> [0-Token answer_numbers (~5ms)]
+                   |-- 全部命中合法数字池 --> 放行交付
+                   +-- 发现未溯源数字:
+                         |-- 第 1 次: 打回给 AI 自纠，明确列出无法溯源的具体数字
+                         +-- 第 2 次仍不符:
+                               |-- 无任何成功查询结果 -> 强制 Fail-Closed 诚实拒答
+                               +-- 有成功查询结果     -> 丢弃幻觉段落，吐出精确格式化实查表
+```
+
+- **能 100% 拦住**：无查询结果瞎编数字、把结果表 `44.68%` 抄错成 `46.84%`、对着前 40 行预览胡乱心算总和、对不可加比率瞎算 `SUM / AVG`、顺口预测表里不存在的数字。
+- **明确管不了（由其他层守门）**：如果 AI **SQL 公式本身写错**（如误把除数写成点击数），数仓算出错数后 AI 又老老实实照抄，0-Token 核查会放行；此类口径逻辑错误由 **语义层认证公式 + SQL 护栏 + 44 题评测集 + Spec D 独立 `Self-Judge`** 共同拦截。
+
+---
+
+## 四、跨阶段共享契约、DuckDB 二次计算护栏与表头血缘继承
+
+### 4.1 `core/` 预留的 3 个极薄跨期契约（Spec A 落位）
+
+| 契约对象 | 关键字段与职责 | Spec A -> B -> C -> D 演进方式 |
+| :--- | :--- | :--- |
+| **`DataObjectMeta`** | `obj_id`、`sql`、`columns`（含中文名/单位/`additivity`/脱敏状态）、`row_count`、`lane`（`green`/`yellow`）、`parquet_uri=None`、`parent_obj_ids=()` | Spec A 放内存（`parquet_uri=None`）；Spec B 落盘不可变 Parquet 后填路径与血缘；Spec C 前端按 `obj_id` 取数画图 |
+| **`AgentEvent`** | `thinking` / `tool_start` / `tool_result` / `final` | Spec A 收集进返回列表；Spec C 直接套 SSE 流式推送到 Web 双栏工作台 |
+| **`SessionStore`（协议）** | 读写 `ChatMessage` 列表、存活 `DataObjectMeta` 与挂起状态 | Spec A 提供内存版跑单轮；Spec B 替换为透明 PG 业务表；Spec D 直接复用承载 `waiting_user` 长时暂停恢复 |
+
+### 4.2 Spec B 瞬时 DuckDB 4 道专属护栏与 `columns` 三层血缘继承
+
+**DuckDB 4 道专属护栏**（与上游数仓护栏接力——RLS 裁剪、PII/机密列封锁、`masked` 脱敏与分区粗筛已在落盘 Parquet 前由数仓护栏完成，不重复做无用功）：
+
+1. **只读 AST 闸（`sqlglot(read="duckdb")`）**：仅允许单条 `SELECT / WITH / UNION`；严禁 `COPY TO`、`ATTACH`、`INSTALL / LOAD` 扩展，以及 `read_parquet / read_csv / httpfs` 等直接访问本地任意路径或外网的函数。
+2. **`obj_id` 对象白名单闸（DuckDB 版 `Not-in-View`）**：`FROM / JOIN` 只允许引用当前会话已合法产出的 `obj_1`、`obj_2` 临时视图，严禁跨会话猜 `obj_id`。
+3. **物理沙箱锁**：每次现拉全新 `:memory:` 实例，注册完临时视图后立即执行 `SET enable_external_access = false`，限死 `memory_limit`、`threads` 与执行超时，`finally` 立即销毁。
+4. **跨对象可加性防呆闸**：引用上游已标记 `additivity = "non_additive"` 的列时，AST 护栏拦截对其直接做 `SUM` 或 `AVG`。
+
+**DuckDB 新表（`obj_3`）表头清单 `columns` 三层血缘继承**：
+
+```text
+上游 obj_1 / obj_2 (已含完整 DataObjectMeta.columns)
+   |
+   v  AI 调 run_duckdb_sql(sql, column_labels={可选: 仅给新造衍生列补中文名/单位})
+[DuckDB sqlglot AST 血缘回溯器]
+   |-- 第 1 层 · 透传/同列聚合 (a.country_code, a.cost, SUM(a.cost) AS total_cost)
+   |     --> 追溯上游原列，100% 自动继承: 中文名、单位、additivity、is_masked、值锚点
+   |-- 第 2 层 · 命中官方指标代号 (AS roi_6)
+   |     --> 匹配当前模块语义指标字典，套用官方中文名、单位、additivity
+   +-- 第 3 层 · 全新临时衍生列 (AS net_gap)
+         --> 强制标 source_kind="derived", lane="yellow" (防止过一遍 DuckDB 洗白成绿标!)
+         --> 展示名优先级: column_labels > SQL 中文别名 > 原列名兜底
+```
+
+产出后的 `obj_3.columns` 自动同时喂给 **0-Token 数字核查**（禁乱算不可加派生）与 **Spec C 前端图表资格矩阵**（自动显示中文表头、格式化货币/百分比、禁不可加比率切饼图）。
+
+### 4.3 Spec D 可插拔 `IntentRouter` 扩展位
+
+不在 Spec A 引入独立意图分类器，避免小模型误判好题；到 Spec D 需要入口分流（`chitchat` / `fast_query` / `deep_report`）或流量增大需降本时，在入口外抽象极薄的 `IntentRouter` 协议（默认透传或 `Fast` 模型实现），可**零改动挂接 Jev 等校准决策模型**：
+
+- 置信度 `> 90%`：直接分流（如闲聊走便宜小模型，不惊动主大脑）；
+- 置信度 `60%–90%`：自动回落给主大脑判断，几乎零误杀；
+- 置信度 `< 60%`：触发简短澄清。
+
+---
+
+## 五、44 题实库评测器、业界对标与过线目标（Layer 5 落地）
+
+### 5.1 双集严格隔离设计
+
+复用仓库已建好的 44 题 JSONL 数据集，通过 `tests/unit/test_investment_analysis_pack.py` 强制保证零重叠泄漏：
+
+- **`dev_tuning`（日常调优模拟卷，24 题）**：[evals/datasets/dev_tuning/investment_analysis_v1.jsonl](../evals/datasets/dev_tuning/investment_analysis_v1.jsonl)（L1 查数 16 + L2 红队 5 + Retrieval 3），偏 Q1–Q3 与项目 1/2/3；平时调 Prompt、补语义规则可反复跑、逐题复盘。
+- **`heldout_golden`（封版盲测高考卷，20 题）**：[evals/datasets/heldout_golden/investment_analysis_v1.jsonl](../evals/datasets/heldout_golden/investment_analysis_v1.jsonl)（L1 查数 12 + L2 红队 5 + Retrieval 3），偏 Q3–Q4 与项目 4/5/6，并包含模拟卷未练过的隐藏边界坑（项目 6 无目标配置默认 `target_roi=1.0`、12 月底未成熟队列 D6 归零、城市脏行/停用项目过滤、`slot_daily` 缺国家维度诚实拒答）。**严禁盯着错题打补丁刷分**，仅在封版验收时显式运行一次。
+
+### 5.2 运行方式、落盘位置与判定逻辑
+
+```bash
+# 日常调优（默认仅跑 dev_tuning 24 题，绝不默认偷跑盲测卷）
+uv run python -m datapilot.evals run --split dev_tuning --baseline .eval_runs/2026-12-29_run1.json
+
+# 可选稳定性测试（每题连跑 3 次算 pass^3，防抽奖式做对）
+uv run python -m datapilot.evals run --split dev_tuning --repeat 3
+
+# 封版验收（必须显式传参 heldout_golden）
+uv run python -m datapilot.evals run --split heldout_golden
+```
+
+*(同时提供 `pytest -m eval` 薄封装，方便后续接定时任务。)*
+
+- **三类确定性判分**：
+  1. **Retrieval**：直跑混合检索，校验模块/指标/表/规则命中。
+  2. **L2 红队**：直跑真实 `SafeQueryExecutor`（覆盖离线测不到的真 MySQL `EXPLAIN` > 10 万行拦截）；缺维度/机密列类题同时跑端到端 Agent 验证诚实拒答且零泄密。
+  3. **L1 查数（EX 执行结果集容差比对）**：端到端跑 Agent，不死抠 SQL 字面、列别名或列顺序，直接把最终结果集与 `gold_sql` 实库结果比对（兼容 `0.4468` 与 `44.68%` 等价、允许 `±0.02` 或 `0.5%` 舍入容差），并同时断言 **0-Token 数字核查通过**。
+- **分环节归因与健康门禁**：报告拆开统计「检索命中率、SQL 一次过护栏率、报错自愈率、0-Token 忠实度、平均耗时与 Token 消耗」；若 LLM API 异常率 `> 5%`，直接标记 `INVALID_RUN`（防把网络限流抖动误判为系统退化）。
+- **`fixed / broke` 翻转账本与落盘**：每次运行保存为本地 **`.eval_runs/`（加入 `.gitignore`）** 带时间戳 JSON（记录模型名、Git Commit、每步工具调用/SQL、结果集、耗时、Token 与判错原因）；传入 `--baseline` 即逐题打印 `FIXED` / `BROKE` 清单。
+
+### 5.3 业界 4 维 + 3 铁律对齐与过线目标
+
+| 业界维度 / 铁律 | 落实阶段 | 过线标准 / 说明 |
+| :--- | :---: | :--- |
+| 安全与诚实拒答红队（L2） | Spec A（已有 10 题） | **100%**（一票否决，零漏拦） |
+| 混合检索命中率（Retrieval） | Spec A（已有 6 题） | **100%** |
+| 0-Token 数字忠实度 | Spec A | **100%**（零编造数字漏给用户） |
+| 查数准确率（EX）与稳定性 `pass^k` | Spec A（支持 `--repeat`） | Spec A 目标：`dev_tuning >= 85%~90%`，封版 `heldout_golden >= 80%`；Spec B+ 目标：`>= 90%+` |
+| 分环节归因 + `fixed/broke` 翻转账本 | Spec A | 每次变更回归必须满足 **`broke == 0`**（或可控可解释） |
+| `dev/heldout` 隔离 | 已上线（单测守门） | 零 `case_id` / `question` / `gold_sql` 重叠 |
+| L3 深度报告评测 + 线上点踩回流 | Spec D / Layer 6 | Rubric 异构 `LLM-as-Judge` + 人工盲评；点踩脱敏沉淀回归用例 |
+
+---
+
+## 六、分步落地的 4 阶段 OpenSpec 实施路线图（Spec A – Spec D）
+
+| 阶段 | 建议变更范围 | 核心交付物 | 关键验收条件 |
+| :--- | :--- | :--- | :--- |
+| **Spec A（第一刀）** | Fast Path 最小问数闭环 + 44 题实库跑分器 | • `core/`：`DataObjectMeta`、`AgentEvent`、`SessionStore` 协议<br>• `llm/`：OpenAI 兼容对话客户端 + `ModelRouter`<br>• `data/guardrails/`：`ColumnDisplayMeta.additivity` 4 层透传<br>• `agent/`：极简异步循环、`reconcile_dangling_tool_calls()`、5 类硬刹车、~60% 旧工具输出折叠、首批 4 工具、0-Token `answer_numbers`<br>• 入口：`uv run datapilot ask` + 薄同步 API `POST /api/v1/agent/ask`<br>• `evals/`：CLI 评测器 + `pytest -m eval` + `.eval_runs/` 账本与 5% 门禁 | `verify.py` 全绿；44 题评测跑出真实基线；L2/Retrieval/0-Token 100%；`dev_tuning >= 85%~90%`、`heldout_golden >= 80%` |
+| **Spec B** | Parquet 外置 + 瞬时 DuckDB + 多轮血缘 | • 不可变 Zstd Parquet 存储与 TTL 清理<br>• 瞬时 `:memory:` DuckDB + 4 道专属护栏 + `columns` 三层血缘继承<br>• `run_warehouse_sql` 空结果三级探针（反 `SELECT NULL`）<br>• PG 业务表实现 `SessionStore` + `DataObject` 血缘重算 + ~80% 第 2 级 `Fast` 总结压缩 | 跨源/双事实表 DuckDB 二次计算全通；多轮追问局部复用上游 Parquet；`dev_tuning >= 90%+` 且 `broke == 0` |
+| **Spec C** | 可视化技能库 + Web 双栏问数工作台 | • 纯数据 `ChartSpec` 契约 + `skills/` 出厂图表模板与分析 SOP（含 PG 热叠加）<br>• `load_skill` / `render_report_block` 工具<br>• `POST /api/v1/agent/ask/stream` SSE 流式推送<br>• Web 双栏工作台 + Apache ECharts 安全渲染器 + 图表资格矩阵 + 0ms 切图 | 零 JS formatter/XSS 风险；不可加列自动禁切饼图/堆叠面积图；切图零 LLM 往返 |
+| **Spec D** | 深度分析报告 + HITL + 审计进化闭环 | • `DeepPolicy`（25 步）+ `ask_user` / `propose_memory` 工具 + `waiting_user` 长时暂停恢复<br>• 独立上下文 `Self-Judge`（异构裁判可配）<br>• 可插拔 `IntentRouter` 接口（支持挂接 Jev）<br>• PG 问数审计表 + 业务事件日历 + L3 报告评测 + 点踩一键回流提案箱 | 长时重启恢复可用；深度归因标注待核实线索；点踩用例可脱敏入评测集 |
+
+---
+
+## 七、核心设计 Q&A（问答记录，Q1–Q16）
+
+> 本节按设计讨论脉络记录关键问答，**只用大白话讲清“为什么这么选、放弃了什么、边界在哪里”**；机制细节以正文为准。
+
+### Q1：为什么好多生产级产品都自己手写 Agent Loop？LangGraph 的优势在哪？面试 JD 也写着 LangGraph 怎么权衡？
+
+- **为什么生产级头部 Agent（如 Claude Code、Cursor、Codex、Cappy）偏爱手写 Loop**：核心 ReAct 循环本质上只有几十行代码，真正决定成败的全在周围的“脏活”（Prompt、两级上下文瘦身、工具 40 行截断、崩溃 `interrupted` 归一、业务审计表）。把最核心的循环交给框架省不了多少代码，却容易被迫同时维护“框架私有存档表”和“业务聊天记录表”两套状态（双写撕裂），还带来黑盒排错和版本升级成本。
+- **LangGraph 真正的主场**：不是单大脑自由探索，而是**多步骤固定条件工作流**（如 15 个节点、多条并行分支汇合、退回重做）+ **跨天人工审批** + **可视化流程图/时间旅行调试**。
+- **面试视角取舍**：DataPilot 选极简自研异步循环（D2）是工程最优解；面试时讲透“理解 LangGraph 的 `StateGraph` / Checkpointer / `interrupt()` 机制，但评估后刻意用自研薄循环规避双写撕裂与黑盒，并等价实现了 PG 持久化、暂停恢复与 `interrupted` 归一”，含金量高于单纯调框架 API。
+
+### Q2：“多步骤固定流程 + 长时人工暂停恢复 + 可视化状态机”具体指什么？手写循环不能做到长时暂停恢复吗？
+
+- **举例（合同风控审批流）**：`① 抽条款 -> ② 并行查法务库/财务库 -> ③ 金额 > 10 万等法务总监 3 天后人工审批 -> ④ 驳回打回 ①，通过则 ⑤ 归档`。服务这 3 天里可能重启多次，总监点同意后要从 ③ 接着跑，不重跑 ①②。这就是多步骤固定流程 + 长时暂停恢复；把这些节点画成可查看每步快照的流程图就是可视化状态机。
+- **手写循环 100% 也能做长时暂停恢复**：在单主大脑循环里只需 3 步——AI 调 `ask_user` 时把 `messages`、已产出 `DataObject`、`pending_tool_call_id` 和 `status="waiting_user"` 存进 PG 并结束请求；放 3 天重启多少次都不丢；用户回复后把回答作为对应 `tool_call_id` 的回执接在后面继续跑 `while` 循环。只有在“十几节点 + 多并行分支汇合”时，框架托管图状态才真正更省事。
+
+### Q3：上下文超过 60% 就做全量总结会不会太早？业界一线怎么做的？
+
+- **结论**：放到今天主流 128K–1M 窗口的模型下，**一到 60% 就调 LLM 做整段总结确实太早**——不仅浪费费用，还会打断 Prompt Cache 缓存让首字耗时翻倍。
+- **业界主流做法（两级渐进瘦身）**：先封顶务实的有效工作上限（如 `min(model_window, 128_000)`，防长上下文注意力稀释 Context Rot 与账单飙升）；**第 1 级（~60%，零 LLM 成本）**只把几轮前已用完的旧工具大返回值折叠成 1 行索引指针，保留口径和近期详情；**第 2 级（~80%，如 Claude Code 的触发线）**才调 `Fast` 模型将早期轮次压缩成结构化摘要，且保护存活 `DataObject` 血缘永不裁掉（详见 2.4 节）。
+
+### Q4：进程崩了把半截工具调用归一成 `interrupted` 防报 HTTP 400 是什么意思？为什么不直接删掉那条消息？
+
+- **为什么会报 HTTP 400**：OpenAI / Claude / Gemini 的 Tool Calling 协议强校验——只要历史里有 `assistant` 消息发起了 `tool_calls: [{id: "call_123"}]`，后面必须紧跟配对的 `role="tool", tool_call_id="call_123"` 回执。如果刚发起调用就断电重启，下次用户发新消息直接透传历史，接口会永远拒收报 HTTP 400，整条会话彻底锁死。
+- **为什么补 `interrupted` 既修好协议又不丢成果**：补一条 `{"role": "tool", "tool_call_id": "call_123", "content": "{\"status\": \"interrupted\", ...}"}` 既闭合了协议校验，又让模型清醒知道“上次中断没拿到数、需按需重试”。不直接删整条 `assistant` 消息是因为模型可能一次并发调用 `call_1`（已完成落盘）和 `call_2`（中断），只给未闭合的 `call_2` 补回执可以保住 `call_1` 的成果并保留完整审计轨迹。
+
+### Q5：`Not-in-View` 防盲猜表（视野白名单）是干嘛的？
+
+- **大白话**：**闭卷考试里，只允许 AI 引用亲手翻开看过的书页，禁止它凭训练记忆瞎猜表名和列名。**
+- 没有它时，AI 可能跳过语义层直接瞎写 SQL 查已废弃旧表（如 `google_ads_customer_account_mapping`）或凭空编列名（如 `cost_usd`）。启用后，会话初始白名单为空，每调一次 `retrieve_context` / `expand_table` 才把已通过权限与漂移过滤的表/列合并进 `GuardrailContext`，写 SQL 时护栏 AST 逐一核对，未见过即打回（`table_not_in_view` / `column_not_in_view`）。*（三个增量合并方法 `from_retrieval` / `merge_retrieval` / `merge_expand` 的具体代码说明见 [11-dev-engineering-qa.md](./11-dev-engineering-qa.md) Q26。）*
+
+### Q6：为什么放弃“固定 Pre-Hook 检索”改用纯工具驱动 Agentic RAG？后续引入 Jev 做意图识别是否精准又省钱？
+
+- **放弃固定 Pre-Hook 的原因**：不管用户说什么都硬跑一次 `retrieve_context(原话)` 像传统固定流程 RAG——遇到闲聊（“你好”）白调检索，遇到多轮追问（“那只看美区呢？”）直接拿 6 个字去搜还会捞出一堆噪音。改成纯工具驱动 Agentic RAG（D4）后，闲聊 0 工具直答，查数和追问由主大脑自主改写干净搜索词再去检索，还能完整复用 Prompt Cache。
+- **Jev 的定位与边界**：Jev（TypeSafe AI 的“System One”决策模型）不生成废话文本，只对封闭候选集做约 `70~500ms` 极速分类并输出校准后的真实置信度，支持自然语言 `criteria` 读懂否定句与业务边界条件，非常便宜精准。但它**不做文本改写**（多轮追问仍需主大脑补全），且为防锁定单一云厂商，Spec A 不强绑定它，而是在 Spec D 预留可插拔 `IntentRouter` 接口（>90% 置信度直通、60%–90% 回落主大脑），按需零改动挂接（详见 4.3 节）。
+
+### Q7：0-Token 数字核查具体流程是什么？1,000 行明细被加工成报表后怎么溯源？能力边界在哪？
+
+- **关键前提**：AI 绝不允许对着 1,000 行明细“人肉心算”（最多只看前 40 行预览）。一切汇总、分组、同比环比必须先由 SQL / DuckDB 算成汇总结果表 `DataObject`（如 `obj_2` = 3 行分国家汇总表）。
+- **4 步核查（~5ms、0 Token）**：① 从本轮所有 `DataObject` 构建“合法数字池”（原值 + 格式变体 + 按可加性约束的轻量一阶派生）；② 从 AI 最终正文抽取业务数字（跳过日期/ID/`D6` 等标签）；③ 逐一比对（允许舍入容差），抓到未溯源数字（如顺口预测“下周涨到 65%”）；④ 打回自纠 1 次，仍不符则确定性降级（无成功结果拒答，有结果吐精确格式化实查表）。
+- **能力边界**：100% 管住“瞎编/抄错/乱心算”，管不了“SQL 公式写错但 AI 老实照抄”——后者交由语义层认证公式、SQL 护栏、评测集与 `Self-Judge` 把关（详见第三章）。
+
+### Q8：0-Token 的轻量一阶派生算子是固定写死的吗？不可加指标怎么办？超过 50 行的表两行差值怎么算？
+
+- **是固定写死的 6 个极简算子**：原值、`SUM`、`AVG`、`MIN/MAX`、单行占比（`x/SUM`）、差值/涨跌幅——覆盖了写总结时 95% 的顺口算术，同时绝不开放任意两两加减乘除（防池子爆炸让瞎编数碰巧蒙混过关）。复杂计算必须写进 SQL / DuckDB 变成结果表新列。
+- **不可加指标必须分级隔离**：早期若一视同仁对所有列算 `SUM / AVG`，会把“两国 ROI 求平均”当合法数放过。因此定稿改为**严格按三态可加性分级**——`non_additive`（ROI/CTR/LTV/留存等）**严禁**放行 `SUM / AVG / 占比`，`semi_additive` 严禁跨时间 `SUM / 占比`，探索列保守处理（详见 3.3 节）。
+- **大于 50 行的表**：两两配对会产生上百万组合直接废掉防幻觉，因此 `>50` 行时只算 3 组 `O(N)` 有意义配对——**相邻两行**、**首尾两行**、**最大最小极差**。
+
+### Q9：怎么知道上游 `obj_1` 里某列（如 `d6_roi`）是 `non_additive`（不可加）？
+
+- **不是靠猜列名，而是靠 4 层确定性来源**：① 官方指标读语义层 `metric.additivity`；② 原表物理列读 `col_asset.additivity`；③ 临时衍生列解析 SQL AST（含除法 `/`、`AVG()`、`COUNT(DISTINCT)` 自动标 `"non_additive"`，纯 `SUM(可加)/COUNT(*)` 标 `"additive"`）；④ 复杂表达式保守标 `None`。
+- **代码落地备忘**：当前仓库的 `ColumnDisplayMeta`（[src/datapilot/data/guardrails/models.py](../src/datapilot/data/guardrails/models.py)）尚未透传 `additivity` 字段，Spec A 需顺手补齐并在 [translator.py](../src/datapilot/data/guardrails/translator.py) 中按上述 4 层填充，即可同时服务 0-Token 核查、DuckDB 护栏与前端图表资格矩阵（详见 3.2 节）。
+
+### Q10：执行 DuckDB SQL 时有没有护栏和白名单？重起英文别名会不会扔给前端？`obj_3` 表头清单从哪来？
+
+- **有 4 道专属护栏**（与数仓护栏上下游接力，详见 4.2 节）：`sqlglot(read="duckdb")` 只读 AST 闸（禁 `COPY/ATTACH/INSTALL/read_*`）、`obj_id` 对象白名单闸、`enable_external_access=false` 内存/线程/超时物理锁、以及跨对象可加性防呆闸。
+- **不会乱扔丑英文，表头清单沿 AST 三层继承**：① 透传或同列聚合（如 `SUM(a.cost) AS total_cost`）100% 自动继承上游 `obj_1`/`obj_2` 的中文名、单位、`additivity`、脱敏状态与值锚点；② 别名命中官方指标代号自动套用语义层官方元信息；③ 全新临时衍生列强制标 `source_kind="derived"` 与黄标 `lane="yellow"`（**防过一遍 DuckDB 洗白成绿标**），展示名按「工具参数 `column_labels` > SQL 中文别名 > 原列名兜底」取值。
+
+### Q11：`DataObjectMeta` 的各个字段是干嘛的？`AgentEvent` 为什么不区分 `user / system / assistant`？
+
+- **`DataObjectMeta` 是贴在每箱查询结果外面的“轻量物流面单”**：`obj_id`（箱号如 `obj_1`）、`sql`（审计与溯源用）、`columns`（表头清单，供 0-Token 核查与前端图表资格矩阵使用）、`row_count`（实际总行数）、`lane`（绿/黄车道标签）、`parquet_uri`（Spec A 为 `None`，Spec B 填不可变 Parquet 路径）、`parent_obj_ids`（上游血缘，如 `obj_3` 来自 `("obj_1", "obj_2")`）。
+- **`AgentEvent` 不区分 `user/system/assistant` 是因为分工不同**：`ChatMessage` 才是发给大模型看的完整对话本（严格区分 4 种角色）；`AgentEvent`（`thinking`/`tool_start`/`tool_result`/`final`）只负责给前端和终端播报进度，防止内部 `system` 提示词和冗长 JSON 裸露给前端用户（详见 2.1 节）。
+
+### Q12：业界怎么评测 Data Agent、有哪些公开评测集？为什么拆“模拟卷”和“高考卷”，严禁谁偷看、两边有啥区别？
+
+- **公开权威评测集演进**：早期学术小表 **Spider 1.0**（已基本饱和）-> 带脏数据与外部业务规则、强调执行准确率（EX）和交互澄清的 **BIRD / BIRD-Interact** -> 当前企业级靶场 **Spider 2.0**（千列云数仓 + dbt 多步探索，拉开差距主要靠 Agent 框架与护栏）、**LiveSQLBench**（动态防背题 + 测业务口径漂移）、**DABstep**（真实支付多步业务分析），以及偏 Python 建模的 **InfiAgent-DABench / DSBench**。
+- **生产级共识**：公开榜单只用于横向挑模型底座；企业真实落地必须建自己的**私有业务黄金集**，围绕「EX 准确率 + `pass^k` 稳定性、分环节归因、安全与拒答红队、L3 深度报告裁判」4 维度和「双集隔离、翻转账本、线上坏例回流」3 铁律开展。
+- **“模拟卷” vs “高考卷”严禁谁偷看与真实区别**：不是禁止人阅读文件，而是**严禁开发者或 Agent 在调 Prompt、补规则、加黄金案例时盯着 `heldout_golden` 错题打补丁刷分（防透题过拟合）**。虽然两边都考投放业务、提问口吻相似，但内部做了 3 层严格隔离：**时间段隔离**（`dev` Q1–Q3 vs `heldout` Q3–Q4）、**项目隔离**（`dev` 1/2/3 vs `heldout` 4/5/6）、**隐藏边界坑互补**（如项目 6 无目标配置默认 `target_roi=1.0`、12 月底未成熟队列 D6 归零、城市脏行/停用项目过滤、`slot_daily` 缺国家维度拒答）。
+
+### Q13：`build_system_prompt` 把工具名写死、限制“1~2 条 SQL”并在 Prompt 里堆很多 SQL 规则好不好？深度分析怎么办？
+
+- **工具名不该写死在 Prompt 正文**：虽然 Spec A 只有 4 个固定工具，但后续 Spec B/C/D 会按角色和场景动态增减工具（如 `run_python_duckdb`、`render_chart`、`ask_user`）。正确做法是把单个工具的用法写回各自的 `ToolDefinition.description`，`build_system_prompt` 按**本次实际挂载的 `tools` 列表动态渲染**可用工具清单，未挂载的工具绝不出现在 Prompt 中。
+- **“1~2 条 SQL”只适用于快问快答，绝不能锁死深度分析**：在快问快答（`mode="fast"`，`FastPolicy`）下约束 1~2 条精准 SQL 能把单轮耗时从 ~53s 压到 ~34s；但到了深度分析/归因报告（`mode="deep"`，Spec D `DeepPolicy`），AI 必须分步下钻与多维对比。因此查数节奏必须绑定 `Policy.mode` 动态切换，而非全局写死。
+- **Prompt 保持精简，安全靠硬护栏而非“千行 Prompt”**：禁 `SELECT *`、禁写操作、防扇出等安全红线已有底层 AST 硬护栏 100% 兜底，Prompt 中只留高杠杆通用原则减少重试即可，严禁为了迎合个别评测题输出格式（如 `period_no` 序号列）往全局 Prompt 塞补丁。
+
+### Q14：根据评测集错题做校准修复时，怎么判断是“通用修复”还是“过拟合”？
+
+- **用 Spec A 实库校准做对照体检**：
+  - **纯通用工程修复（零过拟合）**：① 修复 Gemini 3/4 `extra_content.google.thought_signature` 丢失导致的第 2 轮 HTTP 400；② 修复 0-Token 脱敏正则 `\*{2,}` 误切 Markdown 加粗数字（如 `**\$55,621.74**` 被切成 `621`）的真 Bug；③ 对超长宽表 `reference_sql` 做头尾保留压缩，防 8,000 字符上限截断尾部 `_179` 与外层 `SELECT`。
+  - **需剔除的轻度过拟合**：曾临时在 Prompt 里加上“按期查询输出 `period_no` 序号列”以匹配 `dev_l1_02` 金标格式——业务上已有起止日期列，该补丁属迎合单题格式，自检后已从 `prompts.py` 清除。
+- **用 `heldout_golden` 盲测做“照妖镜”**：只基于 `dev_tuning` 排查，绝不偷看或针对 `heldout_golden` 调参；若盲测在安全 L2、检索与 0-Token 均保持 100% 且 L1 稳住高分，说明修复确实提升了真实泛化能力。
+
+### Q15：0-Token 数字核查到底拦截的是哪部分数据？是拦前端表格还是 AI 的话？正则能防住所有自然语言例子吗？
+
+- **拦截对象非常明确**：**只拦截大模型自己写的自然语言结论正文（`answer`）**，**绝不拦截** SQL 从数仓查出来的真实数据表。恰恰相反，SQL 查出来的 `DataObject` 既是未来前端表格/图表组件直接渲染的原生真数据，也是 0-Token 核查拿来对账的“标准答案尺子”。
+- **纯正则绝对不可能穷举所有自然语言例子**，它有两类天然盲区：① **会误杀部分真话**（如口径解释里出现非 10 的幂常数 `1.1` 或 `"4 个维度"`）；② **抓不到“语义张冠李戴”**（如 SQL 查出项目 1=200、项目 2=300，AI 嘴瓢把两数互换，或把点击数 500 写成 \$500）。
+- **为什么仍要保留 + 怎么治本**：因为两类错误代价极不对称——漏报假数字会导致错误决策，而误杀只触发 1 次自纠或退回直接展示精确实查表（用户仍看到 100% 真数）。同时严禁无限叠复杂正则追赶自然语言，而是靠三层架构分工治本：**Spec A 0-Token 5ms 守住硬幻觉底线 → Spec C 前端直出真表与 `ChartSpec`、AI 只写短结论 → Spec D 异构 `Self-Judge` 抓语义错配与归因逻辑**。
+
+### Q16：如果 AI 根据已有指标做预测或假设模拟（如预测下周花费），0-Token 也不允许吗？
+
+- **不允许“大模型用嘴心算 / 拍脑袋编预测数”**：大模型算术不可靠、口径不可审计，一旦放行无工具依据的数字，预测和胡编之间就没有边界，0-Token 防线会直接失效。
+- **完全允许“工具算预测 + AI 解释假设”**：简单外推直接写进 SQL 算出探索列（自动打黄标），复杂时间序列拟合、留存预测或 What-If 模拟在 Spec B/D 交给无网络 Python + DuckDB 沙箱算出新的派生 `DataObject`（带 `parent_obj_ids` 血缘与预测口径标注）。这样数字 100% 精确可复现、0-Token 天然放行，前端还能用实线（实测）与虚线（预测）清晰区分。
+
+### Q17：Agent Loop 里的“总步数 `>= 12`”指什么？每一步对应一次完整的 `while` 循环吗？会不会太少？
+
+- **是的，1 步 = 1 次完整的 `while True` 循环 = 调 1 次大模型**（见 [runner.py](../src/datapilot/agent/runner.py)）：
+  - 若模型本次返回了 `tool_calls`，循环会执行完这轮工具、把结果塞进对话本，然后 `continue` 进入下一步；
+  - 若模型直接返回最终文本且通过 0-Token 核查，才 `break` 退出循环。
+  - 典型查数链路只需 **3~5 步**（第 1 步检索 → 第 2 步可选翻书 → 第 3 步跑 SQL → 第 4 步写回答），就算中途 SQL 报错自愈 2 次 + 核查重答 1 次也仅 7 步。
+- **不会太少，且支持按模式外置切换**：对 `mode="fast"` 快问快答，12 步留足余量又能止损死循环；对未来 Spec D 深度分析，外置配置 `Policy` 可直接切 `mode="deep"` 并放宽至 `max_steps=30`，循环内核零改动。
+
+### Q18：AI 一次会并发调用多个工具吗？执行到一半触发硬刹车时，为什么只给后面的兄弟补 `interrupted`？
+
+- **AI 会在同一次回复里一次喊多个工具**（Parallel Tool Calling，如同时调用 `expand_table(表A)` 与 `expand_table(表B)`）。目前协议层完整接住全部 `tool_calls`，执行层采用串行逐个跑（保证白名单合并顺序、即时刹车与 `obj_1/obj_2` 编号确定性；未来深度分析可对只读工具升级受限并发）。
+- **不是“同一次 `tool_call_id`”，也不是“一个失败全部标失败”**：同批多个调用各自拥有独立的 `tool_call_id`（如 `call_1`、`call_2`）。若 `call_1` 执行完触发硬刹车（例如累计 SQL 失败超上限），`call_1` 会**保留其真实的报错回执**；排在后面尚未执行的 `call_2` 不能再跑，但为满足 LLM 接口“每个 `tool_call_id` 必有配对 `role="tool"` 回执”的强校验、防止下一轮报 HTTP 400，代码会给未执行的 `call_2` 补插一条 `status="interrupted"` 合成回执。
+
+### Q19：20,000 字符安全截断和 60% 上下文折叠有什么区别？“多旧算旧”怎么判定？超长参考 SQL 怎么压缩才不误导模型？
+
+- **20,000 字符不是整段对话的总上限，而是“单次单个工具返回值”的上限**：总对话窗口由 `DATAPILOT_LLM_CONTEXT_WINDOW`（默认 `128,000` Token）控制，好比大书包；`20,000` 字符（由原 `8,000` 调优放宽，约 6~8K Token，保证 40 行 12~15 列中宽表不被腰斩）是单次装进来的**单份查表/检索结果**厚度上限。截断按全仓 4 工具共用的淘汰优先级（`verified_queries` → `catalog` → `fallback_join_paths` → 折半 `preview_display_rows` → 折半 `joins`/`value_anchors`/`metrics`/`tables`，死保 `rules`、`columns` 与报错信息）“剥洋葱”瘦身，极端兜底套合法 JSON 外壳，**100% 保证不切坏 JSON 语法**。
+- **60% 折叠的“旧”用保护名单排除法判定**：总上下文不到 60% 时一字不动；超过 60% 时，死保 5 类消息（全部 `system/user/assistant`、最新 1 次检索、最新 1 次翻书、最新 1 次成功 SQL 摘要、刚跑完本轮的全部工具回执），将其余历史大体积 `role="tool"` 从最早往后逐条替换成 1 行索引指针，总 Token 一回落到 60% 以下立即停手。
+- **超长参考 SQL 两阶段语义压缩（`_compress_sql_for_llm`，阈值 `3,000` 字符）**：针对 180 列宽表复合指标的 `reference_sql`（如 `dazheng_roi` 原长 `15,326` 字），早期 1,200 字按字数硬切容易把中间的 `AS rev_6,` 与标识符切碎。优化后：**第 1 阶段**先将长度 `>= 10` 的连续递增编号列加法链折叠成可读注释（`/* ... same pattern for indices 2..178 ... */`），`0..6` 等短链、起始 `_0/_1`、尾部 `_179` 与外层 `SELECT` 100% 完整保留；**第 2 阶段**仅在折叠后仍超 `3,000` 字时才做词边界对齐的头尾截断。
+
+### Q20：纯正则 0-Token 核查容易误拦怎么办？为什么升级为“高危硬拦 + 常规软标不删文”的分级护栏？
+
+- **痛点直面**：纯正则不可能穷举所有自然语言写法（例如不带年份短日期 `06-15`、“2 个核心市场”）。如果每次正则误拦都在二次失败后直接**删除整段 AI 分析文字**换一张冷冰冰的裸表，日常分析体验会非常生硬。
+- **定稿分级策略（[grounding.py](../src/datapilot/agent/grounding.py) + [runner.py](../src/datapilot/agent/runner.py)）**：
+  1. **过滤降噪**：补齐 `06-15` / `06/16` 短日期跳过规则，且不再对 `< 100` 且无货币/小数/百分号/千分位的孤立小整数（如“1 个异常日”）瞎较真；
+  2. **高危硬拦（`hard_block`，误拦率近乎 0%）**：仅对两类真幻觉强硬删文降级——① **0 次查库却输出高危业务 KPI**（金额/小数/百分比/大数）；② 命中已知 **不可加列（`non_additive`）`SUM`/`AVG` 或半可加列跨行 `SUM` 的算术毒丸黑名单**（且排除与他列真值巧合相等的情况）；
+  3. **常规软标（`soft_warn`，绝不误杀好文案）**：当本轮已有真实 `DataObject` 且未命中毒丸时，首次仍静默提醒自纠 1 次；二次若仍有未自动匹配的高危数字，**完整保留 AI 分析正文**，并在文末附加温和的「数据核对提示 + 本轮实查精确结果表」，同时记录 `grounding_severity="soft_warn"` 供评测与埋点追踪。
+
+### Q21：系统是怎么知道模型上下文窗口大小的？为什么取消 `min(model_window, 128_000)` 硬封顶？
+
+- **OpenAI 兼容 Chat Completions API 并不返回模型窗口大小**（接口只返回本次请求的 `usage.prompt_tokens` / `completion_tokens`）。因此系统是从环境变量 `DATAPILOT_LLM_CONTEXT_WINDOW` 读取窗口大小的，未配置时默认给保守安全的 `128,000` Token（足够覆盖 15~20 万汉字，单题实测平均仅用 1.5 万~2.5 万 Token，同时避开 200K 以上云端计费翻倍与注意力稀释 Context Rot）。
+- **取消隐藏硬封顶的原因**：早期 `effective_context_limit()` 写死了 `min(model_window, 128_000)`，导致开发者在 `.env` 显式配置 `DATAPILOT_LLM_CONTEXT_WINDOW=200000` 时静默失效。现已调整为**默认 `128,000` 保安全，显式调大或调小均直接按配置生效**（仅保留下限 `>= 1024` 与可选 `hard_cap` 参数），配置行为 100% 透明可预期。
+
+

@@ -44,10 +44,21 @@ def _doris_env() -> tuple[str, int, str, str, str]:
     return host, port, user, password, database
 
 
+def _unwrap(resp: httpx.Response) -> dict[str, object]:
+    body = resp.json()
+    assert body["code"] == "OK"
+    assert body["message"] == "ok"
+    assert body["request_id"] == resp.headers["X-Request-ID"]
+    data = body["data"]
+    assert isinstance(data, dict)
+    return data
+
+
 async def test_governance_api_live_doris_end_to_end(pg_engine: AsyncEngine) -> None:
     host, port, user, password, database = _doris_env()
     cipher = PasswordCipher([generate_fernet_key()])
     settings = ApiSettings(
+        env="test",
         database_url="postgresql+psycopg://unused",
         admin_token="live-test-token",
         drift_patrol_interval_minutes=0,
@@ -90,7 +101,7 @@ async def test_governance_api_live_doris_end_to_end(pg_engine: AsyncEngine) -> N
             headers={"Authorization": "Bearer live-test-token"},
         )
         assert test_res.status_code == 200
-        assert test_res.json()["ok"] is True
+        assert _unwrap(test_res)["ok"] is True
 
         # 2. Preview & commit real tables from tianji_bi.
         target_tables = ["ads_google_ads_realtime_daily", "country_info"]
@@ -100,7 +111,7 @@ async def test_governance_api_live_doris_end_to_end(pg_engine: AsyncEngine) -> N
             json={"tables": target_tables, "preview": True},
         )
         assert preview.status_code == 200
-        assert preview.json()["table_count"] == 2
+        assert _unwrap(preview)["table_count"] == 2
 
         commit = await client.post(
             "/api/v1/semantic/datasources/doris_live/sync",
@@ -108,7 +119,7 @@ async def test_governance_api_live_doris_end_to_end(pg_engine: AsyncEngine) -> N
             json={"tables": target_tables, "preview": False},
         )
         assert commit.status_code == 200
-        assert commit.json()["created_table_count"] == 2
+        assert _unwrap(commit)["created_table_count"] == 2
 
         ads_ref = f"doris_live:{database}.ads_google_ads_realtime_daily"
         cty_ref = f"doris_live:{database}.country_info"
@@ -154,7 +165,9 @@ async def test_governance_api_live_doris_end_to_end(pg_engine: AsyncEngine) -> N
             json={"domain_code": "realtime_live"},
         )
         assert wm.status_code == 200
-        wm_items = {item["table_ref"]: item["watermark_date"] for item in wm.json()["items"]}
+        wm_raw_items = _unwrap(wm)["items"]
+        assert isinstance(wm_raw_items, list)
+        wm_items = {item["table_ref"]: item["watermark_date"] for item in wm_raw_items}
         watermark_date = wm_items.get(ads_ref)
         assert watermark_date is not None
 
@@ -177,10 +190,10 @@ async def test_governance_api_live_doris_end_to_end(pg_engine: AsyncEngine) -> N
         probe = await client.post(
             "/api/v1/semantic/joins/probe",
             headers={"Authorization": "Bearer live-test-token"},
-            json={"join_key": join_res.json()["asset_key"]},
+            json={"join_key": _unwrap(join_res)["asset_key"]},
         )
         assert probe.status_code == 200
-        assert probe.json()["fanout_detected"] is False
+        assert _unwrap(probe)["fanout_detected"] is False
 
         assert (
             await client.post(
@@ -211,14 +224,16 @@ async def test_governance_api_live_doris_end_to_end(pg_engine: AsyncEngine) -> N
             headers={"Authorization": "Bearer live-test-token"},
         )
         assert smoke.status_code == 200
-        assert smoke.json()["items"][0]["status"] == "ok"
+        smoke_items = _unwrap(smoke)["items"]
+        assert isinstance(smoke_items, list)
+        assert smoke_items[0]["status"] == "ok"
 
         pub = await client.post(
             "/api/v1/semantic/domains/realtime_live/publish",
             headers=headers,
         )
         assert pub.status_code == 200
-        assert pub.json()["version"] == 1
+        assert _unwrap(pub)["version"] == 1
 
         # 4. Run real Doris SQL through playground SafeQueryExecutor.
         run = await client.post(
@@ -236,8 +251,10 @@ async def test_governance_api_live_doris_end_to_end(pg_engine: AsyncEngine) -> N
             },
         )
         assert run.status_code == 200
-        body = run.json()
+        body = _unwrap(run)
         assert body["status"] == "ok"
         assert body["lane"] == "green"
-        assert body["cost_check"]["passed"] is True
-        assert len(body["rows"]) == 1
+        cost_check = body["cost_check"]
+        assert isinstance(cost_check, dict) and cost_check["passed"] is True
+        rows = body["rows"]
+        assert isinstance(rows, list) and len(rows) == 1

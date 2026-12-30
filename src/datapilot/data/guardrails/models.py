@@ -7,6 +7,12 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Literal
 
+from datapilot.core.contracts import (
+    Additivity,
+    ColumnDisplayMeta,
+    ColumnSourceKind,
+    GuardrailLane,
+)
 from datapilot.semantic.assets import (
     AssetType,
     ColumnAsset,
@@ -24,12 +30,11 @@ from datapilot.semantic.retriever import (
     TableExpandResult,
 )
 
-GuardrailLane = Literal["green", "yellow"]
-ColumnSourceKind = Literal["metric", "column", "derived"]
 ExecutionStatus = Literal["ok", "blocked", "cost_blocked", "execution_error"]
 FreshnessNoticeKind = Literal["beyond_watermark", "within_lookback"]
 
 __all__ = [
+    "Additivity",
     "ColumnDisplayMeta",
     "ColumnLineage",
     "ColumnSourceKind",
@@ -92,6 +97,7 @@ class ColumnLineage:
     direct_column_name: str | None = None
     referenced_columns: tuple[tuple[str, str], ...] = ()
     is_masked: bool = False
+    inferred_additivity: Additivity | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,22 +125,6 @@ class GuardrailDecision:
     where_literals: tuple[WhereLiteralCondition, ...] = ()
     single_row_cross_join_safe: bool = False
     safe_cross_join_count: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class ColumnDisplayMeta:
-    """Front-of-house display descriptor for one output column."""
-
-    key: str
-    display_name: str
-    source_kind: ColumnSourceKind
-    lane: GuardrailLane
-    unit: str | None = None
-    metric_code: str | None = None
-    table_ref: str | None = None
-    column_name: str | None = None
-    is_masked: bool = False
-    has_value_anchors: bool = False
 
 
 @dataclass(frozen=True, slots=True)

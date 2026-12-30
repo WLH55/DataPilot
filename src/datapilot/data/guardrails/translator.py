@@ -392,6 +392,7 @@ class ResultTranslator:
                         unit=unit,
                         metric_code=metric.code,
                         is_masked=is_masked,
+                        additivity=metric.additivity,
                     )
                 )
                 col_anchors[key] = ()
@@ -407,6 +408,7 @@ class ResultTranslator:
                 anchors = context.value_anchors_by_col.get((ref, col_cf), ())
                 unit = col_asset.unit if col_asset is not None else None
                 base_name = col_asset.name if col_asset is not None else lin.direct_column_name
+                col_add = col_asset.additivity if col_asset is not None else lin.inferred_additivity
                 columns_meta.append(
                     ColumnDisplayMeta(
                         key=key,
@@ -418,6 +420,7 @@ class ResultTranslator:
                         column_name=lin.direct_column_name,
                         is_masked=is_masked,
                         has_value_anchors=bool(anchors),
+                        additivity=col_add,
                     )
                 )
                 col_anchors[key] = anchors
@@ -431,6 +434,7 @@ class ResultTranslator:
                         source_kind="derived",
                         lane="yellow",
                         is_masked=is_masked,
+                        additivity=lin.inferred_additivity,
                     )
                 )
                 col_anchors[key] = ()

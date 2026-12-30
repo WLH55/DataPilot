@@ -68,8 +68,33 @@ def _make_translator_context() -> GuardrailContext:
             rls_dimension="country",
         ),
         ColumnAsset(table_ref=ADS_REF, column_name="asset_type", name="素材类型"),
-        ColumnAsset(table_ref=ADS_REF, column_name="cost_micros", name="微美元消耗"),
-        ColumnAsset(table_ref=ADS_REF, column_name="clicks", name="点击数", unit="count"),
+        ColumnAsset(
+            table_ref=ADS_REF,
+            column_name="cost_micros",
+            name="微美元消耗",
+            additivity="additive",
+        ),
+        ColumnAsset(
+            table_ref=ADS_REF,
+            column_name="impressions",
+            name="展示数",
+            unit="count",
+            additivity="additive",
+        ),
+        ColumnAsset(
+            table_ref=ADS_REF,
+            column_name="clicks",
+            name="点击数",
+            unit="count",
+            additivity="additive",
+        ),
+        ColumnAsset(
+            table_ref=ADS_REF,
+            column_name="dau",
+            name="日活用户",
+            unit="count",
+            additivity="semi_additive",
+        ),
         ColumnAsset(
             table_ref=ADS_REF,
             column_name="contact_phone",
@@ -296,6 +321,140 @@ def test_freshness_notices_and_empty_result_difflib_suggestions() -> None:
     res_old = translator.translate(dec_old, ctx, [{"stat_date": "2026-11-01", "ad_spend": 100}])
     assert res_old.freshness_notices == ()
     assert res_old.lane == "green"
+
+
+def test_core_contracts_backward_compat_reexport() -> None:
+    from datapilot.core import contracts as core_contracts
+    from datapilot.data.guardrails import models as guardrail_models
+
+    assert guardrail_models.ColumnDisplayMeta is core_contracts.ColumnDisplayMeta
+    assert guardrail_models.ColumnSourceKind == core_contracts.ColumnSourceKind
+    assert guardrail_models.GuardrailLane == core_contracts.GuardrailLane
+
+
+def test_four_layer_additivity_propagation_in_translator() -> None:
+    guard = SqlGuardrail()
+    translator = ResultTranslator()
+    ctx = _make_translator_context()
+
+    # 1. Official metric (ad_spend=additive, ctr=non_additive), 2. Physical column (dau),
+    # 3. Derived expressions (Div, Avg, Count(DISTINCT), Count(*), SUM(additive)/const, COALESCE),
+    # 4. Complex window / CASE WHEN -> None
+    sql = (
+        "WITH base AS ("
+        "  SELECT stat_date, dau, cost_micros, clicks, impressions, country_code "
+        "  FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26'"
+        ") "
+        "SELECT stat_date, dau, "
+        "  SUM(cost_micros) / 1000000.0 AS ad_spend, "
+        "  SUM(clicks) / NULLIF(SUM(impressions), 0) AS ctr, "
+        "  SUM(clicks) * 100.0 / NULLIF(SUM(impressions), 0) AS custom_ctr, "
+        "  ROUND(SUM(cost_micros) / 1000000.0, 2) AS cost_usd, "
+        "  COALESCE(SUM(clicks), 0) AS total_clicks, "
+        "  COUNT(*) AS row_cnt, "
+        "  COUNT(DISTINCT country_code) AS uniq_countries, "
+        "  AVG(clicks) AS avg_clicks, "
+        "  LAG(dau) OVER (ORDER BY stat_date) AS prev_dau, "
+        "  CASE WHEN SUM(clicks) > 0 THEN 1 ELSE 0 END AS active_flag "
+        "FROM base GROUP BY stat_date, dau"
+    )
+    decision = guard.validate_and_rewrite(sql, ctx, dialect="doris")
+    assert decision.passed, f"Unexpected violations: {decision.violations}"
+
+    res = translator.translate(
+        decision,
+        ctx,
+        [
+            {
+                "stat_date": "2026-12-26",
+                "dau": 500,
+                "ad_spend": Decimal("100.0"),
+                "ctr": Decimal("0.05"),
+                "custom_ctr": Decimal("5.0"),
+                "cost_usd": Decimal("100.0"),
+                "total_clicks": 50,
+                "row_cnt": 10,
+                "uniq_countries": 2,
+                "avg_clicks": Decimal("5.0"),
+                "prev_dau": None,
+                "active_flag": 1,
+            }
+        ],
+    )
+    add_by_key = {c.key: c.additivity for c in res.columns}
+    assert add_by_key["stat_date"] is None
+    assert add_by_key["dau"] == "semi_additive"
+    assert add_by_key["ad_spend"] == "additive"
+    assert add_by_key["ctr"] == "non_additive"
+    assert add_by_key["custom_ctr"] == "non_additive"
+    assert add_by_key["cost_usd"] == "additive"
+    assert add_by_key["total_clicks"] == "additive"
+    assert add_by_key["row_cnt"] == "additive"
+    assert add_by_key["uniq_countries"] == "non_additive"
+    assert add_by_key["avg_clicks"] == "non_additive"
+    assert add_by_key["prev_dau"] is None
+    assert add_by_key["active_flag"] is None
+
+    # UNION ALL: matching branches preserve additivity; mismatched branches degrade to None
+    sql_union_same = (
+        "SELECT SUM(clicks) AS v FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+        "UNION ALL "
+        "SELECT COUNT(*) AS v FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26'"
+    )
+    dec_same = guard.validate_and_rewrite(sql_union_same, ctx, dialect="doris")
+    assert dec_same.passed
+    res_same = translator.translate(dec_same, ctx, [{"v": 10}, {"v": 2}])
+    assert res_same.columns[0].additivity == "additive"
+
+    sql_union_mixed = (
+        "SELECT SUM(clicks) AS v FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+        "UNION ALL "
+        "SELECT AVG(clicks) AS v FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26'"
+    )
+    dec_mixed = guard.validate_and_rewrite(sql_union_mixed, ctx, dialect="doris")
+    assert dec_mixed.passed
+    res_mixed = translator.translate(dec_mixed, ctx, [{"v": 10}, {"v": 5}])
+    assert res_mixed.columns[0].additivity is None
+
+    # Regression: scalar multiply/subtract on non_additive preserves non_additive,
+    # ABS(additive) degrades to None, semi_additive/const preserves semi_additive,
+    # non-zero COALESCE fallback on additive degrades to None, IFNULL(..., 0) stays additive.
+    sql_edge = (
+        "SELECT "
+        "  ROUND(SUM(clicks) / NULLIF(SUM(impressions), 0) * 1.1 * 100.0, 2) AS scaled_ratio, "
+        "  (SUM(clicks) / NULLIF(SUM(impressions), 0)) - 1.0 AS net_ratio, "
+        "  ABS(clicks) AS abs_clicks, "
+        "  dau / 1000.0 AS dau_k, "
+        "  COALESCE(SUM(clicks), 100) AS coal_nonzero, "
+        "  IFNULL(SUM(clicks), 0) AS ifnull_zero "
+        "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+        "GROUP BY clicks, dau"
+    )
+    dec_edge = guard.validate_and_rewrite(sql_edge, ctx, dialect="mysql")
+    assert dec_edge.passed, f"Unexpected violations: {dec_edge.violations}"
+    res_edge = translator.translate(
+        dec_edge,
+        ctx,
+        [
+            {
+                "scaled_ratio": Decimal("5.5"),
+                "net_ratio": Decimal("-0.95"),
+                "abs_clicks": 50,
+                "dau_k": Decimal("0.5"),
+                "coal_nonzero": 50,
+                "ifnull_zero": 50,
+            }
+        ],
+    )
+    edge_map = {c.key: c.additivity for c in res_edge.columns}
+    assert edge_map == {
+        "scaled_ratio": "non_additive",
+        "net_ratio": "non_additive",
+        "abs_clicks": None,
+        "dau_k": "semi_additive",
+        "coal_nonzero": None,
+        "ifnull_zero": "additive",
+    }
 
 
 class _CliRunSqlAdapter(WarehouseAdapter):

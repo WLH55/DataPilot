@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 
 from datapilot.api.deps import ServicesDep, require_admin_auth
+from datapilot.api.responses import ApiResponse, ok
 from datapilot.api.schemas import (
     PlaygroundExpandTableRequest,
     PlaygroundJoinPathsRequest,
@@ -126,7 +127,7 @@ def _resolve_datasource_code(
 async def playground_retrieve(
     body: PlaygroundRetrieveRequest,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     scope = AccessScope(
         allowed_table_refs=(
             frozenset(body.allowed_table_refs) if body.allowed_table_refs is not None else None
@@ -139,14 +140,14 @@ async def playground_retrieve(
         domain_code=body.domain_code,
         access_scope=scope,
     )
-    return serialize_value(result)
+    return ok(serialize_value(result))
 
 
 @router.post("/expand-table")
 async def playground_expand_table(
     body: PlaygroundExpandTableRequest,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     scope = AccessScope(
         can_view_masked=body.can_view_masked,
         can_view_confidential=body.can_view_confidential,
@@ -156,14 +157,14 @@ async def playground_expand_table(
         body.table_ref,
         access_scope=scope,
     )
-    return serialize_value(result)
+    return ok(serialize_value(result))
 
 
 @router.post("/join-paths")
 async def playground_join_paths(
     body: PlaygroundJoinPathsRequest,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     result = await services.retriever.find_join_paths(
         body.domain_code,
         body.from_table,
@@ -172,14 +173,14 @@ async def playground_join_paths(
         max_paths=body.max_paths,
         offset=body.offset,
     )
-    return serialize_value(result)
+    return ok(serialize_value(result))
 
 
 @router.post("/check-sql")
 async def playground_check_sql(
     body: PlaygroundSqlRequest,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     ctx, domain_datasources = await _load_guardrail_context(services, body)
     dialect = body.dialect
     if dialect is None:
@@ -191,17 +192,19 @@ async def playground_check_sql(
             dialect = "doris"
 
     decision = services.executor.guardrail.validate_and_rewrite(body.sql, ctx, dialect=dialect)
-    return {
-        "dialect": dialect,
-        "decision": serialize_value(decision),
-    }
+    return ok(
+        {
+            "dialect": dialect,
+            "decision": serialize_value(decision),
+        }
+    )
 
 
 @router.post("/run-sql")
 async def playground_run_sql(
     body: PlaygroundSqlRequest,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     snap = await services.asset_store.get_active_release(body.domain_code)
     if snap is None:
         raise NotFoundError(f"模块 '{body.domain_code}' 尚未发布生效版本")
@@ -216,4 +219,4 @@ async def playground_run_sql(
         max_rows=body.max_rows,
         database=default_db,
     )
-    return serialize_value(result)
+    return ok(serialize_value(result))

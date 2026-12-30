@@ -13,8 +13,17 @@ export type WarehouseEngine = "doris" | "mysql";
 export type ProposalType = "metric" | "join" | "rule" | "verified_query";
 export type ProposalStatus = "pending" | "approved" | "rejected";
 
+export interface ApiEnvelope<T> {
+  code: string;
+  message: string;
+  data: T;
+  issues?: string[];
+  request_id?: string | null;
+}
+
 export interface HealthResponse {
   status: "ok";
+  env?: "dev" | "test" | "prod";
   auth_mode: "token" | "dev_anonymous" | "unconfigured";
   patrol_interval_minutes: number;
 }

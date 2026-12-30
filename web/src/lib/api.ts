@@ -57,12 +57,22 @@ export function setStoredActor(actor: string): void {
 
 export class ApiError extends Error {
   status: number;
+  code: string;
   issues: string[];
+  requestId: string | null;
 
-  constructor(status: number, message: string, issues: string[] = []) {
+  constructor(
+    status: number,
+    message: string,
+    issues: string[] = [],
+    code = "HTTP_ERROR",
+    requestId: string | null = null,
+  ) {
     super(message);
     this.status = status;
+    this.code = code;
     this.issues = issues;
+    this.requestId = requestId;
   }
 }
 
@@ -101,34 +111,58 @@ async function request<T>(
     onUnauthorizedHandler();
   }
 
+  const headerRequestId = res.headers.get("X-Request-ID");
   const rawText = await res.text();
   let parsed: Record<string, unknown> = {};
   if (rawText) {
     try {
-      parsed = JSON.parse(rawText) as Record<string, unknown>;
+      const decoded: unknown = JSON.parse(rawText);
+      if (typeof decoded === "object" && decoded !== null && !Array.isArray(decoded)) {
+        parsed = decoded as Record<string, unknown>;
+      } else {
+        parsed = { message: rawText };
+      }
     } catch {
-      parsed = { detail: rawText };
+      parsed = { message: rawText };
     }
   }
 
-  if (!res.ok) {
-    const detail =
-      typeof parsed.detail === "string"
-        ? parsed.detail
-        : Array.isArray(parsed.detail)
+  const requestId =
+    typeof parsed.request_id === "string" && parsed.request_id
+      ? parsed.request_id
+      : headerRequestId;
+  const code = typeof parsed.code === "string" && parsed.code ? parsed.code : "HTTP_ERROR";
+
+  if (!res.ok || (typeof parsed.code === "string" && parsed.code !== "OK")) {
+    const message =
+      typeof parsed.message === "string" && parsed.message
+        ? parsed.message
+        : typeof parsed.detail === "string" && parsed.detail
           ? parsed.detail
-              .map((item) =>
-                typeof item === "object" && item !== null && "msg" in item
-                  ? String((item as Record<string, unknown>).msg)
-                  : String(item),
-              )
-              .join("; ")
-          : `请求失败 (HTTP ${res.status})`;
+          : Array.isArray(parsed.detail)
+            ? parsed.detail
+                .map((item) =>
+                  typeof item === "object" && item !== null && "msg" in item
+                    ? String((item as Record<string, unknown>).msg)
+                    : String(item),
+                )
+                .join("; ")
+            : `请求失败 (HTTP ${res.status})`;
     const issues = Array.isArray(parsed.issues) ? parsed.issues.map(String) : [];
-    throw new ApiError(res.status, detail, issues);
+    throw new ApiError(res.status, message, issues, code, requestId);
   }
 
-  return parsed as T;
+  if (parsed.code === "OK" && "data" in parsed) {
+    return parsed.data as T;
+  }
+
+  throw new ApiError(
+    res.status,
+    "响应格式异常：缺少统一信封字段",
+    [],
+    "INVALID_RESPONSE",
+    requestId,
+  );
 }
 
 export const api = {

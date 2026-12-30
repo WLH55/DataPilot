@@ -39,6 +39,7 @@ def test_cli_missing_db_url_and_actor_return_nonzero(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
+    monkeypatch.setenv("DATAPILOT_ENV_FILE", "none")
     monkeypatch.delenv("DATAPILOT_DATABASE_URL", raising=False)
     monkeypatch.delenv("DATAPILOT_ACTOR", raising=False)
 
@@ -52,6 +53,37 @@ def test_cli_missing_db_url_and_actor_return_nonzero(
         == 1
     )
     assert "DATAPILOT_ACTOR" in capsys.readouterr().err
+
+
+async def test_cli_loads_layered_dotenv_defaults(
+    pg_engine: AsyncEngine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    db_url = os.environ.get("DATAPILOT_TEST_DATABASE_URL", "")
+    assert db_url
+    (tmp_path / ".env").write_text(
+        f"DATAPILOT_DATABASE_URL={db_url}\nDATAPILOT_ACTOR=dotenv_base\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env.dev").write_text("DATAPILOT_ACTOR=dotenv_dev\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DATAPILOT_ENV_FILE", raising=False)
+    monkeypatch.setenv("DATAPILOT_ENV", "dev")
+    monkeypatch.delenv("DATAPILOT_DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATAPILOT_ACTOR", raising=False)
+
+    seed = tmp_path / "domain.yaml"
+    seed.write_text("domains:\n  - code: env_demo\n    name: 环境变量示例\n", encoding="utf-8")
+    rc = await asyncio.to_thread(main, ["import", str(seed)])
+    assert rc == 0
+    assert "新增 1" in capsys.readouterr().out
+
+    store = SemanticAssetStore(pg_engine)
+    stored = await store.get_asset(AssetType.DOMAIN, "env_demo")
+    assert stored is not None
+    assert stored.updated_by == "dotenv_dev"
 
 
 async def test_cli_end_to_end_with_postgres(

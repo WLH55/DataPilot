@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 from sqlglot import exp
 
+from datapilot.core.contracts import Additivity
 from datapilot.data.guardrails.models import (
     GuardrailContext,
     GuardrailViolation,
@@ -21,6 +22,7 @@ class _ExprLineage:
     direct_ref: tuple[str, str] | None = None
     is_masked: bool = False
     metric_codes: frozenset[str] = frozenset()
+    inferred_additivity: Additivity | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,6 +426,174 @@ def _resolve_column_to_source(
     )
 
 
+def _parse_numeric_literal(node: exp.Expr | None) -> float | None:
+    if node is None:
+        return None
+    inner = _unwrap_parens(node)
+    sign = 1.0
+    if isinstance(inner, exp.Neg):
+        sign = -1.0
+        inner = _unwrap_parens(inner.this)
+    if isinstance(inner, exp.Literal) and not inner.is_string:
+        try:
+            return sign * float(str(inner.this).strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _infer_expr_additivity(
+    expr: exp.Expr | None,
+    col_resolver: Mapping[int, tuple[_BoundSource, str]],
+    context: GuardrailContext,
+    *,
+    expr_scope_outputs: Mapping[int, _ScopeOutput],
+) -> Additivity | None:
+    """Conservatively infer three-state additivity from SQL AST without guessing column names."""
+    if expr is None:
+        return None
+    node = _strip_alias_and_parens(expr)
+    if isinstance(node, exp.Window):
+        return None
+    if isinstance(node, exp.Column) and id(node) in col_resolver:
+        src, col_cf = col_resolver[id(node)]
+        if src.is_physical:
+            assert src.table_ref is not None
+            return context.allowed_columns_by_table[src.table_ref][col_cf].additivity
+        if src.scope_output is not None:
+            return src.scope_output.columns[col_cf].inferred_additivity
+        return None
+    if id(node) in expr_scope_outputs:
+        sub_out = expr_scope_outputs[id(node)]
+        if len(sub_out.ordered_lineages) == 1:
+            return sub_out.ordered_lineages[0].inferred_additivity
+        return None
+    if isinstance(node, (exp.Round, exp.Cast, exp.TryCast, exp.Neg, exp.Nullif)):
+        return _infer_expr_additivity(
+            node.this,
+            col_resolver,
+            context,
+            expr_scope_outputs=expr_scope_outputs,
+        )
+    if isinstance(node, exp.Coalesce):
+        args: list[exp.Expr] = []
+        if node.this is not None:
+            args.append(node.this)
+        args.extend(node.expressions)
+        inferred_values: set[Additivity | None] = set()
+        has_nonzero_literal = False
+        for arg in args:
+            inner_arg = _unwrap_parens(arg)
+            if isinstance(inner_arg, exp.Null):
+                continue
+            lit_val = _parse_numeric_literal(inner_arg)
+            if lit_val is not None:
+                if lit_val != 0.0:
+                    has_nonzero_literal = True
+                continue
+            inferred_values.add(
+                _infer_expr_additivity(
+                    inner_arg,
+                    col_resolver,
+                    context,
+                    expr_scope_outputs=expr_scope_outputs,
+                )
+            )
+        if len(inferred_values) == 1:
+            only = next(iter(inferred_values))
+            if only == "additive" and has_nonzero_literal:
+                return None
+            return only
+        return None
+    if isinstance(node, exp.Avg):
+        return "non_additive"
+    if isinstance(node, exp.Count):
+        if isinstance(node.this, exp.Distinct):
+            return "non_additive"
+        return "additive"
+    if isinstance(node, exp.Sum):
+        inner_add = _infer_expr_additivity(
+            node.this,
+            col_resolver,
+            context,
+            expr_scope_outputs=expr_scope_outputs,
+        )
+        return "additive" if inner_add == "additive" else None
+    if isinstance(node, (exp.Div, exp.IntDiv)):
+        denom_lit = _parse_numeric_literal(node.expression)
+        if denom_lit is not None and denom_lit != 0.0:
+            return _infer_expr_additivity(
+                node.this,
+                col_resolver,
+                context,
+                expr_scope_outputs=expr_scope_outputs,
+            )
+        return "non_additive"
+    if isinstance(node, exp.Mul):
+        left_lit = _parse_numeric_literal(node.this)
+        right_lit = _parse_numeric_literal(node.expression)
+        if left_lit is not None and right_lit is None:
+            if left_lit == 0.0:
+                return None
+            return _infer_expr_additivity(
+                node.expression,
+                col_resolver,
+                context,
+                expr_scope_outputs=expr_scope_outputs,
+            )
+        if right_lit is not None and left_lit is None:
+            if right_lit == 0.0:
+                return None
+            return _infer_expr_additivity(
+                node.this,
+                col_resolver,
+                context,
+                expr_scope_outputs=expr_scope_outputs,
+            )
+        return None
+    if isinstance(node, (exp.Add, exp.Sub)):
+        left_lit = _parse_numeric_literal(node.this)
+        right_lit = _parse_numeric_literal(node.expression)
+        left_add = (
+            None
+            if left_lit is not None
+            else _infer_expr_additivity(
+                node.this,
+                col_resolver,
+                context,
+                expr_scope_outputs=expr_scope_outputs,
+            )
+        )
+        right_add = (
+            None
+            if right_lit is not None
+            else _infer_expr_additivity(
+                node.expression,
+                col_resolver,
+                context,
+                expr_scope_outputs=expr_scope_outputs,
+            )
+        )
+        if left_lit is None and right_lit is None:
+            if left_add == "additive" and right_add == "additive":
+                return "additive"
+            return None
+        if left_lit is not None and right_lit is None:
+            if right_add == "non_additive":
+                return "non_additive"
+            if left_lit == 0.0 and right_add == "additive":
+                return "additive"
+            return None
+        if right_lit is not None and left_lit is None:
+            if left_add == "non_additive":
+                return "non_additive"
+            if right_lit == 0.0 and left_add == "additive":
+                return "additive"
+            return None
+        return None
+    return None
+
+
 def _compute_expr_lineage(
     expr: exp.Expr,
     col_resolver: Mapping[int, tuple[_BoundSource, str]],
@@ -433,7 +603,7 @@ def _compute_expr_lineage(
     metrics_by_code_cf: Mapping[str, str] | None = None,
     output_alias: str | None = None,
 ) -> _ExprLineage:
-    """Compute column provenance and masked propagation (including nested scalar subqueries)."""
+    """Compute column provenance, masked propagation, and inferred AST additivity."""
     inner = _strip_alias_and_parens(expr)
     if isinstance(inner, exp.Column) and id(inner) in col_resolver:
         src, col_cf = col_resolver[id(inner)]
@@ -445,6 +615,7 @@ def _compute_expr_lineage(
                 referenced_columns=frozenset({ref_pair}),
                 direct_ref=ref_pair,
                 is_masked=(col_asset.privacy == "masked"),
+                inferred_additivity=col_asset.additivity,
             )
         assert src.scope_output is not None
         return src.scope_output.columns[col_cf]
@@ -487,9 +658,16 @@ def _compute_expr_lineage(
                 metric_codes.add(canonical)
         elif output_alias in context.metrics_by_code:
             metric_codes.add(output_alias)
+    inferred_additivity = _infer_expr_additivity(
+        inner,
+        col_resolver,
+        context,
+        expr_scope_outputs=sub_map,
+    )
     return _ExprLineage(
         referenced_columns=frozenset(refs),
         direct_ref=None,
         is_masked=is_masked,
         metric_codes=frozenset(metric_codes),
+        inferred_additivity=inferred_additivity,
     )

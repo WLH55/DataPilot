@@ -13,6 +13,7 @@ from datapilot.api.deps import (
     require_actor,
     require_admin_auth,
 )
+from datapilot.api.responses import ApiResponse, ok
 from datapilot.api.schemas import (
     EmbeddingSyncRequest,
     RollbackRequest,
@@ -34,25 +35,27 @@ router = APIRouter(
 async def lint_domain(
     domain_code: str,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     report = await services.asset_store.lint_domain(domain_code)
-    return {
-        "domain_code": report.domain_code,
-        "ok": report.ok,
-        "has_errors": report.has_errors,
-        "error_count": len(report.errors),
-        "warning_count": len(report.warnings),
-        "issues": [serialize_value(item) for item in report.issues],
-    }
+    return ok(
+        {
+            "domain_code": report.domain_code,
+            "ok": report.ok,
+            "has_errors": report.has_errors,
+            "error_count": len(report.errors),
+            "warning_count": len(report.warnings),
+            "issues": [serialize_value(item) for item in report.issues],
+        }
+    )
 
 
 @router.post("/domains/{domain_code}/smoke-preview")
 async def smoke_preview_domain(
     domain_code: str,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     report = await services.warehouse_store.smoke_preview_domain(domain_code)
-    return serialize_value(report)
+    return ok(serialize_value(report))
 
 
 @router.post("/domains/{domain_code}/publish")
@@ -60,9 +63,9 @@ async def publish_domain(
     domain_code: str,
     actor: ActorDep,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     snapshot = await services.asset_store.publish(domain_code, actor=actor)
-    return serialize_value(snapshot)
+    return ok(serialize_value(snapshot))
 
 
 @router.post("/domains/{domain_code}/rollback")
@@ -71,18 +74,18 @@ async def rollback_domain(
     body: RollbackRequest,
     actor: ActorDep,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     snapshot = await services.asset_store.rollback(domain_code, body.version, actor=actor)
-    return serialize_value(snapshot)
+    return ok(serialize_value(snapshot))
 
 
 @router.get("/domains/{domain_code}/releases")
 async def list_domain_releases(
     domain_code: str,
     services: ServicesDep,
-) -> list[dict[str, Any]]:
+) -> ApiResponse[list[dict[str, Any]]]:
     summaries = await services.asset_store.list_releases(domain_code)
-    return [serialize_value(item) for item in summaries]
+    return ok([serialize_value(item) for item in summaries])
 
 
 @router.get("/domains/{domain_code}/releases/{version}")
@@ -90,11 +93,11 @@ async def get_domain_release(
     domain_code: str,
     version: int,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     snapshot = await services.asset_store.get_release(domain_code, version)
     if snapshot is None:
         raise NotFoundError(f"模块 '{domain_code}' 的发布版本 v{version} 不存在")
-    return serialize_value(snapshot)
+    return ok(serialize_value(snapshot))
 
 
 @router.get("/domains/{domain_code}/yaml/export")
@@ -102,16 +105,18 @@ async def export_domain_yaml(
     domain_code: str,
     services: ServicesDep,
     include_disabled: bool = False,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     yaml_text = await services.asset_store.export_domain_yaml(
         domain_code,
         include_disabled=include_disabled,
     )
-    return {
-        "domain_code": domain_code,
-        "include_disabled": include_disabled,
-        "yaml_text": yaml_text,
-    }
+    return ok(
+        {
+            "domain_code": domain_code,
+            "include_disabled": include_disabled,
+            "yaml_text": yaml_text,
+        }
+    )
 
 
 @router.post("/yaml/import")
@@ -119,7 +124,7 @@ async def import_yaml(
     body: YamlImportRequest,
     services: ServicesDep,
     x_actor: OptionalActorHeader = None,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     actor = None if body.preview else require_actor(x_actor)
     items = parse_yaml_assets(body.yaml_text)
     plan = await services.asset_store.import_yaml(
@@ -127,46 +132,48 @@ async def import_yaml(
         actor=actor,
         dry_run=body.preview,
     )
-    return {
-        "preview": body.preview,
-        "created_count": len(plan.created),
-        "updated_count": len(plan.updated),
-        "status_change_count": len(plan.status_changes),
-        "unchanged_count": len(plan.unchanged),
-        "disabled_warning_count": len(plan.disabled_warnings),
-        "created": [
-            {"asset_type": i.asset_type.value, "asset_key": i.asset_key, "source": i.source}
-            for i in plan.created
-        ],
-        "updated": [
-            {
-                "asset_type": d.item.asset_type.value,
-                "asset_key": d.item.asset_key,
-                "changed_fields": list(d.changed_fields),
-            }
-            for d in plan.updated
-        ],
-        "status_changes": [
-            {
-                "asset_type": s.item.asset_type.value,
-                "asset_key": s.item.asset_key,
-                "old_status": s.old_status,
-                "new_status": s.new_status,
-            }
-            for s in plan.status_changes
-        ],
-        "disabled_warnings": [
-            {"asset_type": i.asset_type.value, "asset_key": i.asset_key}
-            for i in plan.disabled_warnings
-        ],
-    }
+    return ok(
+        {
+            "preview": body.preview,
+            "created_count": len(plan.created),
+            "updated_count": len(plan.updated),
+            "status_change_count": len(plan.status_changes),
+            "unchanged_count": len(plan.unchanged),
+            "disabled_warning_count": len(plan.disabled_warnings),
+            "created": [
+                {"asset_type": i.asset_type.value, "asset_key": i.asset_key, "source": i.source}
+                for i in plan.created
+            ],
+            "updated": [
+                {
+                    "asset_type": d.item.asset_type.value,
+                    "asset_key": d.item.asset_key,
+                    "changed_fields": list(d.changed_fields),
+                }
+                for d in plan.updated
+            ],
+            "status_changes": [
+                {
+                    "asset_type": s.item.asset_type.value,
+                    "asset_key": s.item.asset_key,
+                    "old_status": s.old_status,
+                    "new_status": s.new_status,
+                }
+                for s in plan.status_changes
+            ],
+            "disabled_warnings": [
+                {"asset_type": i.asset_type.value, "asset_key": i.asset_key}
+                for i in plan.disabled_warnings
+            ],
+        }
+    )
 
 
 @router.post("/embeddings/sync")
 async def sync_embeddings(
     body: EmbeddingSyncRequest,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     if services.embedder is None:
         raise ConfigurationError(
             "未配置向量模型（DATAPILOT_EMBED_BASE_URL / DATAPILOT_EMBED_API_KEY / "
@@ -177,16 +184,18 @@ async def sync_embeddings(
             domain_code=body.domain_code,
             embedder=services.embedder,
         )
-        return {
-            "results": [serialize_value(item) for item in results],
-            "stale_deleted": stale_deleted,
-        }
+        return ok(
+            {
+                "results": [serialize_value(item) for item in results],
+                "stale_deleted": stale_deleted,
+            }
+        )
     if body.domain_code is not None:
         result = await services.asset_store.sync_embeddings(
             body.domain_code,
             embedder=services.embedder,
         )
-        return {"results": [serialize_value(result)], "stale_deleted": 0}
+        return ok({"results": [serialize_value(result)], "stale_deleted": 0})
 
     domains = await services.asset_store.list_assets(AssetType.DOMAIN, include_disabled=False)
     synced: list[dict[str, Any]] = []
@@ -200,4 +209,4 @@ async def sync_embeddings(
             embedder=services.embedder,
         )
         synced.append(serialize_value(res))
-    return {"results": synced, "stale_deleted": 0}
+    return ok({"results": synced, "stale_deleted": 0})

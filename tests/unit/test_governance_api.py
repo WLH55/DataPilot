@@ -151,6 +151,34 @@ class _StubDorisAdapter(WarehouseAdapter):
         )
 
 
+def _unwrap(resp: httpx.Response) -> Any:
+    """Assert unified success envelope and X-Request-ID header, returning payload data."""
+    body = resp.json()
+    assert body["code"] == "OK"
+    assert body["message"] == "ok"
+    assert body["request_id"]
+    assert body["request_id"] == resp.headers["X-Request-ID"]
+    return body["data"]
+
+
+def _assert_error(
+    resp: httpx.Response,
+    *,
+    status_code: int,
+    code: str,
+) -> dict[str, Any]:
+    """Assert unified error envelope preserving HTTP status and X-Request-ID."""
+    assert resp.status_code == status_code
+    body = resp.json()
+    assert body["code"] == code
+    assert isinstance(body["message"], str) and body["message"]
+    assert body["data"] is None
+    assert isinstance(body["issues"], list)
+    assert body["request_id"]
+    assert body["request_id"] == resp.headers["X-Request-ID"]
+    return body
+
+
 def _make_test_app(
     pg_engine: AsyncEngine,
     *,
@@ -159,6 +187,7 @@ def _make_test_app(
 ) -> tuple[Any, ApiServices]:
     cipher = PasswordCipher([generate_fernet_key()])
     settings = ApiSettings(
+        env="test",
         database_url="postgresql+psycopg://unused",
         admin_token=admin_token,
         dev_allow_anonymous=dev_allow_anonymous,
@@ -195,10 +224,12 @@ async def test_auth_fail_closed_and_actor_enforcement(pg_engine: AsyncEngine) ->
     ) as client:
         h = await client.get("/api/v1/health")
         assert h.status_code == 200
-        assert h.json()["auth_mode"] == "unconfigured"
+        health_data = _unwrap(h)
+        assert health_data["auth_mode"] == "unconfigured"
+        assert health_data["env"] == "test"
 
         denied = await client.get("/api/v1/semantic/domains")
-        assert denied.status_code == 503
+        _assert_error(denied, status_code=503, code="SERVICE_UNAVAILABLE")
 
     # 2. Token configured -> missing / wrong token gets 401; valid token works; missing actor 400.
     app, _ = _make_test_app(pg_engine, admin_token="top-secret-token")
@@ -206,25 +237,71 @@ async def test_auth_fail_closed_and_actor_enforcement(pg_engine: AsyncEngine) ->
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
     ) as client:
-        assert (await client.get("/api/v1/semantic/domains")).status_code == 401
-        assert (
+        _assert_error(
+            await client.get("/api/v1/semantic/domains"),
+            status_code=401,
+            code="UNAUTHORIZED",
+        )
+        _assert_error(
             await client.get(
                 "/api/v1/semantic/domains",
                 headers={"Authorization": "Bearer wrong"},
-            )
-        ).status_code == 401
+            ),
+            status_code=401,
+            code="UNAUTHORIZED",
+        )
 
         auth_headers = {"Authorization": "Bearer top-secret-token"}
         ok = await client.get("/api/v1/semantic/domains", headers=auth_headers)
         assert ok.status_code == 200
-        assert ok.json() == []
+        assert _unwrap(ok) == []
 
         no_actor = await client.post(
             "/api/v1/semantic/assets",
             headers=auth_headers,
             json={"asset_type": "domain", "payload": {"name": "实时看板"}},
         )
-        assert no_actor.status_code == 400
+        _assert_error(no_actor, status_code=400, code="BAD_REQUEST")
+
+
+async def test_api_response_envelope_request_id_and_error_mapping(
+    pg_engine: AsyncEngine,
+) -> None:
+    app, _ = _make_test_app(pg_engine, admin_token="tok-env")
+
+    @app.get("/api/v1/test-boom")
+    async def _boom() -> dict[str, Any]:
+        raise RuntimeError("super-secret-db-stack")
+
+    auth = {"Authorization": "Bearer tok-env"}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        # Valid incoming X-Request-ID is echoed cleanly
+        h = await client.get("/api/v1/health", headers={"X-Request-ID": "trace-custom-01"})
+        assert h.status_code == 200
+        assert h.headers["X-Request-ID"] == "trace-custom-01"
+        assert h.json()["request_id"] == "trace-custom-01"
+
+        # Invalid incoming X-Request-ID is replaced with generated req_*
+        h_bad = await client.get("/api/v1/health", headers={"X-Request-ID": "bad id with space"})
+        assert h_bad.status_code == 200
+        assert h_bad.headers["X-Request-ID"].startswith("req_")
+
+        # Missing resource -> 404 NOT_FOUND
+        not_found = await client.get("/api/v1/semantic/datasources/no_such_ds", headers=auth)
+        _assert_error(not_found, status_code=404, code="NOT_FOUND")
+
+        # Unknown route -> 404 NOT_FOUND
+        unknown = await client.get("/api/v1/does-not-exist", headers=auth)
+        _assert_error(unknown, status_code=404, code="NOT_FOUND")
+
+        # Unhandled exception -> 500 INTERNAL_ERROR without leaking traceback/message
+        boom = await client.get("/api/v1/test-boom", headers={"X-Request-ID": "trace-500"})
+        err_500 = _assert_error(boom, status_code=500, code="INTERNAL_ERROR")
+        assert err_500["request_id"] == "trace-500"
+        assert "super-secret-db-stack" not in err_500["message"]
 
 
 async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
@@ -251,7 +328,7 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             },
         )
         assert ds_res.status_code == 200
-        ds_body = ds_res.json()
+        ds_body = _unwrap(ds_res)
         assert "password" not in ds_body
         assert "encrypted_password" not in ds_body
 
@@ -269,14 +346,14 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             },
         )
         assert ds_upd.status_code == 200
-        assert ds_upd.json()["name"] == "主数仓-更新"
+        assert _unwrap(ds_upd)["name"] == "主数仓-更新"
 
         ping = await client.post(
             "/api/v1/semantic/datasources/doris_main/test",
             headers={"Authorization": "Bearer tok-1"},
         )
         assert ping.status_code == 200
-        assert ping.json()["ok"] is True
+        assert _unwrap(ping)["ok"] is True
 
         # 2. Preview-first table sync: preview=true works without X-Actor and writes zero rows.
         sync_preview = await client.post(
@@ -285,15 +362,19 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             json={"all_tables": True, "preview": True},
         )
         assert sync_preview.status_code == 200
-        assert sync_preview.json()["preview"] is True
-        assert sync_preview.json()["created_table_count"] == 2
+        sync_preview_data = _unwrap(sync_preview)
+        assert sync_preview_data["preview"] is True
+        assert sync_preview_data["created_table_count"] == 2
         assert (
-            await client.get(
-                "/api/v1/semantic/assets",
-                params={"asset_type": "table"},
-                headers={"Authorization": "Bearer tok-1"},
+            _unwrap(
+                await client.get(
+                    "/api/v1/semantic/assets",
+                    params={"asset_type": "table"},
+                    headers={"Authorization": "Bearer tok-1"},
+                )
             )
-        ).json() == []
+            == []
+        )
 
         sync_commit = await client.post(
             "/api/v1/semantic/datasources/doris_main/sync",
@@ -301,7 +382,7 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             json={"all_tables": True, "preview": False},
         )
         assert sync_commit.status_code == 200
-        assert sync_commit.json()["created_table_count"] == 2
+        assert _unwrap(sync_commit)["created_table_count"] == 2
 
         # 3. Domain + Table settings + Value Anchor + Join + Metric (with blank code auto-gen).
         ads_ref = "doris_main:tianji_bi.ads_daily"
@@ -354,7 +435,7 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             },
         )
         assert join_res.status_code == 200
-        join_key = join_res.json()["asset_key"]
+        join_key = _unwrap(join_res)["asset_key"]
 
         probe = await client.post(
             "/api/v1/semantic/joins/probe",
@@ -362,7 +443,7 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             json={"join_key": join_key},
         )
         assert probe.status_code == 200
-        assert probe.json()["fanout_detected"] is False
+        assert _unwrap(probe)["fanout_detected"] is False
 
         # Metric with blank code -> auto-generated CodeStr
         metric_auto = await client.post(
@@ -384,7 +465,7 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             },
         )
         assert metric_auto.status_code == 200
-        auto_code = metric_auto.json()["content"]["code"]
+        auto_code = _unwrap(metric_auto)["content"]["code"]
         assert auto_code.startswith("metric_")
 
         # Add official metric with readable code ad_spend for playground test
@@ -415,7 +496,7 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             params={"asset_type": "table", "asset_key": ads_ref},
         )
         assert impact.status_code == 200
-        assert len(impact.json()["items"]) >= 2
+        assert len(_unwrap(impact)["items"]) >= 2
 
         # Watermark refresh + Lint + Smoke Preview + Publish v1 & v2 + Rollback to v1
         wm = await client.post(
@@ -424,28 +505,28 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             json={"domain_code": "realtime"},
         )
         assert wm.status_code == 200
-        assert wm.json()["count"] == 2
+        assert _unwrap(wm)["count"] == 2
 
         lint = await client.get(
             "/api/v1/semantic/domains/realtime/lint",
             headers={"Authorization": "Bearer tok-1"},
         )
         assert lint.status_code == 200
-        assert lint.json()["ok"] is True
+        assert _unwrap(lint)["ok"] is True
 
         smoke = await client.post(
             "/api/v1/semantic/domains/realtime/smoke-preview",
             headers={"Authorization": "Bearer tok-1"},
         )
         assert smoke.status_code == 200
-        assert len(smoke.json()["items"]) == 2
+        assert len(_unwrap(smoke)["items"]) == 2
 
         pub1 = await client.post(
             "/api/v1/semantic/domains/realtime/publish",
             headers=headers,
         )
         assert pub1.status_code == 200
-        assert pub1.json()["version"] == 1
+        assert _unwrap(pub1)["version"] == 1
 
         # Add a rule -> Publish v2 -> Rollback to v1
         rule_res = await client.post(
@@ -467,7 +548,7 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             headers=headers,
         )
         assert pub2.status_code == 200
-        assert pub2.json()["version"] == 2
+        assert _unwrap(pub2)["version"] == 2
 
         rb = await client.post(
             "/api/v1/semantic/domains/realtime/rollback",
@@ -475,15 +556,15 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             json={"version": 1},
         )
         assert rb.status_code == 200
-        assert rb.json()["version"] == 1
+        assert _unwrap(rb)["version"] == 1
 
         # Domain summary shows v1 active
-        dom_cards = (
+        dom_cards = _unwrap(
             await client.get(
                 "/api/v1/semantic/domains",
                 headers={"Authorization": "Bearer tok-1"},
             )
-        ).json()
+        )
         assert len(dom_cards) == 1
         assert dom_cards[0]["active_version"] == 1
         assert dom_cards[0]["asset_counts"]["metric"] == 2
@@ -494,14 +575,14 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             headers={"Authorization": "Bearer tok-1"},
         )
         assert exported.status_code == 200
-        yaml_text = exported.json()["yaml_text"]
+        yaml_text = _unwrap(exported)["yaml_text"]
         yaml_preview = await client.post(
             "/api/v1/semantic/yaml/import",
             headers={"Authorization": "Bearer tok-1"},
             json={"yaml_text": yaml_text, "preview": True},
         )
         assert yaml_preview.status_code == 200
-        assert yaml_preview.json()["unchanged_count"] >= 4
+        assert _unwrap(yaml_preview)["unchanged_count"] >= 4
 
         # Playground: retrieve + check-sql (blocked) + run-sql (allowed with Chinese translation)
         ret = await client.post(
@@ -510,8 +591,9 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             json={"query": "广告消耗 视频", "domain_code": "realtime"},
         )
         assert ret.status_code == 200
-        assert ret.json()["status"] == "ok"
-        assert len(ret.json()["metrics"]) >= 1
+        ret_data = _unwrap(ret)
+        assert ret_data["status"] == "ok"
+        assert len(ret_data["metrics"]) >= 1
 
         blocked_sql = await client.post(
             "/api/v1/semantic/playground/check-sql",
@@ -522,7 +604,7 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             },
         )
         assert blocked_sql.status_code == 200
-        assert blocked_sql.json()["decision"]["passed"] is False
+        assert _unwrap(blocked_sql)["decision"]["passed"] is False
 
         run_ok = await client.post(
             "/api/v1/semantic/playground/run-sql",
@@ -538,7 +620,7 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             },
         )
         assert run_ok.status_code == 200
-        run_body = run_ok.json()
+        run_body = _unwrap(run_ok)
         assert run_body["status"] == "ok"
         assert run_body["lane"] == "green"
         assert run_body["display_rows"][0]["asset_type"] == "视频"
@@ -556,7 +638,8 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
                 "max_rows": 501,
             },
         )
-        assert too_many.status_code == 422
+        err_422 = _assert_error(too_many, status_code=422, code="VALIDATION_ERROR")
+        assert len(err_422["issues"]) >= 1
 
         # Proposals Inbox end-to-end (create -> list -> approve -> 409 on duplicate)
         prop_create = await client.post(
@@ -579,7 +662,7 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             },
         )
         assert prop_create.status_code == 201
-        prop_id = prop_create.json()["id"]
+        prop_id = _unwrap(prop_create)["id"]
 
         prop_approve = await client.post(
             f"/api/v1/semantic/proposals/{prop_id}/approve",
@@ -587,15 +670,16 @@ async def test_full_governance_api_workflow(pg_engine: AsyncEngine) -> None:
             json={"review_note": "通过"},
         )
         assert prop_approve.status_code == 200
-        assert prop_approve.json()["proposal"]["status"] == "approved"
-        assert prop_approve.json()["asset"]["asset_type"] == "verified_query"
+        prop_approve_data = _unwrap(prop_approve)
+        assert prop_approve_data["proposal"]["status"] == "approved"
+        assert prop_approve_data["asset"]["asset_type"] == "verified_query"
 
         prop_dup = await client.post(
             f"/api/v1/semantic/proposals/{prop_id}/approve",
             headers=headers,
             json={},
         )
-        assert prop_dup.status_code == 409
+        _assert_error(prop_dup, status_code=409, code="CONFLICT")
 
 
 async def test_patrol_scheduler_default_off_and_advisory_lock(pg_engine: AsyncEngine) -> None:
@@ -675,7 +759,7 @@ async def test_security_regressions_actor_empty_whitelist_cross_ds_and_rls_leak(
             },
         )
         assert zh_actor.status_code == 200
-        assert zh_actor.json()["updated_by"] == "张三"
+        assert _unwrap(zh_actor)["updated_by"] == "张三"
 
         # Seed table with confidential RLS column and disabled datasource.
         for payload_type, payload in (
@@ -729,8 +813,9 @@ async def test_security_regressions_actor_empty_whitelist_cross_ds_and_rls_leak(
             json={"query": "广告表", "domain_code": "sec_dom", "allowed_table_refs": []},
         )
         assert empty_wl.status_code == 200
-        assert empty_wl.json()["status"] == "no_access"
-        assert empty_wl.json()["tables"] == []
+        empty_wl_data = _unwrap(empty_wl)
+        assert empty_wl_data["status"] == "no_access"
+        assert empty_wl_data["tables"] == []
 
         # 3. Normal retrieve MUST NOT expose confidential rls_columns (repr=False stripped).
         normal_ret = await client.post(
@@ -739,8 +824,9 @@ async def test_security_regressions_actor_empty_whitelist_cross_ds_and_rls_leak(
             json={"query": "广告表", "domain_code": "sec_dom"},
         )
         assert normal_ret.status_code == 200
-        assert len(normal_ret.json()["tables"]) == 1
-        assert "rls_columns" not in normal_ret.json()["tables"][0]
+        normal_ret_data = _unwrap(normal_ret)
+        assert len(normal_ret_data["tables"]) == 1
+        assert "rls_columns" not in normal_ret_data["tables"][0]
 
         # 4. Cross-datasource execution attempt in run-sql MUST be rejected (400).
         cross_ds = await client.post(
@@ -753,7 +839,7 @@ async def test_security_regressions_actor_empty_whitelist_cross_ds_and_rls_leak(
                 "rls_bypass": True,
             },
         )
-        assert cross_ds.status_code == 400
+        _assert_error(cross_ds, status_code=400, code="BAD_REQUEST")
 
         # 5. Disabled datasource test & sync MUST NOT produce HTTP 500.
         await client.post(
@@ -776,11 +862,11 @@ async def test_security_regressions_actor_empty_whitelist_cross_ds_and_rls_leak(
         )
         test_disabled = await client.post("/api/v1/semantic/datasources/ds_a/test", headers=auth)
         assert test_disabled.status_code == 200
-        assert test_disabled.json()["ok"] is False
+        assert _unwrap(test_disabled)["ok"] is False
 
         sync_disabled = await client.post(
             "/api/v1/semantic/datasources/ds_a/sync",
             headers=auth,
             json={"all_tables": True, "preview": True},
         )
-        assert sync_disabled.status_code == 400
+        _assert_error(sync_disabled, status_code=400, code="BAD_REQUEST")

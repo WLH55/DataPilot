@@ -13,6 +13,7 @@ from datetime import date
 from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, build_scope
 
+from datapilot.core.contracts import Additivity
 from datapilot.data.guardrails._ast_common import (
     _BoundSource,
     _collect_own_select_columns,
@@ -498,11 +499,17 @@ class SqlGuardrail:
                 ordered_out_lineages.append(lin)
                 if out_cf in col_lineages_map:
                     prev_l = col_lineages_map[out_cf]
+                    merged_add = (
+                        prev_l.inferred_additivity
+                        if prev_l.inferred_additivity == lin.inferred_additivity
+                        else None
+                    )
                     col_lineages_map[out_cf] = _ExprLineage(
                         referenced_columns=prev_l.referenced_columns | lin.referenced_columns,
                         direct_ref=None,
                         is_masked=prev_l.is_masked or lin.is_masked,
                         metric_codes=prev_l.metric_codes | lin.metric_codes,
+                        inferred_additivity=merged_add,
                     )
                 else:
                     col_lineages_map[out_cf] = lin
@@ -563,6 +570,7 @@ class SqlGuardrail:
                         direct_column_name=direct_column_name,
                         referenced_columns=tuple(sorted(lin.referenced_columns)),
                         is_masked=lin.is_masked,
+                        inferred_additivity=lin.inferred_additivity,
                     )
                 )
 
@@ -632,6 +640,7 @@ class SqlGuardrail:
             is_masked = False
             metric_codes: set[str] = set()
             direct_refs: set[tuple[str, str] | None] = set()
+            additivities: set[Additivity | None] = set()
             for branch in branch_outputs:
                 if idx < len(branch.ordered_lineages):
                     b_lin = branch.ordered_lineages[idx]
@@ -639,12 +648,17 @@ class SqlGuardrail:
                     is_masked = is_masked or b_lin.is_masked
                     metric_codes.update(b_lin.metric_codes)
                     direct_refs.add(b_lin.direct_ref)
+                    additivities.add(b_lin.inferred_additivity)
+                else:
+                    additivities.add(None)
             unified_direct = next(iter(direct_refs)) if len(direct_refs) == 1 else None
+            unified_add = next(iter(additivities)) if len(additivities) == 1 else None
             merged_lin = _ExprLineage(
                 referenced_columns=frozenset(refs),
                 direct_ref=unified_direct,
                 is_masked=is_masked,
                 metric_codes=frozenset(metric_codes),
+                inferred_additivity=unified_add,
             )
             ordered_lineages.append(merged_lin)
             merged_cols[out_name.casefold()] = merged_lin

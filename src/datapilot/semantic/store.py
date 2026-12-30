@@ -1115,6 +1115,11 @@ class SemanticAssetStore:
             return ([res], 0)
         return await rebuild_all_embeddings(self._engine, active_embedder)
 
+    async def list_active_releases(self) -> list[ReleaseSnapshot]:
+        """List all currently active published module snapshots ordered by domain_code."""
+        async with self._engine.connect() as conn:
+            return await _load_all_active_releases_in_tx(conn)
+
     async def get_active_release(self, domain_code: str) -> ReleaseSnapshot | None:
         """Read the currently active snapshot for a module, or None if never published."""
         stmt = (

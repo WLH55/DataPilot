@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
@@ -35,9 +35,15 @@ class PasswordCipher:
         self._fernet = MultiFernet(fernets)
 
     @classmethod
-    def from_env(cls, env_var: str = SECRET_KEYS_ENV) -> PasswordCipher:
+    def from_env(
+        cls,
+        env_var: str = SECRET_KEYS_ENV,
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> PasswordCipher:
         """Load comma-separated Fernet keys from the environment (primary key first)."""
-        raw = os.environ.get(env_var, "")
+        source = os.environ if env is None else env
+        raw = source.get(env_var, "")
         return cls(raw.split(","))
 
     def encrypt(self, plaintext: str) -> str:

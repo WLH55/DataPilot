@@ -5,17 +5,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
-import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pymysql
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from datapilot.core.env import load_env_mapping
 from datapilot.core.errors import DataPilotError, NotFoundError
-from datapilot.core.security import generate_fernet_key
+from datapilot.core.security import SECRET_KEYS_ENV, PasswordCipher, generate_fernet_key
 from datapilot.data.adapters import CostCheckConfig, DatasourceOptions
 from datapilot.data.executor import SafeQueryExecutor
 from datapilot.data.guardrails import GuardrailConfig, GuardrailContext, SqlGuardrail
@@ -336,33 +336,37 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _resolve_db_url(args: argparse.Namespace) -> str:
-    url = getattr(args, "database_url", None) or os.environ.get("DATAPILOT_DATABASE_URL", "")
+def _resolve_db_url(args: argparse.Namespace, env: Mapping[str, str]) -> str:
+    url = getattr(args, "database_url", None) or env.get("DATAPILOT_DATABASE_URL", "")
     if not url.strip():
         raise ValueError("缺少数据库连接串：请传入 --database-url 或设置 DATAPILOT_DATABASE_URL")
     return normalize_psycopg_url(url.strip())
 
 
-def _resolve_actor(args: argparse.Namespace) -> str:
-    actor = getattr(args, "actor", None) or os.environ.get("DATAPILOT_ACTOR", "")
+def _resolve_actor(args: argparse.Namespace, env: Mapping[str, str]) -> str:
+    actor = getattr(args, "actor", None) or env.get("DATAPILOT_ACTOR", "")
     if not actor.strip():
         raise ValueError("缺少操作人：请传入 --actor 或设置 DATAPILOT_ACTOR")
     return actor.strip()
 
 
-def _resolve_datasource_password(args: argparse.Namespace) -> str:
+def _resolve_datasource_password(args: argparse.Namespace, env: Mapping[str, str]) -> str:
     if args.empty_password:
         return ""
     if args.password_env:
         env_name = str(args.password_env).strip()
-        if env_name not in os.environ:
+        if env_name not in env:
             raise ValueError(f"环境变量未设置: {env_name}")
-        return os.environ[env_name]
+        return env[env_name]
     return getpass.getpass("请输入数据源只读密码: ")
 
 
-def _build_optional_embedder(*, required: bool) -> EmbeddingClient | None:
-    config = EmbeddingConfig.from_env(required=required)
+def _build_optional_embedder(
+    *,
+    required: bool,
+    env: Mapping[str, str],
+) -> EmbeddingClient | None:
+    config = EmbeddingConfig.from_env(required=required, env=env)
     if config is None:
         return None
     return OpenAIEmbeddingClient(config)
@@ -457,7 +461,8 @@ async def _dispatch(args: argparse.Namespace) -> int:
         print(generate_fernet_key())
         return 0
 
-    db_url = _resolve_db_url(args)
+    effective_env = load_env_mapping()
+    db_url = _resolve_db_url(args, effective_env)
     actor: str | None = None
     needs_actor = args.command in (
         "publish",
@@ -467,17 +472,21 @@ async def _dispatch(args: argparse.Namespace) -> int:
         "datasource-enable",
     ) or (args.command in ("import", "sync") and not args.dry_run)
     if needs_actor:
-        actor = _resolve_actor(args)
+        actor = _resolve_actor(args, effective_env)
+
+    cipher: PasswordCipher | None = None
+    if effective_env.get(SECRET_KEYS_ENV, "").strip():
+        cipher = PasswordCipher.from_env(env=effective_env)
 
     embedder: EmbeddingClient | None = None
     engine = create_async_engine(db_url)
     try:
         if args.command in ("publish", "rollback", "retrieve"):
-            embedder = _build_optional_embedder(required=False)
+            embedder = _build_optional_embedder(required=False, env=effective_env)
         elif args.command in ("sync-embeddings", "rebuild-embeddings"):
-            embedder = _build_optional_embedder(required=True)
+            embedder = _build_optional_embedder(required=True, env=effective_env)
         store = SemanticAssetStore(engine, embedder=embedder)
-        wh_store = WarehouseSyncStore(engine)
+        wh_store = WarehouseSyncStore(engine, cipher=cipher)
         retriever = SemanticRetriever(engine, embedder=embedder)
         if args.command == "import":
             plan = await store.import_yaml(args.path, actor=actor, dry_run=args.dry_run)
@@ -661,7 +670,7 @@ async def _dispatch(args: argparse.Namespace) -> int:
 
         if args.command == "datasource-set":
             assert actor is not None
-            password = _resolve_datasource_password(args)
+            password = _resolve_datasource_password(args, effective_env)
             opts_dict: dict[str, object] = {}
             if args.query_timeout is not None:
                 opts_dict["query_timeout_sec"] = args.query_timeout

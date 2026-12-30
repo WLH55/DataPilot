@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 
 from datapilot.api.deps import ActorDep, ServicesDep, require_admin_auth
+from datapilot.api.responses import ApiResponse, ok
 from datapilot.api.schemas import (
     AssetStatusChangeRequest,
     AssetUpsertRequest,
@@ -36,7 +37,7 @@ router = APIRouter(
 async def list_domain_summaries(
     services: ServicesDep,
     include_disabled: bool = True,
-) -> list[dict[str, Any]]:
+) -> ApiResponse[list[dict[str, Any]]]:
     """Return domain cards enriched with active version, asset counts, drift & proposal counts."""
     domains = await services.asset_store.list_assets(
         AssetType.DOMAIN,
@@ -147,7 +148,7 @@ async def list_domain_summaries(
                 "pending_proposal_count": pending_props_by_domain[dom.code],
             }
         )
-    return summaries
+    return ok(summaries)
 
 
 @router.get("/assets")
@@ -157,7 +158,7 @@ async def list_assets(
     domain_code: str | None = None,
     table_ref: str | None = None,
     include_disabled: bool = True,
-) -> list[dict[str, Any]]:
+) -> ApiResponse[list[dict[str, Any]]]:
     types_to_query = [asset_type] if asset_type is not None else list(AssetType)
     results: list[dict[str, Any]] = []
     for a_type in types_to_query:
@@ -168,7 +169,7 @@ async def list_assets(
             include_disabled=include_disabled,
         )
         results.extend(serialize_stored_asset(item) for item in items)
-    return results
+    return ok(results)
 
 
 @router.get("/assets/detail")
@@ -176,11 +177,11 @@ async def get_asset_detail(
     asset_type: AssetType,
     asset_key: str,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     item = await services.asset_store.get_asset(asset_type, asset_key)
     if item is None:
         raise NotFoundError(f"语义资产不存在: {asset_type.value}|{asset_key}")
-    return serialize_stored_asset(item)
+    return ok(serialize_stored_asset(item))
 
 
 @router.post("/assets")
@@ -188,10 +189,10 @@ async def upsert_asset(
     body: AssetUpsertRequest,
     actor: ActorDep,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     prepared = ensure_asset_code(body.asset_type, body.payload)
     stored = await services.asset_store.upsert_asset(body.asset_type, prepared, actor=actor)
-    return serialize_stored_asset(stored)
+    return ok(serialize_stored_asset(stored))
 
 
 @router.post("/assets/disable")
@@ -199,13 +200,13 @@ async def disable_asset(
     body: AssetStatusChangeRequest,
     actor: ActorDep,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     stored = await services.asset_store.disable_asset(
         body.asset_type,
         body.asset_key,
         actor=actor,
     )
-    return serialize_stored_asset(stored)
+    return ok(serialize_stored_asset(stored))
 
 
 @router.post("/assets/enable")
@@ -213,13 +214,13 @@ async def enable_asset(
     body: AssetStatusChangeRequest,
     actor: ActorDep,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     stored = await services.asset_store.enable_asset(
         body.asset_type,
         body.asset_key,
         actor=actor,
     )
-    return serialize_stored_asset(stored)
+    return ok(serialize_stored_asset(stored))
 
 
 @router.get("/impact")
@@ -227,15 +228,15 @@ async def analyze_impact(
     asset_type: AssetType,
     asset_key: str,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     report = await services.asset_store.analyze_impact(asset_type, asset_key)
-    return serialize_value(report)
+    return ok(serialize_value(report))
 
 
 @router.post("/joins/probe")
 async def probe_join(
     body: JoinProbeRequest,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     result = await services.warehouse_store.probe_join(body.join_key)
-    return serialize_value(result)
+    return ok(serialize_value(result))

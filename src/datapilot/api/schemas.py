@@ -11,6 +11,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from datapilot.agent.grounding import GroundingSeverity
+from datapilot.core.env import AppEnv
 from datapilot.data.adapters.base import DatasourceOptions, WarehouseEngine
 from datapilot.semantic.assets import (
     AssetStatus,
@@ -198,8 +200,41 @@ class PlaygroundSqlRequest(_StrictRequest):
     max_rows: int = Field(default=100, ge=1, le=500)
 
 
+# ---------------------------------------------------------------------------
+# Agent Ask (Spec A synchronous debug endpoint)
+# ---------------------------------------------------------------------------
+
+
+class AgentAskRequest(_StrictRequest):
+    question: NonEmptyStr
+    domain_code: CodeStr | None = None
+    session_id: str | None = None
+    allowed_table_refs: list[str] | None = None
+    rls_filters: dict[str, list[str]] = Field(default_factory=dict)
+    rls_bypass: bool = False
+    can_view_masked: bool = True
+    can_view_confidential: bool = False
+    reference_date: date | None = None
+
+
+class AgentAskResponse(BaseModel):
+    session_id: str
+    answer: str
+    model: str
+    steps: int
+    grounding_passed: bool
+    grounding_severity: GroundingSeverity = "pass"
+    grounding_retries: int
+    grounding_fallback_used: bool
+    brake_triggered: str | None = None
+    data_objects: list[dict[str, Any]] = Field(default_factory=list)
+    events: list[dict[str, Any]] = Field(default_factory=list)
+    usage: dict[str, int] = Field(default_factory=dict)
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
+    env: AppEnv = "dev"
     auth_mode: Literal["token", "dev_anonymous", "unconfigured"]
     patrol_interval_minutes: int
 

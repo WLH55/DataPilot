@@ -44,7 +44,7 @@ flowchart TB
 
     subgraph L3["Layer 3: Agent 核心层 (单主大脑 + 零业务逻辑内核)"]
         PRE["Pre-Hook: 身份权限 + check_answerable 预检 + HarnessPolicy (Fast / Deep)"]
-        LOOP["Core Agent Loop (LangGraph + PG 断点续传 + 悬挂归一 + 硬刹车)"]
+        LOOP["Core Agent Loop (极简自研异步循环 + 透明 PG 状态表 + 悬挂归一 + 硬刹车)"]
         TOOLS["固定原子工具集 (7-8 个通用能力)"]
         SKILLS["热插拔 Skills (纯数据图表模板 Skill + 分析方法 SOP)"]
         MEM["显式可控三层记忆 (血缘工作记忆 + 确认制偏好 + 分类失效)"]
@@ -163,7 +163,7 @@ flowchart TB
    - **Routing（意图与策略路由）** + **Guardrailed ReAct（受控工具循环）** + **Plan-and-Execute + HITL（规划与暂停确认）** + **Progressive Disclosure（渐进式披露）** + **CodeAct + Data-Native（代码即行动 + 数据血缘）** + **Evaluator–Optimizer（双阶反思校验）**（专题长报告再按需叠加 **Orchestrator–Workers**）。
 3. **极简 `Core Agent Loop` + `HarnessPolicy` 双模驱动**
    - **前置低成本预检**：入口先跑毫秒级 **`check_answerable`**（核对必需业务实体/字面量覆盖度），库里完全无相关数据时 0 次 SQL 直接诚实拒答。
-   - **断点续传与悬挂归一**：基于 **LangGraph + `AsyncPostgresSaver`** 落库全状态；恢复会话时自动执行 **`reconcile_dangling_tool_calls()`** 将进程崩溃遗留的未闭合工具调用归一为 `interrupted` 终态，杜绝 HTTP 400 锁死会话。
+   - **断点续传与悬挂归一**：采用**极简自研异步循环 + 透明 PG 会话/步骤表**落库全状态（不引入 LangGraph，避免双写状态与黑盒，详见 [12-agent-layer-design-and-qa.md](./12-agent-layer-design-and-qa.md)）；恢复会话时自动执行 **`reconcile_dangling_tool_calls()`** 将进程崩溃遗留的未闭合工具调用归一为 `interrupted` 终态，杜绝 HTTP 400 锁死会话。
    - **动态条件提示词（`PromptComposer`）**：按当前 `active_tools`、`policy` 与入口渠道动态拼装 System Prompt，禁用某工具即同步抹除其规则说明。
    - **5 类外置纯函数硬刹车**：最大步数上限、连续非法参数上限、单工具累计报错上限、完全相同参数重复调用上限、连续复读步数上限。
    - **同一套内核由 `HarnessPolicy` 驱动双模**：
@@ -177,7 +177,7 @@ flowchart TB
      - **分析方法 Skill**：沉淀资深分析师 SOP（异动归因拆解、Mix-Shift 结构分析、周期复盘框架，强制输出“先减法、配参照、带置信度的 A/B 可选项与 Owner，不替人拍板”）。
    - **数据驱动语义层**：全部业务事实由 Layer 1 动态注入。
 5. **上下文精准预算与显式可控三层记忆**
-   - **双层清晰预算（不混淆 Token 与字符）**：总上下文窗口按真实中文 Tokenizer 计 Token（保护核心语义/口径桶永不先裁，超 60% 触发折叠早期试错过程，无损保留存活 `DataObject` 血缘与已确认口径）；单次工具观测输出上限 **8,000 字符 / 40 行**。
+   - **两级渐进预算（不混淆 Token 与字符）**：优先读接口实测 `usage.prompt_tokens` 并辅以保守估算兜底（不引入 `tiktoken`），有效预算封顶 `min(model_window, 128_000)`——**~60% 零成本折叠早期旧工具大输出**，**~80% 触发 `Fast` 结构化总结压缩**（保护核心语义/口径与存活 `DataObject` 血缘永不先裁，详见 [12-agent-layer-design-and-qa.md](./12-agent-layer-design-and-qa.md)）；单次工具观测输出上限 **8,000 字符 / 40 行**。
    - **显式可控三层记忆与严格冲突优先级**：`权限红线 > 企业认证口径 > 本次用户明确指令 > 个人确认偏好 > 部门默认偏好`。
      - 会话工作记忆：对话摘要 + `DataObject` 血缘账本（多轮追问支持纯视图 0 重查、局部改口径只重跑受影响半条链）；
      - 个人/部门长期偏好：采用「AI 提议 + 用户点确认后生效」，前端明确展示本次生效标签并支持一键开关/删除；
@@ -275,7 +275,7 @@ sequenceDiagram
 | 架构模块 | 推荐核心技术选型 | 核心理由 |
 | :--- | :--- | :--- |
 | **后端主服务 & API** | Python 3.12 + FastAPI + Pydantic v2 + SSE | 与现有仓库完全一致，数据与 AI 生态最成熟 |
-| **Agent 核心编排** | LangGraph + `AsyncPostgresSaver` + 自定义薄 `HarnessPolicy` | 原生 PG 断点续传、HITL 暂停恢复与流式事件 |
+| **Agent 核心编排** | 极简自研异步循环 + 透明 PG 会话/步骤表 + 薄 `HarnessPolicy` | 零黑盒与双写撕裂，原生支持暂停恢复、悬挂归一与流式事件（见 [12 号文档](./12-agent-layer-design-and-qa.md)） |
 | **元数据 & 语义底座** | PostgreSQL 17 + `pgvector` (`halfvec`) + SQLAlchemy Core | 单库多用，`pgvector` + 进程内 `BM25` 双路检索，零 `pg_trgm`/向量库/图库运维 |
 | **中间状态与二次计算** | 不可变 Zstd Parquet（本地目录/已有 PG）+ 无状态瞬时 DuckDB (`:memory:`) + PyArrow | 兼顾多 Worker 断点续传、零 OOM 与毫秒级跨源 Join，零新增 MinIO |
 | **SQL 护栏与引擎适配** | `sqlglot[c]`（90% 通用 AST）+ 可插拔 `WarehouseAdapter`（Doris / MySQL） | C 加速解析，一套护栏通吃多方言，引擎特化隔离在 10% Adapter |

@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 
 from datapilot.api.deps import ActorDep, ServicesDep, require_admin_auth
+from datapilot.api.responses import ApiResponse, ok
 from datapilot.api.schemas import (
     ProposalApproveRequest,
     ProposalCreateRequest,
@@ -29,23 +30,23 @@ async def list_proposals(
     services: ServicesDep,
     domain_code: str | None = None,
     status: ProposalStatus | None = None,
-) -> list[dict[str, Any]]:
+) -> ApiResponse[list[dict[str, Any]]]:
     items = await services.proposal_store.list_proposals(
         domain_code=domain_code,
         status=status,
     )
-    return [serialize_value(item) for item in items]
+    return ok([serialize_value(item) for item in items])
 
 
 @router.get("/{proposal_id}")
 async def get_proposal(
     proposal_id: int,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     item = await services.proposal_store.get_proposal(proposal_id)
     if item is None:
         raise NotFoundError(f"提议 #{proposal_id} 不存在")
-    return serialize_value(item)
+    return ok(serialize_value(item))
 
 
 @router.post("", status_code=201)
@@ -53,7 +54,7 @@ async def create_proposal(
     body: ProposalCreateRequest,
     actor: ActorDep,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     stored = await services.proposal_store.create_proposal(
         ProposalInput(
             domain_code=body.domain_code,
@@ -65,7 +66,7 @@ async def create_proposal(
         ),
         actor=actor,
     )
-    return serialize_value(stored)
+    return ok(serialize_value(stored))
 
 
 @router.post("/{proposal_id}/approve")
@@ -74,17 +75,19 @@ async def approve_proposal(
     body: ProposalApproveRequest,
     actor: ActorDep,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     proposal, stored_asset = await services.proposal_store.approve_proposal(
         proposal_id,
         actor=actor,
         override_payload=body.override_payload,
         review_note=body.review_note,
     )
-    return {
-        "proposal": serialize_value(proposal),
-        "asset": serialize_stored_asset(stored_asset),
-    }
+    return ok(
+        {
+            "proposal": serialize_value(proposal),
+            "asset": serialize_stored_asset(stored_asset),
+        }
+    )
 
 
 @router.post("/{proposal_id}/reject")
@@ -93,10 +96,10 @@ async def reject_proposal(
     body: ProposalRejectRequest,
     actor: ActorDep,
     services: ServicesDep,
-) -> dict[str, Any]:
+) -> ApiResponse[dict[str, Any]]:
     proposal = await services.proposal_store.reject_proposal(
         proposal_id,
         actor=actor,
         review_note=body.review_note,
     )
-    return serialize_value(proposal)
+    return ok(serialize_value(proposal))

@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing import Self
+
+from pydantic import Field, model_validator
+from pydantic_settings import (
+    BaseSettings,
+    DotEnvSettingsSource,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
+
+from datapilot.core.env import AppEnv, resolve_env_files
 
 
 class ApiSettings(BaseSettings):
@@ -11,11 +20,11 @@ class ApiSettings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="DATAPILOT_",
-        env_file=".env",
-        env_file_encoding="utf-8",
+        env_file_encoding="utf-8-sig",
         extra="ignore",
     )
 
+    env: AppEnv = "dev"
     database_url: str = "postgresql+psycopg://postgres@127.0.0.1:5432/datapilot"
     secret_keys: str | None = Field(default=None, repr=False)
     admin_token: str | None = Field(default=None, repr=False)
@@ -27,3 +36,32 @@ class ApiSettings(BaseSettings):
             "http://localhost:5173",
         ]
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Resolve layered `.env*` files dynamically at instantiation time."""
+        del dotenv_settings
+        env_files = resolve_env_files()
+        if env_files:
+            layered_dotenv = DotEnvSettingsSource(
+                settings_cls,
+                env_file=env_files,
+                env_file_encoding="utf-8-sig",
+            )
+            return (init_settings, env_settings, layered_dotenv, file_secret_settings)
+        return (init_settings, env_settings, file_secret_settings)
+
+    @model_validator(mode="after")
+    def _validate_prod_safety(self) -> Self:
+        if self.env == "prod" and self.dev_allow_anonymous:
+            raise ValueError(
+                "生产环境 (DATAPILOT_ENV=prod) 禁止开启 DATAPILOT_DEV_ALLOW_ANONYMOUS=true"
+            )
+        return self

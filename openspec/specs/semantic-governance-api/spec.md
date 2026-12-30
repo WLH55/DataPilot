@@ -103,3 +103,25 @@ The governance API SHALL expose playground endpoints (`POST /api/v1/semantic/pla
 #### Scenario: Blocked SQL is rejected without querying the warehouse
 - **WHEN** a user posts a write statement or missing-partition-filter query to `POST /api/v1/semantic/playground/check-sql` or `run-sql`
 - **THEN** the API returns a blocked guardrail response containing clear Chinese diagnostic reasons without executing the query against Doris/MySQL
+
+### Requirement: Unified API response envelope, semantic error codes, and request tracing
+All JSON REST endpoints under `/api/v1/...` (including `/api/v1/health`, `/api/v1/semantic/...`, and `/api/v1/agent/...`) SHALL return a unified JSON envelope `{"code": "OK", "message": "ok", "data": <payload>, "request_id": "<id>"}` on success while preserving semantic HTTP status codes (`200`/`201`). All error responses (including HTTP auth/routing errors, request/Pydantic validation errors, domain errors, upstream LLM/embedding failures, and unhandled `500` errors) MUST return `{"code": "<UPPER_SNAKE_ERROR_CODE>", "message": "<human-readable message>", "data": null, "issues": [...], "request_id": "<id>"}` with the corresponding HTTP status code (`400`/`401`/`404`/`409`/`422`/`500`/`502`/`503`) and MUST NOT leak internal stack traces. Every HTTP response SHALL carry an `X-Request-ID` header matching `request_id` (echoing valid client-supplied IDs or generating a fresh `req_*` ID).
+
+#### Scenario: Successful REST request returns unified OK envelope and X-Request-ID
+- **WHEN** a client calls `GET /api/v1/health` with header `X-Request-ID: trace-01`
+- **THEN** the API responds with HTTP `200`, header `X-Request-ID: trace-01`, and JSON body `{"code": "OK", "message": "ok", "data": {...}, "request_id": "trace-01"}`
+
+#### Scenario: Validation and domain errors return semantic string codes with null data
+- **WHEN** a client submits invalid input (e.g., `max_rows=501`) or requests a missing resource
+- **THEN** the API responds with HTTP `422` (`code: "VALIDATION_ERROR"`, non-empty `issues`) or HTTP `404` (`code: "NOT_FOUND"`) with `data: null` and matching `X-Request-ID`
+
+### Requirement: Unified multi-environment `.env` configuration and production safety guard
+The backend runtime (FastAPI `ApiSettings`, service assembly, `datapilot` CLI, semantic governance CLI, evaluation runner, and Alembic migrations) SHALL load environment defaults through a single stdlib-only layered loader (`datapilot.core.env`) controlled by `DATAPILOT_ENV` (`dev` default, `test`, `prod`) and optional `DATAPILOT_ENV_FILE` (`none` to disable file loading or an explicit file path). Precedence from lowest to highest SHALL be `.env` -> `.env.<env>` -> `.env.local` -> `.env.<env>.local` -> live process `os.environ` (with `DATAPILOT_ENV=test` intentionally skipping `.env.local`). When `DATAPILOT_ENV=prod`, enabling `DATAPILOT_DEV_ALLOW_ANONYMOUS=true` MUST fail fast at startup.
+
+#### Scenario: Process environment overrides layered `.env` files consistently
+- **WHEN** `.env`, `.env.dev`, `.env.local`, and process `os.environ` define overlapping `DATAPILOT_*` keys
+- **THEN** each higher layer overrides lower layers and live process `os.environ` always takes highest precedence across FastAPI and CLIs
+
+#### Scenario: Production environment forbids anonymous admin access
+- **WHEN** `ApiSettings` is instantiated with `DATAPILOT_ENV=prod` and `DATAPILOT_DEV_ALLOW_ANONYMOUS=true`
+- **THEN** validation fails immediately rather than starting an anonymous governance server
