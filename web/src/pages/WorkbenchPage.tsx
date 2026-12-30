@@ -1024,6 +1024,7 @@ export function WorkbenchPage() {
               blocks={activeReport.blocks}
               frozenObjects={activeReport.frozenObjects}
               dataObjects={localDataObjects}
+              isStreaming={isStreaming}
               onClose={() => setActiveReport(null)}
             />
           </div>

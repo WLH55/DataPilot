@@ -868,6 +868,7 @@ def test_store_rejects_blank_actor() -> None:
 async def test_publish_enriches_column_data_type_from_warehouse_table_states(
     pg_engine: AsyncEngine,
 ) -> None:
+    from datapilot.data.adapters import PhysicalColumnInfo
     from datapilot.db.tables import warehouse_table_states
 
     store = SemanticAssetStore(pg_engine)
@@ -880,9 +881,27 @@ async def test_publish_enriches_column_data_type_from_warehouse_table_states(
                 table_ref=T_ADS,
                 schema_fingerprint="sha256:test",
                 columns_snapshot=[
-                    {"column_name": "stat_date", "data_type": "DATE"},
-                    {"column_name": "cost_micros", "data_type": "BIGINT"},
-                    {"column_name": "project_id", "data_type": "BIGINT"},
+                    PhysicalColumnInfo(
+                        column_name="stat_date",
+                        data_type="DATE",
+                        raw_type="date",
+                        is_nullable=False,
+                        is_key=True,
+                    ).to_dict(),
+                    PhysicalColumnInfo(
+                        column_name="cost_micros",
+                        data_type="BIGINT",
+                        raw_type="bigint(20)",
+                        is_nullable=False,
+                        is_key=False,
+                    ).to_dict(),
+                    PhysicalColumnInfo(
+                        column_name="project_id",
+                        data_type="BIGINT",
+                        raw_type="bigint(20)",
+                        is_nullable=False,
+                        is_key=True,
+                    ).to_dict(),
                 ],
             )
         )

@@ -64,6 +64,7 @@ interface ReportCanvasProps {
   blocks: ReportBlock[];
   frozenObjects?: Record<string, FrozenObjectSnapshot>;
   dataObjects?: DataObjectMeta[];
+  isStreaming?: boolean;
   onClose: () => void;
 }
 
@@ -392,6 +393,7 @@ export function ReportCanvas({
   blocks,
   frozenObjects,
   dataObjects,
+  isStreaming = false,
   onClose,
 }: ReportCanvasProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -415,7 +417,7 @@ export function ReportCanvas({
     queries: missingIds.map((objId) => ({
       queryKey: ["agent-report-object-rows", sessionId, objId],
       queryFn: () => api.getObjectRows(sessionId, objId, { offset: 0, limit: 500 }),
-      enabled: Boolean(sessionId && objId),
+      enabled: Boolean(sessionId && objId) && !isStreaming,
       retry: false,
     })),
   });
@@ -471,13 +473,13 @@ export function ReportCanvas({
               frozenSnapshot: null,
             }
           : null,
-        loading: Boolean(q?.isLoading),
+        loading: Boolean(q?.isLoading || (isStreaming && !resp)),
         error: q?.error ?? null,
       });
     }
 
     return map;
-  }, [uniqueObjIds, frozenObjects, metaById, missingIds, fetchedQueries]);
+  }, [uniqueObjIds, frozenObjects, metaById, missingIds, fetchedQueries, isStreaming]);
 
   const resolvedList = useMemo(
     () =>
