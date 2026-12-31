@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from collections.abc import AsyncIterator, Mapping, Sequence
 from decimal import Decimal
 from typing import Any, Literal, cast
@@ -43,9 +42,10 @@ from datapilot.core.errors import (
 from datapilot.data.parquet_store import validate_parquet_ids, validate_session_id
 from datapilot.llm.chat import LlmError
 from datapilot.llm.embedding import EmbeddingError
+from datapilot.observability import get_logger
 from datapilot.semantic.retriever import AccessScope
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 SSE_HEARTBEAT_SECONDS = 15.0
 _ACTIVE_STREAM_TASKS: set[asyncio.Task[Any]] = set()
@@ -86,7 +86,12 @@ def _map_stream_exception(exc: Exception, *, request_id: str | None) -> tuple[st
         return "UPSTREAM_EMBEDDING_ERROR", str(exc)
     if isinstance(exc, (DataPilotError, ValueError)):
         return "BAD_REQUEST", str(exc)
-    logger.exception("Unhandled SSE agent stream exception (request_id=%s)", request_id)
+    logger.error(
+        "agent.stream.unhandled_exception",
+        request_id=request_id,
+        error_type=type(exc).__name__,
+        exc_info=True,
+    )
     return "INTERNAL_ERROR", "流式分析过程中发生服务器内部错误，请稍后重试"
 
 

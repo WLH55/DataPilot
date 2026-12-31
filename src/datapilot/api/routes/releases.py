@@ -125,7 +125,7 @@ async def import_yaml(
     services: ServicesDep,
     x_actor: OptionalActorHeader = None,
 ) -> ApiResponse[dict[str, Any]]:
-    actor = None if body.preview else require_actor(x_actor)
+    actor = None if body.preview else await require_actor(x_actor)
     items = parse_yaml_assets(body.yaml_text)
     plan = await services.asset_store.import_yaml(
         items,

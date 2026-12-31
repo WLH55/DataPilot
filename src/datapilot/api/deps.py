@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -52,6 +51,7 @@ from datapilot.llm.embedding import (
     OpenAIEmbeddingClient,
 )
 from datapilot.memory.session_store import PgSessionStore
+from datapilot.observability import bind_log_context, get_logger
 from datapilot.semantic.errors import ProposalConflictError, PublishError, YamlImportError
 from datapilot.semantic.join_graph import JoinPathsResult
 from datapilot.semantic.proposal_store import SemanticProposalStore
@@ -84,7 +84,7 @@ class ApiServices:
     owns_engine: bool = True
 
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def build_services(
@@ -494,7 +494,7 @@ def _validate_actor_header(cleaned: str) -> str:
     return cleaned
 
 
-def require_actor(
+async def require_actor(
     x_actor: Annotated[str | None, Header(alias="X-Actor")] = None,
 ) -> str:
     """Require non-empty caller attribution header (supports percent-encoded UTF-8 names)."""
@@ -504,19 +504,25 @@ def require_actor(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="写操作必须在请求头中提供操作人署名 X-Actor",
         )
-    return _validate_actor_header(cleaned)
+    actor = _validate_actor_header(cleaned)
+    bind_log_context(actor=actor)
+    return actor
 
 
-def resolve_agent_actor(
+async def resolve_agent_actor(
     x_actor: Annotated[str | None, Header(alias="X-Actor")] = None,
 ) -> str:
     """Resolve optional caller attribution header for Agent routes (defaults to 'default')."""
     if x_actor is None or not x_actor.strip():
+        bind_log_context(actor="default")
         return "default"
     cleaned = unquote(x_actor).strip()
     if not cleaned:
+        bind_log_context(actor="default")
         return "default"
-    return _validate_actor_header(cleaned)
+    actor = _validate_actor_header(cleaned)
+    bind_log_context(actor=actor)
+    return actor
 
 
 ServicesDep = Annotated[ApiServices, Depends(get_services)]
@@ -636,8 +642,15 @@ def register_exception_handlers(app: FastAPI) -> None:
         return error_response(400, "BAD_REQUEST", str(exc), request=request)
 
     @app.exception_handler(Exception)
-    async def _handle_unexpected_error(request: Request, _exc: Exception) -> JSONResponse:
-        logger.exception("Unhandled API exception (request_id=%s)", get_request_id(request))
+    async def _handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        logger.error(
+            "api.unhandled_exception",
+            request_id=get_request_id(request),
+            method=request.method,
+            path=request.url.path,
+            error_type=type(exc).__name__,
+            exc_info=True,
+        )
         return error_response(
             500,
             "INTERNAL_ERROR",

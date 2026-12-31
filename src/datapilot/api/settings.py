@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import (
@@ -14,6 +14,11 @@ from pydantic_settings import (
 
 from datapilot.core.contracts import DUCKDB_MEMORY_LIMIT_RE
 from datapilot.core.env import AppEnv, resolve_env_files
+
+DEFAULT_LOG_DIR = ".datapilot_data/logs"
+DEFAULT_LOG_MAX_BYTES = 50 * 1024 * 1024
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
+LogFormat = Literal["auto", "console", "json"]
 
 
 class ApiSettings(BaseSettings):
@@ -37,12 +42,44 @@ class ApiSettings(BaseSettings):
     duckdb_memory_limit: str = "512MB"
     duckdb_threads: int = Field(default=2, ge=1, le=16)
     duckdb_timeout_seconds: float = Field(default=10.0, gt=0.0, le=120.0)
+    log_level: LogLevel = "INFO"
+    log_dir: str | None = None
+    log_format: LogFormat = "auto"
+    log_max_bytes: int = Field(
+        default=DEFAULT_LOG_MAX_BYTES,
+        ge=1024,
+        le=1024 * 1024 * 1024,
+    )
+    log_retention_days: int = Field(default=14, ge=1, le=365)
     cors_origins: list[str] = Field(
         default_factory=lambda: [
             "http://127.0.0.1:5173",
             "http://localhost:5173",
         ]
     )
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _normalize_log_level(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
+
+    @field_validator("log_format", mode="before")
+    @classmethod
+    def _normalize_log_format(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    def resolve_log_dir(self) -> str | None:
+        """Resolve effective log directory: test disables by default; empty string disables."""
+        if self.log_dir is not None:
+            cleaned = self.log_dir.strip()
+            return cleaned or None
+        if self.env == "test":
+            return None
+        return DEFAULT_LOG_DIR
 
     @field_validator("duckdb_memory_limit")
     @classmethod

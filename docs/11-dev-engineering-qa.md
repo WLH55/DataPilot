@@ -503,3 +503,59 @@ WebSocket (ws:// 独立协议，全双工常驻连接):
 
 
 
+---
+
+### Q34：`uv run python ...` 和直接敲 `python ...` 执行脚本有什么区别？
+
+- **一句话结论**：`uv run` 会自动切换到项目专属的 `.venv` 虚拟环境并按 `uv.lock` 检查补齐依赖；直接敲 `python` 只认当前终端手动激活的那个 Python 环境。
+- **对比**：
+  - **是否需要激活环境**：直接 `python` 必须先激活虚拟环境，否则容易跑到系统全局 Python 报 `ModuleNotFoundError`；`uv run` 新开终端就能直接跑。
+  - **依赖同步**：拉新代码新增依赖后，`uv run` 运行前会自动对照 `pyproject.toml` / `uv.lock` 补齐；直接 `python` 不会自动装包。
+  - **何时效果一致**：当终端已手动激活项目 `.venv`（如提示符显示 `(datapilot)`）且依赖已同步时，两者运行结果一致；但日常与团队文档统一推荐使用 `uv run`，避免环境跑串。
+
+---
+
+### Q35：日志里的 `request_id` 和 `session_id` 有什么区别？分别什么时候用？
+
+- **一句话结论**：`request_id` 是**每一次 HTTP 接口请求的独立挂号单号**（全系统所有接口都有，不只是问数）；`session_id` 是**同一轮对话窗口跨多轮追问的会话号**。
+- **典型对比**：
+  - 管理员在治理台点“发布语义版本” → `request_id=req_00aa11bb`，无 `session_id`；
+  - 用户深度分析第 1 问抛出大纲暂停 → `request_id=req_7a3c9f12`，`session_id=sess_881a`（内部检索、多次 LLM、护栏、Doris 全带这同一个 `request_id`）；
+  - 用户点“确认继续”或发第 2 轮追问 → 换了新 `request_id=req_9d4e2c01`，但 **`session_id` 仍是 `sess_881a`**；
+  - 非 HTTP 入口（`uv run datapilot ask` 与后台定时巡检）自动签发 `cli_*` / `patrol_*` 放入同一个 `request_id` 字段，消灭无主日志。
+- **排查用法**：查单次点击报错/卡顿搜 `uv run datapilot logs --request-id <id>`；追跨多轮上下文因果搜 `--session-id <id>`。
+
+---
+
+### Q36：为什么日志要做“按天 00:00 懒触发 + 单文件 50MB”双触发轮转？Windows 下锁文件怎么办？
+
+- **为什么不能只按 0 点切分**：如果下午出现死循环狂刷报错，单日 `app.jsonl` 可能直接暴涨到数 GB 撑爆磁盘且无法打开。因此 [rotation.py](../src/datapilot/observability/rotation.py) 采用双触发：
+  - **跨天懒触发**：过本地 00:00 后，**写到第一条新日志时**才把旧文件归档压缩为 `app.2026-12-30.jsonl.gz`（半夜无人访问不空转、不产空文件）；
+  - **单文件上限兜底**：单文件将超过 50 MB（`DATAPILOT_LOG_MAX_BYTES`）时立刻切为 `app.2026-12-30.1.jsonl.gz`、`.2.jsonl.gz`；归档按 14 天（`DATAPILOT_LOG_RETENTION_DAYS`）自动清理。
+- **Windows 文件锁防丢日志**：Windows 不允许对其他进程正打开读取的文件（如边跑服务边执行 `datapilot logs`）执行 `os.replace` 改名，会抛 `PermissionError (WinError 32)`。轮转与写入必须拆分捕获 `OSError`：改名被锁住时仅发 stderr 告警并**推迟轮转、照常把当前这条日志追加写进 `app.jsonl`**（读锁不阻塞追加）；若连写文件本身都失败，再把该条日志打印到 `stderr`，确保绝不静默丢日志、也绝不拖垮业务请求。
+
+---
+
+### Q37：为什么把日志调成 `DEBUG` 会冒出大量日志，还要锁死 `httpcore`？我们代码里写 `logger.debug` 了吗？
+
+- **结论**：目前 `src/datapilot/` 业务代码 **0 处** `logger.debug(...)`；开启 `DATAPILOT_LOG_LEVEL=DEBUG` 冒出来的日志，全部来自依赖的第三方库（`uvicorn`、`sqlalchemy`、`httpx`/`httpcore`、`openai` 等）源码里自带的调试打点。
+- **底层原理（“总水闸 + 分户水闸”）**：Python `logging` 按模块名构成树状层级，级别门槛为 `DEBUG(10) < INFO(20) < WARNING(30) < ERROR(40)`。一条日志先看本分支是否单独设了级别；未设（`NOTSET`）则沿树向上看根日志器 `Root Logger`（即 `DATAPILOT_LOG_LEVEL`），**日志级别 ≥ 门槛即放行**。
+- **为什么要永久锁死 `httpcore` / `httpx`**：如果放任 `httpcore` 在 `DEBUG` 下打印，每次调大模型都会吐出大量原始字节元组格式的 HTTP 响应头（如 `[(b'set-cookie', b'session=...')]`），既刷屏又易绕过普通字符串脱敏规则。因此 [logging.py](../src/datapilot/observability/logging.py) 将 `httpcore`/`httpx`/`openai._base_client` 永久锁定在 `WARNING`，同时把 `uvicorn`/`uvicorn.error` 重置为 `NOTSET` 使其正常跟随 `DATAPILOT_LOG_LEVEL`。
+
+---
+
+### Q38：结构化日志体系落地踩坑清单（4 个高隐蔽度工程暗坑）
+
+1. **FastAPI 同步 `def` 依赖在线程池里会悄悄丢掉 `contextvars`**：
+   - **现象**：在 `def require_actor(...)` 里调用 `bind_log_context(actor=...)` 后，同一请求的 `http.request.done` 日志里竟然没有 `actor`。
+   - **根因**：FastAPI 会把同步 `def` 依赖丢进 `anyio.to_thread.run_sync` 线程池执行，线程池只拿到一份 `contextvars` 副本，函数返回后修改即被丢弃。
+   - **修法**：无阻塞 I/O 的依赖统一改为 `async def` 直接跑在主协程（见 [deps.py](../src/datapilot/api/deps.py)），上下文修改就能持久化到后续路由、SSE 后台任务与 `http.request.done`。
+2. **Starlette `ServerErrorMiddleware` 在 `RequestIdMiddleware` 外层执行 500 异常回调**：
+   - **现象**：路由抛未捕获 500 异常时，`RequestIdMiddleware` 的 `finally` 会先清空 `structlog.contextvars`，随后外层 `ServerErrorMiddleware` 才调用 `@app.exception_handler(Exception)`，导致 `api.unhandled_exception` 丢失 `request_id` 和 `path`。
+   - **修法**：500 兜底异常处理器必须显式从 `request.state` 和 `request.url.path` 取回 `request_id=get_request_id(request)`、`method=request.method`、`path=request.url.path` 传入日志。
+3. **未调用 `configure_logging()` 时 `structlog` 默认 `PrintLogger` 会污染 CLI `--json` stdout**：
+   - **现象**：单测或脚本直接导入 `AgentRunner` 但未显式初始化日志时，`structlog` 默认向 `sys.stdout` 打纯文本日志，直接破坏 `datapilot ask --json` 的纯 JSON 输出。
+   - **修法**：[logging.py](../src/datapilot/observability/logging.py) 模块导入与 `reset_logging()` 时默认绑定到 stdlib `logging`（仅 `WARNING+` 走 `stderr`），且 CLI `ask` 模式显式将控制台流指向 `sys.stderr`。
+4. **损坏 `.jsonl.gz` 抛 `EOFError`/`zlib.error` 而非 `OSError`**：
+   - **现象**：日志压缩中途断电留下残缺 `.gz` 包时，`gzip.open` 迭代会抛 `EOFError` 或 `zlib.error`（均不继承 `OSError`），仅捕获 `OSError` 会导致 `datapilot logs` 崩溃退出。
+   - **修法**：[query.py](../src/datapilot/observability/query.py) 统一捕获 `(OSError, EOFError, zlib.error)` 安静跳过坏包，确保完好日志可正常排查。

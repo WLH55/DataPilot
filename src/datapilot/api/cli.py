@@ -8,14 +8,24 @@ import os
 import sys
 from collections.abc import Sequence
 from datetime import date
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from datapilot.api.deps import build_agent_runner, build_services, close_services
 from datapilot.api.schemas import serialize_value
-from datapilot.api.settings import ApiSettings
+from datapilot.api.settings import DEFAULT_LOG_DIR, ApiSettings
 from datapilot.core.contracts import run_async
 from datapilot.core.errors import DataPilotError
 from datapilot.data.parquet_store import LocalParquetStore, validate_session_id
+from datapilot.observability import (
+    LoggingConfig,
+    LogQueryFilter,
+    bound_log_context,
+    configure_logging,
+    format_log_timeline,
+    query_log_records,
+)
 from datapilot.semantic.retriever import AccessScope
 
 __all__ = ["build_parser", "main", "parse_rls_args"]
@@ -137,6 +147,60 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Emit structured JSON summary to stdout",
     )
+
+    p_logs = sub.add_parser(
+        "logs",
+        help="Inspect structured runtime logs and request timelines (.jsonl and .jsonl.gz)",
+    )
+    p_logs.add_argument("--request-id", default=None, help="Filter by exact request_id")
+    p_logs.add_argument("--session-id", default=None, help="Filter by exact session_id")
+    p_logs.add_argument(
+        "--errors",
+        action="store_true",
+        default=False,
+        help="Show WARNING and ERROR entries only",
+    )
+    p_logs.add_argument(
+        "--level",
+        default=None,
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        help="Filter by exact log level",
+    )
+    p_logs.add_argument(
+        "--event",
+        default=None,
+        help="Filter by event name substring (e.g. sql., llm., agent.)",
+    )
+    p_logs.add_argument(
+        "--min-ms",
+        type=float,
+        default=None,
+        help="Filter entries with numeric duration_ms >= threshold",
+    )
+    p_logs.add_argument(
+        "--days",
+        type=int,
+        default=7,
+        help="Look back N days into archived .jsonl.gz files (0 scans all archives, default: 7)",
+    )
+    p_logs.add_argument(
+        "--limit",
+        type=int,
+        default=100,
+        help="Maximum matching records to display (default: 100)",
+    )
+    p_logs.add_argument(
+        "--log-dir",
+        default=None,
+        help="Override log directory (defaults to DATAPILOT_LOG_DIR or .datapilot_data/logs)",
+    )
+    p_logs.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        default=False,
+        help="Emit matched records as raw JSONL to stdout",
+    )
     return parser
 
 
@@ -153,20 +217,33 @@ async def _run_ask(args: argparse.Namespace) -> dict[str, Any]:
     actor = (args.actor or os.environ.get("DATAPILOT_ACTOR") or "default").strip() or "default"
     validated_sid = validate_session_id(args.session_id) if args.session_id is not None else None
     settings = ApiSettings(database_url=args.database_url) if args.database_url else ApiSettings()
-    services = build_services(settings, require_llm=True)
-    try:
-        runner = build_agent_runner(services)
-        result = await runner.run(
-            args.question,
-            access_scope=scope,
-            domain_code=args.domain,
-            reference_date=ref_date,
-            session_id=validated_sid,
-            actor=actor,
-            enable_visualization=False,
+    configure_logging(
+        LoggingConfig(
+            env=settings.env,
+            level=settings.log_level,
+            log_dir=settings.resolve_log_dir(),
+            log_format=settings.log_format,
+            max_bytes=settings.log_max_bytes,
+            retention_days=settings.log_retention_days,
+            console_stream=sys.stderr,
         )
-    finally:
-        await close_services(services)
+    )
+    cli_req_id = f"cli_{uuid4().hex[:12]}"
+    with bound_log_context(request_id=cli_req_id, path="cli:ask", actor=actor):
+        services = build_services(settings, require_llm=True)
+        try:
+            runner = build_agent_runner(services)
+            result = await runner.run(
+                args.question,
+                access_scope=scope,
+                domain_code=args.domain,
+                reference_date=ref_date,
+                session_id=validated_sid,
+                actor=actor,
+                enable_visualization=False,
+            )
+        finally:
+            await close_services(services)
 
     return {
         "session_id": result.session_id,
@@ -231,6 +308,32 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"Parquet 清理完成: 目录={summary['parquet_dir']} "
                     f"TTL={ttl_hours}h 已清理文件数={removed}"
                 )
+            return 0
+        if args.command == "logs":
+            if args.days < 0:
+                raise ValueError("--days 不能为负数")
+            if args.limit < 1:
+                raise ValueError("--limit 必须大于等于 1")
+            settings = ApiSettings()
+            resolved_dir = Path(args.log_dir or settings.resolve_log_dir() or DEFAULT_LOG_DIR)
+            filt = LogQueryFilter(
+                request_id=args.request_id,
+                session_id=args.session_id,
+                errors_only=bool(args.errors),
+                level=args.level,
+                event=args.event,
+                min_ms=args.min_ms,
+                days=args.days,
+                limit=args.limit,
+            )
+            records = query_log_records(resolved_dir, filt)
+            if args.as_json:
+                for rec in records:
+                    print(json.dumps(rec, ensure_ascii=False, separators=(",", ":")))
+            elif not records:
+                print(f"未在目录 '{resolved_dir}' 中找到匹配的日志记录")
+            else:
+                print(format_log_timeline(records))
             return 0
     except (DataPilotError, ValueError) as exc:
         print(f"错误: {exc}", file=sys.stderr)

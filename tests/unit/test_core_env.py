@@ -159,6 +159,50 @@ def test_api_settings_dynamic_env_switching_and_prod_anonymous_guard(
         ApiSettings(env="prod", dev_allow_anonymous=True)
 
 
+def test_api_settings_logging_defaults_and_overrides(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DATAPILOT_ENV_FILE", "none")
+    for var in (
+        "DATAPILOT_ENV",
+        "DATAPILOT_LOG_LEVEL",
+        "DATAPILOT_LOG_DIR",
+        "DATAPILOT_LOG_FORMAT",
+        "DATAPILOT_LOG_MAX_BYTES",
+        "DATAPILOT_LOG_RETENTION_DAYS",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    dev_cfg = ApiSettings(env="dev")
+    assert dev_cfg.log_level == "INFO"
+    assert dev_cfg.log_format == "auto"
+    assert dev_cfg.log_max_bytes == 50 * 1024 * 1024
+    assert dev_cfg.log_retention_days == 14
+    assert dev_cfg.resolve_log_dir() == ".datapilot_data/logs"
+
+    prod_cfg = ApiSettings(env="prod")
+    assert prod_cfg.resolve_log_dir() == ".datapilot_data/logs"
+
+    test_cfg = ApiSettings(env="test")
+    assert test_cfg.resolve_log_dir() is None
+
+    # Empty string disables file writes in any environment
+    monkeypatch.setenv("DATAPILOT_LOG_DIR", "")
+    assert ApiSettings(env="dev").resolve_log_dir() is None
+    assert ApiSettings(env="prod").resolve_log_dir() is None
+
+    # Explicit directory overrides even in test environment, and level/format normalize case
+    monkeypatch.setenv("DATAPILOT_LOG_DIR", "custom_logs")
+    monkeypatch.setenv("DATAPILOT_LOG_LEVEL", "debug")
+    monkeypatch.setenv("DATAPILOT_LOG_FORMAT", "JSON")
+    custom_cfg = ApiSettings(env="test")
+    assert custom_cfg.resolve_log_dir() == "custom_logs"
+    assert custom_cfg.log_level == "DEBUG"
+    assert custom_cfg.log_format == "json"
+
+
 def test_password_cipher_from_explicit_env() -> None:
     key = generate_fernet_key()
     cipher = PasswordCipher.from_env(env={SECRET_KEYS_ENV: key})

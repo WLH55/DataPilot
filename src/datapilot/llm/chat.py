@@ -7,6 +7,7 @@ import json
 import math
 import os
 import random
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, Self, runtime_checkable
@@ -16,6 +17,9 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpe
 
 from datapilot.core.contracts import ChatMessage, ChatToolCall
 from datapilot.core.errors import ConfigurationError, DataPilotError
+from datapilot.observability import bound_log_context, get_logger
+
+logger = get_logger(__name__)
 
 LlmRole = Literal["reasoning", "fast", "judge"]
 ToolChoice = Literal["auto", "none", "required"] | Mapping[str, Any]
@@ -508,6 +512,7 @@ class OpenAIChatClient:
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
 
+        started = time.perf_counter()
         response: Any = None
         max_attempts = self.__config.max_retries + 1
         for attempt in range(max_attempts):
@@ -516,10 +521,29 @@ class OpenAIChatClient:
                 break
             except Exception as exc:
                 status_code, retryable = _classify_exception(exc)
-                if retryable and attempt + 1 < max_attempts:
-                    await self.__sleep_fn(self.__compute_backoff(attempt))
-                    continue
                 detail = self.__sanitize_error(str(exc))
+                if retryable and attempt + 1 < max_attempts:
+                    wait_sec = self.__compute_backoff(attempt)
+                    logger.warning(
+                        "llm.call.retry",
+                        model=self.__config.model,
+                        attempt=attempt + 1,
+                        max_attempts=max_attempts,
+                        status_code=status_code,
+                        wait_ms=round(wait_sec * 1000.0, 2),
+                        error=detail,
+                    )
+                    await self.__sleep_fn(wait_sec)
+                    continue
+                logger.error(
+                    "llm.call.failed",
+                    model=self.__config.model,
+                    attempt=attempt + 1,
+                    status_code=status_code,
+                    retryable=retryable,
+                    duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                    error=detail,
+                )
                 raise LlmError(
                     f"对话模型调用失败 (model={self.__config.model}): {detail}",
                     status_code=status_code,
@@ -559,6 +583,16 @@ class OpenAIChatClient:
             )
         finish_reason = getattr(first_choice, "finish_reason", None)
         resp_model = getattr(response, "model", None) or self.__config.model
+        logger.info(
+            "llm.call.done",
+            model=str(resp_model),
+            duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+            prompt_tokens=usage.prompt_tokens,
+            completion_tokens=usage.completion_tokens,
+            total_tokens=usage.total_tokens,
+            finish_reason=str(finish_reason) if finish_reason is not None else None,
+            tool_calls_count=len(tool_calls),
+        )
         return ChatResponse(
             message=ChatMessage(
                 role="assistant",
@@ -640,14 +674,15 @@ class ModelRouter:
         step_hint: int = 0,
     ) -> ChatResponse:
         """Route a non-streaming completion call to the client assigned to role."""
-        return await self.client_for(role).complete(
-            messages,
-            tools=tools,
-            tool_choice=tool_choice,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            step_hint=step_hint,
-        )
+        with bound_log_context(role=role):
+            return await self.client_for(role).complete(
+                messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                step_hint=step_hint,
+            )
 
     async def aclose(self) -> None:
         """Close all distinct underlying ChatClient instances."""

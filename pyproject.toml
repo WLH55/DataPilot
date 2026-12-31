@@ -23,6 +23,7 @@ dependencies = [
     "pyyaml>=6.0.5",
     "sqlalchemy[asyncio]>=2.0.36",
     "sqlglot[c]>=30.41.0",
+    "structlog>=25.1.0",
     "tzdata>=2024.2",
     "uvicorn[standard]>=0.34.0",
 ]

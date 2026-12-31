@@ -37,6 +37,25 @@ AGENT_FORBIDDEN_IMPORTS = frozenset(
 GUARDRAILS_FORBIDDEN_IMPORTS = frozenset(
     {"aiomysql", "datapilot.data.adapters", "psycopg", "pymysql"}
 )
+OBSERVABILITY_FORBIDDEN_IMPORTS = frozenset(
+    {
+        "aiomysql",
+        "datapilot.agent",
+        "datapilot.api",
+        "datapilot.data",
+        "datapilot.db",
+        "datapilot.llm",
+        "datapilot.memory",
+        "datapilot.semantic",
+        "duckdb",
+        "fastapi",
+        "psycopg",
+        "pyarrow",
+        "pymysql",
+        "sqlalchemy",
+        "starlette",
+    }
+)
 GUARDRAILS_FORBIDDEN_ENGINES = frozenset({"doris", "mysql"})
 FORBIDDEN_SKILL_EXTENSIONS = frozenset({".py", ".sh", ".bash", ".js", ".mjs", ".ts", ".ps1"})
 SKILL_JS_FORMATTER_RE = re.compile(r"\bformatter\s*:\s*(?:async\s+)?function\b")
@@ -187,6 +206,10 @@ def _find_python_violations(package_root: Path) -> list[str]:
                 imp, GUARDRAILS_FORBIDDEN_IMPORTS
             ):
                 violations.append(f"{rel}: data/guardrails/ must stay engine-agnostic, got '{imp}'")
+            elif rel.startswith("observability/") and _matches_forbidden(
+                imp, OBSERVABILITY_FORBIDDEN_IMPORTS
+            ):
+                violations.append(f"{rel}: observability/ cannot import '{imp}'")
         if rel.startswith("data/guardrails/"):
             violations.extend(_find_engine_branch_violations(tree, rel))
     return violations
@@ -310,6 +333,7 @@ def test_boundary_checker_catches_forbidden_imports(tmp_path: Path) -> None:
     (tmp_path / "agent").mkdir()
     (tmp_path / "data" / "guardrails").mkdir(parents=True)
     (tmp_path / "db").mkdir()
+    (tmp_path / "observability").mkdir()
     (tmp_path / "core" / "good.py").write_text(
         (
             "from __future__ import annotations\n"
@@ -332,11 +356,23 @@ def test_boundary_checker_catches_forbidden_imports(tmp_path: Path) -> None:
     (tmp_path / "db" / "bad.py").write_text(
         "from sqlalchemy.orm import Session\n", encoding="utf-8"
     )
+    (tmp_path / "observability" / "bad_api.py").write_text(
+        "from fastapi import Request\nfrom datapilot.db import tables\n", encoding="utf-8"
+    )
+    (tmp_path / "observability" / "good.py").write_text(
+        "import logging\nimport structlog\nfrom datapilot.core.env import AppEnv\n",
+        encoding="utf-8",
+    )
     violations = _find_python_violations(tmp_path)
-    assert len(violations) == 7
+    assert len(violations) == 9
     assert any("bad_duckdb.py" in item and "'duckdb'" in item for item in violations)
     assert any("bad_pyarrow.py" in item and "'pyarrow.parquet'" in item for item in violations)
+    assert any("observability/bad_api.py" in item and "'fastapi'" in item for item in violations)
+    assert any(
+        "observability/bad_api.py" in item and "'datapilot.db'" in item for item in violations
+    )
     assert not any("core/good.py" in item for item in violations)
+    assert not any("observability/good.py" in item for item in violations)
 
 
 def test_boundary_checker_catches_engine_branches(tmp_path: Path) -> None:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from pathlib import Path
 from typing import Any
 
@@ -57,12 +56,12 @@ def test_cli_missing_db_url_and_actor_return_nonzero(
 
 async def test_cli_loads_layered_dotenv_defaults(
     pg_engine: AsyncEngine,
+    migrated_pg_url: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    db_url = os.environ.get("DATAPILOT_TEST_DATABASE_URL", "")
-    assert db_url
+    db_url = migrated_pg_url
     (tmp_path / ".env").write_text(
         f"DATAPILOT_DATABASE_URL={db_url}\nDATAPILOT_ACTOR=dotenv_base\n",
         encoding="utf-8",
@@ -88,12 +87,12 @@ async def test_cli_loads_layered_dotenv_defaults(
 
 async def test_cli_end_to_end_with_postgres(
     pg_engine: AsyncEngine,
+    migrated_pg_url: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    db_url = os.environ.get("DATAPILOT_TEST_DATABASE_URL", "")
-    assert db_url
+    db_url = migrated_pg_url
     monkeypatch.setenv("DATAPILOT_DATABASE_URL", db_url)
     monkeypatch.setenv("DATAPILOT_ACTOR", "cli_bot")
 
@@ -233,11 +232,11 @@ def test_cli_generate_key_works_without_db_and_forbids_plaintext_password_flag(
 
 async def test_cli_datasource_sync_and_watermark_commands(
     pg_engine: AsyncEngine,
+    migrated_pg_url: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    db_url = os.environ.get("DATAPILOT_TEST_DATABASE_URL", "")
-    assert db_url
+    db_url = migrated_pg_url
     secret_pw = "cli-hidden-warehouse-secret"
     monkeypatch.setenv("DATAPILOT_DATABASE_URL", db_url)
     monkeypatch.setenv("DATAPILOT_ACTOR", "cli_admin")
@@ -372,11 +371,11 @@ async def test_cli_datasource_sync_and_watermark_commands(
 
 async def test_cli_probe_join_smoke_and_drift_commands(
     pg_engine: AsyncEngine,
+    migrated_pg_url: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    db_url = os.environ.get("DATAPILOT_TEST_DATABASE_URL", "")
-    assert db_url
+    db_url = migrated_pg_url
     monkeypatch.setenv("DATAPILOT_DATABASE_URL", db_url)
     monkeypatch.setenv("DATAPILOT_ACTOR", "cli_admin")
     monkeypatch.setenv(SECRET_KEYS_ENV, generate_fernet_key())

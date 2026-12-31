@@ -141,7 +141,7 @@ async def sync_datasource_tables(
     services: ServicesDep,
     x_actor: OptionalActorHeader = None,
 ) -> ApiResponse[dict[str, Any]]:
-    actor = None if body.preview else require_actor(x_actor)
+    actor = None if body.preview else await require_actor(x_actor)
     plan = await services.warehouse_store.sync_tables(
         code,
         database=body.database,

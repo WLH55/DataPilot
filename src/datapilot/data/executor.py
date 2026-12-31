@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -18,8 +19,11 @@ from datapilot.data.guardrails.models import (
 )
 from datapilot.data.guardrails.sql_guardrail import SqlGuardrail
 from datapilot.data.guardrails.translator import ResultTranslator
+from datapilot.observability import get_logger
 from datapilot.semantic.probes import is_schema_drift_db_error
 from datapilot.semantic.retriever import AccessScope, BlockedAssetNotice
+
+logger = get_logger(__name__)
 
 if TYPE_CHECKING:
     from datapilot.semantic.store import ReleaseSnapshot, SemanticAssetStore
@@ -78,6 +82,7 @@ class SafeQueryExecutor:
         if not 1 <= max_rows <= MAX_QUERY_ROWS_HARD_CAP:
             raise ValueError(f"max_rows 必须在 1 到 {MAX_QUERY_ROWS_HARD_CAP} 之间")
 
+        started = time.perf_counter()
         decision = self._guardrail.validate_and_rewrite(
             sql,
             context,
@@ -85,6 +90,16 @@ class SafeQueryExecutor:
             max_rows=max_rows,
         )
         if not decision.passed or decision.rewritten_sql is None:
+            error_msg = "; ".join(v.message for v in decision.violations) or "SQL 未通过护栏校验"
+            logger.warning(
+                "sql.guardrail.blocked",
+                engine=adapter.engine_type,
+                database=database,
+                violations=[v.code for v in decision.violations],
+                error=error_msg,
+                sql=sql,
+                duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+            )
             return GuardedQueryResult(
                 status="blocked",
                 original_sql=sql,
@@ -92,9 +107,7 @@ class SafeQueryExecutor:
                 yellow_reasons=decision.yellow_reasons,
                 violations=decision.violations,
                 referenced_tables=decision.referenced_tables,
-                error_message=(
-                    "; ".join(v.message for v in decision.violations) or "SQL 未通过护栏校验"
-                ),
+                error_message=error_msg,
             )
 
         cost_summary: CostCheckSummary | None = None
@@ -114,6 +127,16 @@ class SafeQueryExecutor:
                 scanned_rows_estimate=cost_res.scanned_rows_estimate,
             )
             if not cost_res.passed:
+                logger.warning(
+                    "sql.cost.blocked",
+                    engine=adapter.engine_type,
+                    database=database,
+                    reason=cost_res.reason or "EXPLAIN 物理成本预检未通过",
+                    max_hit_partitions=cost_res.max_hit_partitions,
+                    scanned_rows_estimate=cost_res.scanned_rows_estimate,
+                    sql=sql,
+                    duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                )
                 return GuardedQueryResult(
                     status="cost_blocked",
                     original_sql=sql,
@@ -142,6 +165,16 @@ class SafeQueryExecutor:
                 error_code=err_code,
                 error_message=err_msg,
             )
+            logger.warning(
+                "sql.execution.failed",
+                engine=adapter.engine_type,
+                database=database,
+                db_error_code=err_code,
+                schema_drift_suspected=drift_suspected,
+                error=err_msg,
+                sql=sql,
+                duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+            )
             return GuardedQueryResult(
                 status="execution_error",
                 original_sql=sql,
@@ -154,6 +187,15 @@ class SafeQueryExecutor:
                 error_message=err_msg,
             )
         except ValueError as exc:
+            logger.warning(
+                "sql.execution.failed",
+                engine=adapter.engine_type,
+                database=database,
+                schema_drift_suspected=False,
+                error=str(exc),
+                sql=sql,
+                duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+            )
             return GuardedQueryResult(
                 status="execution_error",
                 original_sql=sql,
@@ -165,13 +207,25 @@ class SafeQueryExecutor:
                 error_message=str(exc),
             )
 
-        return self._translator.translate(
+        translated = self._translator.translate(
             decision,
             context,
             raw_rows,
             cost_check=cost_summary,
             is_truncated=is_truncated,
         )
+        logger.info(
+            "sql.executed",
+            engine=adapter.engine_type,
+            database=database,
+            lane=translated.lane,
+            row_count=translated.row_count,
+            is_truncated=translated.is_truncated,
+            referenced_tables=list(translated.referenced_tables),
+            sql=sql,
+            duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+        )
+        return translated
 
 
 async def load_release_guardrail_context(

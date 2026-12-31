@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
 
 import pytest
@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from datapilot.core.env import load_env_mapping
 from datapilot.db.tables import metadata, normalize_psycopg_url
+from datapilot.observability import reset_logging
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
@@ -63,6 +64,15 @@ def _resolve_test_db_url() -> str:
         return validate_test_db_url(raw)
     except ValueError as exc:
         pytest.fail(str(exc))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_test_logging(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Prevent tests from writing into repo .datapilot_data/logs and close handlers on teardown."""
+    if "DATAPILOT_LOG_DIR" not in os.environ:
+        monkeypatch.setenv("DATAPILOT_LOG_DIR", "")
+    yield
+    reset_logging()
 
 
 @pytest.fixture(scope="session")

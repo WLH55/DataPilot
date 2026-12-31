@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Any, Literal, Self
@@ -26,8 +25,9 @@ from datapilot.core.contracts import (
     serialize_judge_review,
 )
 from datapilot.llm.chat import LlmError, ModelRouter, TokenUsage, ToolChoice, ToolDefinition
+from datapilot.observability import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 MAX_DOSSIER_RULES_CHARS = 4_000
 MAX_DOSSIER_TABLES_CHARS = 3_000
@@ -515,9 +515,9 @@ async def _call_judge_with_tool_choice_fallback(
                 and idx + 1 < len(choices_to_try)
             ):
                 logger.info(
-                    "Judge provider rejected tool_choice=%r with 400; falling back to %r",
-                    tc,
-                    choices_to_try[idx + 1],
+                    "judge.tool_choice_fallback",
+                    rejected_tool_choice=str(tc),
+                    next_tool_choice=str(choices_to_try[idx + 1]),
                 )
                 continue
             raise
@@ -589,7 +589,7 @@ async def run_self_judge(
         try:
             resp = await _call_judge_with_tool_choice_fallback(router, judge_messages)
         except Exception as exc:
-            logger.warning("Self-Judge call failed (fail-open degraded): %s", exc)
+            logger.warning("judge.degraded", model=judge_model, error=str(exc))
             return (
                 JudgeReview(
                     status="degraded",
@@ -652,6 +652,12 @@ async def run_self_judge(
 
         last_error = err_detail or "裁判响应解析失败"
         if attempt == 0:
+            logger.warning(
+                "judge.length_retry" if resp.finish_reason == "length" else "judge.format_retry",
+                model=judge_model,
+                finish_reason=resp.finish_reason,
+                reason=last_error,
+            )
             judge_messages.append(resp.message)
             if matched_tc_id is not None:
                 # Close every tool call emitted so next turn obeys OpenAI protocol strictly.

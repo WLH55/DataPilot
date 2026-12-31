@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import os
 import re
 import shutil
@@ -18,8 +17,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from datapilot.core.contracts import SESSION_ID_RE, ColumnDisplayMeta
+from datapilot.observability import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 OBJ_ID_RE = re.compile(r"^obj_[1-9][0-9]*$")
 _INT64_MIN = -(2**63)
@@ -338,7 +338,7 @@ class LocalParquetStore:
         try:
             self.sweep_expired()
         except OSError as exc:
-            logger.warning("Lazy Parquet TTL sweep failed: %s", exc)
+            logger.warning("parquet.lazy_sweep_failed", error=str(exc))
 
     def _prune_empty_dir(self, directory: Path) -> None:
         try:

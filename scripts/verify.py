@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -282,6 +283,7 @@ def run_checks(
     selected_checks = DEFAULT_CHECKS if checks is None else checks
     pg_sensitive = has_pg_sensitive_changes(changes)
     results: list[CheckResult] = []
+    child_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     for name, cmd in selected_checks:
         start = time.monotonic()
         proc = subprocess.run(
@@ -290,6 +292,8 @@ def run_checks(
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
+            env=child_env,
             check=False,
         )
         elapsed = time.monotonic() - start

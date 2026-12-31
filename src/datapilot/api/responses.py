@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from typing import Any
@@ -13,6 +14,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from datapilot.observability import bind_log_context, clear_log_context, get_logger
+
+logger = get_logger(__name__)
 
 CODE_OK = "OK"
 REQUEST_ID_HEADER = "X-Request-ID"
@@ -163,11 +168,19 @@ class RequestIdMiddleware:
                 break
 
         request_id = sanitize_or_create_request_id(raw_req_id)
+        method = str(scope.get("method", ""))
+        path = str(scope.get("path", ""))
         scope.setdefault("state", {})["request_id"] = request_id
         token = _REQUEST_ID_CTX.set(request_id)
+        clear_log_context()
+        bind_log_context(request_id=request_id, method=method, path=path)
+        started = time.perf_counter()
+        status_code = 500
 
         async def send_with_request_id(message: Message) -> None:
+            nonlocal status_code
             if message["type"] == "http.response.start":
+                status_code = int(message.get("status", 500))
                 headers = MutableHeaders(scope=message)
                 if REQUEST_ID_HEADER not in headers:
                     headers[REQUEST_ID_HEADER] = request_id
@@ -176,4 +189,25 @@ class RequestIdMiddleware:
         try:
             await self._app(scope, receive, send_with_request_id)
         finally:
+            duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
+            if not (path == "/api/v1/health" and status_code == 200):
+                if status_code >= 500:
+                    logger.error(
+                        "http.request.done",
+                        status_code=status_code,
+                        duration_ms=duration_ms,
+                    )
+                elif status_code >= 400:
+                    logger.warning(
+                        "http.request.done",
+                        status_code=status_code,
+                        duration_ms=duration_ms,
+                    )
+                else:
+                    logger.info(
+                        "http.request.done",
+                        status_code=status_code,
+                        duration_ms=duration_ms,
+                    )
+            clear_log_context()
             _REQUEST_ID_CTX.reset(token)

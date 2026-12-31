@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -28,11 +27,12 @@ from datapilot.api.routes import agent, assets, datasources, playground, proposa
 from datapilot.api.scheduler import BackgroundPatrolScheduler
 from datapilot.api.schemas import HealthResponse
 from datapilot.api.settings import ApiSettings
+from datapilot.observability import LoggingConfig, configure_logging, get_logger
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def _resolve_auth_mode(settings: ApiSettings) -> Literal["token", "dev_anonymous", "unconfigured"]:
@@ -54,16 +54,33 @@ def create_app(
         if services is not None
         else (settings if settings is not None else ApiSettings())
     )
+    configure_logging(
+        LoggingConfig(
+            env=resolved_settings.env,
+            level=resolved_settings.log_level,
+            log_dir=resolved_settings.resolve_log_dir(),
+            log_format=resolved_settings.log_format,
+            max_bytes=resolved_settings.log_max_bytes,
+            retention_days=resolved_settings.log_retention_days,
+        )
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         active_services = services if services is not None else build_services(resolved_settings)
         app.state.services = active_services
+        logger.info(
+            "app.startup",
+            env=resolved_settings.env,
+            auth_mode=_resolve_auth_mode(resolved_settings),
+            log_dir=resolved_settings.resolve_log_dir(),
+            patrol_interval_minutes=active_services.settings.drift_patrol_interval_minutes,
+        )
         if active_services.parquet_store is not None:
             try:
                 await asyncio.to_thread(active_services.parquet_store.sweep_expired)
             except OSError as exc:
-                logger.warning("Startup Parquet TTL sweep failed: %s", exc)
+                logger.warning("parquet.startup_sweep_failed", error=str(exc))
         scheduler = BackgroundPatrolScheduler(
             engine=active_services.engine,
             warehouse_store=active_services.warehouse_store,
@@ -80,6 +97,7 @@ def create_app(
                 await scheduler.stop()
             finally:
                 await close_services(active_services)
+                logger.info("app.shutdown")
 
     app = FastAPI(
         title="DataPilot Semantic Governance API",

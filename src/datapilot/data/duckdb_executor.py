@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -50,8 +51,11 @@ from datapilot.data.guardrails.translator import (
     format_cell_display,
 )
 from datapilot.data.parquet_store import ParquetStore
+from datapilot.observability import get_logger
 
 __all__ = ["DuckDbExecutor"]
+
+logger = get_logger(__name__)
 
 _ALLOWED_ROOT_NODES = (exp.Select, exp.Union, exp.Subquery)
 _FORBIDDEN_NODE_NAMES = (
@@ -469,6 +473,24 @@ class DuckDbExecutor:
         now_utc: datetime | None = None,
     ) -> GuardedQueryResult:
         """Validate, execute in locked :memory: DuckDB sandbox, and return lineage-rich result."""
+        started = time.perf_counter()
+
+        def _blocked(viols: Sequence[GuardrailViolation]) -> GuardedQueryResult:
+            err_msg = "; ".join(v.message for v in viols)
+            logger.warning(
+                "duckdb.blocked",
+                violations=[v.code for v in viols],
+                error=err_msg,
+                sql=sql,
+                duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+            )
+            return GuardedQueryResult(
+                status="blocked",
+                original_sql=sql,
+                violations=tuple(viols),
+                error_message=err_msg,
+            )
+
         now = now_utc if now_utc is not None else datetime.now(UTC)
         if now.tzinfo is None:
             now = now.replace(tzinfo=UTC)
@@ -476,12 +498,7 @@ class DuckDbExecutor:
         # Guardrail 1: Read-only DuckDB AST validation.
         root, readonly_violations = _validate_duckdb_readonly_ast(sql)
         if readonly_violations or root is None:
-            return GuardedQueryResult(
-                status="blocked",
-                original_sql=sql,
-                violations=tuple(readonly_violations),
-                error_message="; ".join(v.message for v in readonly_violations),
-            )
+            return _blocked(readonly_violations)
 
         root_scope = build_scope(root)
         if root_scope is None:
@@ -490,12 +507,7 @@ class DuckDbExecutor:
                 gate="duckdb_gate_1_readonly",
                 message="无法解析 DuckDB SQL 作用域，请检查语法结构",
             )
-            return GuardedQueryResult(
-                status="blocked",
-                original_sql=sql,
-                violations=(v,),
-                error_message=v.message,
-            )
+            return _blocked((v,))
 
         # Guardrail 2 + Guardrail 4 + Bottom-up AST column lineage.
         available_by_cf: dict[str, tuple[str, DataObjectMeta]] = {
@@ -784,12 +796,7 @@ class DuckDbExecutor:
             scope_outputs[id(scope)] = _DuckScopeOut(columns=out_map, ordered_cols=tuple(out_cols))
 
         if violations:
-            return GuardedQueryResult(
-                status="blocked",
-                original_sql=sql,
-                violations=tuple(violations),
-                error_message="; ".join(v.message for v in violations),
-            )
+            return _blocked(violations)
 
         if not referenced_obj_ids:
             v = GuardrailViolation(
@@ -797,12 +804,7 @@ class DuckDbExecutor:
                 gate="duckdb_gate_2_whitelist",
                 message="DuckDB 查询必须至少引用一个当前会话的有效 DataObject（如 obj_1）",
             )
-            return GuardedQueryResult(
-                status="blocked",
-                original_sql=sql,
-                violations=(v,),
-                error_message=v.message,
-            )
+            return _blocked((v,))
 
         # Guardrail 3: Clamp top-level LIMIT max_rows+1 and execute inside locked :memory: sandbox.
         clamped_tree, probe_applied = apply_top_level_limit_clamp(root, max_rows)
@@ -817,6 +819,13 @@ class DuckDbExecutor:
                 parquet_store,
             )
         except TimeoutError as exc:
+            logger.warning(
+                "duckdb.failed",
+                parent_obj_ids=referenced_obj_ids,
+                error=str(exc),
+                sql=sql,
+                duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+            )
             return GuardedQueryResult(
                 status="execution_error",
                 original_sql=sql,
@@ -825,12 +834,20 @@ class DuckDbExecutor:
                 error_message=str(exc),
             )
         except (duckdb.Error, OSError, ValueError) as exc:
+            err_msg = f"DuckDB 执行失败: {exc}"
+            logger.warning(
+                "duckdb.failed",
+                parent_obj_ids=referenced_obj_ids,
+                error=err_msg,
+                sql=sql,
+                duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+            )
             return GuardedQueryResult(
                 status="execution_error",
                 original_sql=sql,
                 rewritten_sql=exec_sql,
                 parent_obj_ids=tuple(referenced_obj_ids),
-                error_message=f"DuckDB 执行失败: {exc}",
+                error_message=err_msg,
             )
 
         is_truncated = False
@@ -979,6 +996,15 @@ class DuckDbExecutor:
             else "green"
         )
 
+        logger.info(
+            "duckdb.executed",
+            parent_obj_ids=referenced_obj_ids,
+            lane=overall_lane,
+            row_count=len(rows),
+            is_truncated=is_truncated,
+            sql=sql,
+            duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+        )
         return GuardedQueryResult(
             status="ok",
             original_sql=sql,

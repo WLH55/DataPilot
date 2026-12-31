@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import math
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -80,7 +81,10 @@ from datapilot.core.visualization import TableReportBlock
 from datapilot.data.guardrails.models import GuardrailContext
 from datapilot.data.guardrails.translator import format_cell_display
 from datapilot.llm.chat import ModelRouter, ToolDefinition
+from datapilot.observability import bind_log_context, bound_log_context, get_logger
 from datapilot.semantic.retriever import AccessScope, compute_access_scope_hash
+
+logger = get_logger(__name__)
 
 DEFAULT_TIMEZONE = SHANGHAI_TZ
 INTERRUPTED_TOOL_PAYLOAD = json.dumps(
@@ -334,6 +338,66 @@ class AgentRunner:
         if not cleaned_question:
             raise ValueError("提问内容不能为空")
 
+        sid = session_id or uuid.uuid4().hex
+        counters = LoopCounters()
+        turn_started = time.perf_counter()
+        with bound_log_context(session_id=sid, actor=actor, mode=mode):
+            try:
+                result = await self._run_turn(
+                    cleaned_question=cleaned_question,
+                    sid=sid,
+                    counters=counters,
+                    access_scope=access_scope,
+                    domain_code=domain_code,
+                    reference_date=reference_date,
+                    actor=actor,
+                    mode=mode,
+                    enable_visualization=enable_visualization,
+                    force_visualization=force_visualization,
+                    on_event=on_event,
+                )
+            except Exception as exc:
+                logger.error(
+                    "agent.turn.failed",
+                    step=counters.steps,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                    duration_ms=round((time.perf_counter() - turn_started) * 1000.0, 2),
+                    exc_info=True,
+                )
+                raise
+
+            logger.info(
+                "agent.turn.done",
+                status=result.status,
+                steps=result.steps,
+                model=result.model,
+                brake_triggered=result.brake_triggered,
+                grounding_passed=result.grounding_passed,
+                grounding_severity=result.grounding_severity,
+                prompt_tokens=result.prompt_tokens,
+                completion_tokens=result.completion_tokens,
+                total_tokens=result.total_tokens,
+                data_objects_count=len(result.data_objects),
+                duration_ms=round((time.perf_counter() - turn_started) * 1000.0, 2),
+            )
+            return result
+
+    async def _run_turn(
+        self,
+        *,
+        cleaned_question: str,
+        sid: str,
+        counters: LoopCounters,
+        access_scope: AccessScope,
+        domain_code: str | None,
+        reference_date: date | None,
+        actor: str,
+        mode: ExecutionMode,
+        enable_visualization: bool,
+        force_visualization: bool,
+        on_event: Callable[[AgentEvent], Awaitable[None] | None] | None,
+    ) -> AgentRunResult:
         ref_date = (
             reference_date if reference_date is not None else datetime.now(DEFAULT_TIMEZONE).date()
         )
@@ -348,7 +412,6 @@ class AgentRunner:
         )
         now_utc = datetime.now(UTC)
         scope_hash = compute_access_scope_hash(access_scope)
-        sid = session_id or uuid.uuid4().hex
         state = await self._session_store.load(sid)
         scope_drifted = False
         eligible_hist_objects: list[DataObjectMeta] = []
@@ -465,6 +528,14 @@ class AgentRunner:
             DeepPolicy()
             if effective_mode == "deep"
             else FastPolicy(max_steps=14 if effective_viz else 12)
+        )
+        bind_log_context(mode=effective_mode)
+        logger.info(
+            "agent.turn.start",
+            domain_code=effective_domain,
+            question=turn_question_for_record,
+            enable_visualization=effective_viz,
+            resumed_from_ask=resumed_from_ask,
         )
 
         if not state.messages:
@@ -585,7 +656,6 @@ class AgentRunner:
             load_historical_objects=_ensure_historical_materialized,
         )
 
-        counters = LoopCounters()
         events: list[AgentEvent] = []
 
         async def _emit(event: AgentEvent) -> None:
@@ -846,14 +916,45 @@ class AgentRunner:
                             data={"arguments": parsed_args},
                         )
                     )
+                    step_started = time.perf_counter()
                     try:
                         outcome = await tool_executor.execute(tc.name, parsed_args)
                     except ToolArgumentError as exc:
+                        logger.warning(
+                            "agent.step.done",
+                            step=counters.steps,
+                            tool=tc.name,
+                            status="invalid_args",
+                            is_error=True,
+                            error=str(exc),
+                            duration_ms=round((time.perf_counter() - step_started) * 1000.0, 2),
+                        )
                         mid_brake = await _handle_invalid_tool_args(tc, exc)
                         if mid_brake.triggered:
                             stop_loop_reason = mid_brake.reason
                             stop_loop_message = mid_brake.message
                         continue
+
+                    step_duration_ms = round((time.perf_counter() - step_started) * 1000.0, 2)
+                    step_status = str(outcome.event_data.get("status", "ok"))
+                    if outcome.is_error:
+                        logger.warning(
+                            "agent.step.done",
+                            step=counters.steps,
+                            tool=tc.name,
+                            status=step_status,
+                            is_error=True,
+                            duration_ms=step_duration_ms,
+                        )
+                    else:
+                        logger.info(
+                            "agent.step.done",
+                            step=counters.steps,
+                            tool=tc.name,
+                            status=step_status,
+                            is_error=False,
+                            duration_ms=step_duration_ms,
+                        )
 
                     counters.consecutive_invalid_args = 0
                     if outcome.is_error:
@@ -1118,6 +1219,24 @@ class AgentRunner:
                 else:
                     state.messages[-1] = ChatMessage(role="assistant", content=final_answer)
 
+            if grounding_passed:
+                logger.info(
+                    "agent.grounding.done",
+                    passed=True,
+                    severity=grounding_severity,
+                    retries=grounding_retries,
+                    fallback_used=False,
+                )
+            else:
+                logger.warning(
+                    "agent.grounding.done",
+                    passed=False,
+                    severity=grounding_severity,
+                    retries=grounding_retries,
+                    fallback_used=grounding_fallback_used,
+                    ungrounded_count=len(ungrounded_numbers),
+                )
+
             # Deep-mode post-0-Token fresh-context Self-Judge (at most 1 revision round <= 5 steps).
             should_run_judge = (
                 effective_mode == "deep"
@@ -1150,6 +1269,7 @@ class AgentRunner:
                             judge_objs.append(hm)
                             present_obj_ids.add(hm.meta.obj_id)
                 semantic_evidence = extract_semantic_evidence_from_messages(state.messages)
+                judge_started = time.perf_counter()
                 judge_review, judge_usage = await run_self_judge(
                     router=self._router,
                     question=turn_question_for_record,
@@ -1160,6 +1280,23 @@ class AgentRunner:
                     draft_answer=final_answer,
                     report_blocks=draft_blocks,
                 )
+                judge_duration_ms = round((time.perf_counter() - judge_started) * 1000.0, 2)
+                if judge_review.status in ("revise", "degraded"):
+                    logger.warning(
+                        "agent.judge.done",
+                        status=judge_review.status,
+                        model=judge_review.model,
+                        issues_count=len(judge_review.issues),
+                        duration_ms=judge_duration_ms,
+                    )
+                else:
+                    logger.info(
+                        "agent.judge.done",
+                        status=judge_review.status,
+                        model=judge_review.model,
+                        issues_count=len(judge_review.issues),
+                        duration_ms=judge_duration_ms,
+                    )
                 total_prompt_tokens += judge_usage.prompt_tokens or 0
                 total_completion_tokens += judge_usage.completion_tokens or 0
                 total_tokens += judge_usage.total_tokens or (

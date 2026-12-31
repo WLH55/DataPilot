@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import json
-import logging
 import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from datapilot.core.contracts import ChatMessage, DataObjectMeta, ExecutionMode
 from datapilot.llm.chat import ModelRouter
+from datapilot.observability import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 LEVEL1_PRUNE_RATIO = 0.60
 LEVEL2_COMPRESS_RATIO = 0.80
@@ -524,10 +524,10 @@ async def maybe_compress_context_level2(
         )
         summary_text = (resp.message.content or "").strip()
         if not summary_text:
-            logger.warning("Level-2 fast summarizer returned empty content; skipping compression")
+            logger.warning("budget.l2_compression_skipped", reason="empty_content")
             return list(messages), prior_summary, False
     except Exception as exc:
-        logger.warning("Level-2 fast summarization failed (fail-open skip): %s", exc)
+        logger.warning("budget.l2_compression_skipped", reason="llm_error", error=str(exc))
         return list(messages), prior_summary, False
 
     # Keep messages[0] byte-identical to protect LLM Prompt Cache prefix.
