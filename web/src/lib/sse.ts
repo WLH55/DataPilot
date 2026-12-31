@@ -2,7 +2,13 @@
  * Fetch + ReadableStream + AbortController SSE client for `POST /api/v1/agent/ask/stream`.
  */
 
-import { ApiError, getStoredActor, getStoredToken, triggerUnauthorized } from "./api";
+import {
+  ApiError,
+  getStoredActor,
+  getStoredToken,
+  parseApiErrorResponse,
+  triggerUnauthorized,
+} from "./api";
 import type { AgentAskStreamRequest, AgentStreamEvent, AgentStreamEventKind } from "./types";
 
 const KNOWN_EVENTS = new Set<AgentStreamEventKind>([
@@ -10,12 +16,15 @@ const KNOWN_EVENTS = new Set<AgentStreamEventKind>([
   "tool_start",
   "tool_result",
   "report_block",
+  "waiting_user",
+  "judge_start",
+  "judge_result",
   "final",
   "error",
 ]);
 
-function normalizeEventKind(rawEvent: string | null, parsedData: Record<string, unknown>): AgentStreamEventKind {
-  const candidate = (rawEvent || (typeof parsedData.kind === "string" ? parsedData.kind : "") || "thinking").trim();
+function normalizeEventKind(rawEvent: string | null): AgentStreamEventKind {
+  const candidate = (rawEvent || "thinking").trim();
   if (KNOWN_EVENTS.has(candidate as AgentStreamEventKind)) {
     return candidate as AgentStreamEventKind;
   }
@@ -62,15 +71,7 @@ function parseFrame(rawFrame: string): AgentStreamEvent | null {
     parsedData = { raw: rawData };
   }
 
-  const event = normalizeEventKind(eventName, parsedData);
-  const innerData =
-    typeof parsedData.data === "object" &&
-    parsedData.data !== null &&
-    !Array.isArray(parsedData.data) &&
-    event !== "final" &&
-    event !== "error"
-      ? (parsedData.data as Record<string, unknown>)
-      : parsedData;
+  const event = normalizeEventKind(eventName);
 
   return {
     event,
@@ -78,7 +79,7 @@ function parseFrame(rawFrame: string): AgentStreamEvent | null {
     message: typeof parsedData.message === "string" ? parsedData.message : undefined,
     tool_name: typeof parsedData.tool_name === "string" ? parsedData.tool_name : null,
     tool_call_id: typeof parsedData.tool_call_id === "string" ? parsedData.tool_call_id : null,
-    data: innerData,
+    data: parsedData,
   };
 }
 
@@ -115,7 +116,6 @@ export class SseStreamParser {
 export interface StreamAgentAskOptions {
   onEvent: (event: AgentStreamEvent) => void;
   signal?: AbortSignal;
-  endpoint?: string;
 }
 
 export async function streamAgentAsk(
@@ -132,7 +132,7 @@ export async function streamAgentAsk(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(options.endpoint ?? "/api/v1/agent/ask/stream", {
+  const res = await fetch("/api/v1/agent/ask/stream", {
     method: "POST",
     headers,
     body: JSON.stringify(req),
@@ -144,34 +144,8 @@ export async function streamAgentAsk(
   }
 
   if (!res.ok) {
-    const headerRequestId = res.headers.get("X-Request-ID");
     const rawText = await res.text();
-    let parsed: Record<string, unknown> = {};
-    if (rawText) {
-      try {
-        const decoded: unknown = JSON.parse(rawText);
-        if (typeof decoded === "object" && decoded !== null && !Array.isArray(decoded)) {
-          parsed = decoded as Record<string, unknown>;
-        } else {
-          parsed = { message: rawText };
-        }
-      } catch {
-        parsed = { message: rawText };
-      }
-    }
-    const code = typeof parsed.code === "string" && parsed.code ? parsed.code : "HTTP_ERROR";
-    const requestId =
-      typeof parsed.request_id === "string" && parsed.request_id
-        ? parsed.request_id
-        : headerRequestId;
-    const message =
-      typeof parsed.message === "string" && parsed.message
-        ? parsed.message
-        : typeof parsed.detail === "string" && parsed.detail
-          ? parsed.detail
-          : `流式请求失败 (HTTP ${res.status})`;
-    const issues = Array.isArray(parsed.issues) ? parsed.issues.map(String) : [];
-    throw new ApiError(res.status, message, issues, code, requestId);
+    throw parseApiErrorResponse(res, rawText, `流式请求失败 (HTTP ${res.status})`);
   }
 
   if (!res.body) {

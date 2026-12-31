@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from datapilot.core.contracts import (
@@ -13,13 +13,15 @@ from datapilot.core.contracts import (
     ChatToolCall,
     ColumnDisplayMeta,
     DataObjectMeta,
+    JudgeReview,
+    PendingAsk,
     SessionState,
     SessionTurnRecord,
 )
 from datapilot.core.errors import ConflictError, ForbiddenError, NotFoundError
-from datapilot.db.tables import agent_sessions
-from datapilot.memory import PgSessionStore, compute_access_scope_hash
-from datapilot.semantic.retriever import AccessScope
+from datapilot.db.tables import agent_sessions, agent_turns
+from datapilot.memory import PgSessionStore
+from datapilot.semantic.retriever import AccessScope, compute_access_scope_hash
 
 
 def test_compute_access_scope_hash_canonical_and_sensitive() -> None:
@@ -159,7 +161,7 @@ async def test_pg_session_store_roundtrip_optimistic_lock_and_ownership(
         source_kind="duckdb",
         access_scope_hash=scope_hash,
         created_at=now + timedelta(minutes=5),
-        expires_at=now - timedelta(minutes=1),  # expired for list_expired_objects check
+        expires_at=now - timedelta(minutes=1),
     )
     loaded_a.data_objects.append(obj2)
     loaded_a.pending_turn = SessionTurnRecord(
@@ -188,13 +190,6 @@ async def test_pg_session_store_roundtrip_optimistic_lock_and_ownership(
         await store.get_session_detail("sess_pg_1", actor="bob")
     with pytest.raises(NotFoundError):
         await store.get_session_detail("does_not_exist", actor="alice")
-
-    # list_expired_objects & mark_objects_invalidated
-    expired = await store.list_expired_objects(now_utc=now)
-    assert ("sess_pg_1", "obj_2") in expired
-    marked = await store.mark_objects_invalidated("sess_pg_1", ["obj_2"], invalidated_at=now)
-    assert marked == 1
-    assert await store.list_expired_objects(now_utc=now) == []
 
     # Deleting agent_sessions cascades cleanly to turns & objects
     async with pg_engine.begin() as conn:
@@ -281,33 +276,10 @@ async def test_alembic_rev_0007_upgrade_downgrade_roundtrip(
         await conn.execute(delete(agent_sessions).where(agent_sessions.c.session_id == "sess_0007"))
 
 
-def test_column_meta_serialize_deserialize_backward_compat() -> None:
-    from datapilot.memory.session_store import _deserialize_column_meta, _serialize_column_meta
-
-    col_full = ColumnDisplayMeta(
-        key="cost",
-        display_name="花费 (USD)",
-        source_kind="metric",
-        lane="green",
-        unit="USD",
-        additivity="additive",
-        value_type="numeric",
-        semantic_role="measure",
-    )
-    rt = _deserialize_column_meta(_serialize_column_meta(col_full))
-    assert rt.value_type == "numeric"
-    assert rt.semantic_role == "measure"
-    legacy = _deserialize_column_meta(
-        {"key": "old_col", "display_name": "旧列", "source_kind": "column", "lane": "green"}
-    )
-    assert legacy.value_type is None
-    assert legacy.semantic_role is None
-
-
 async def test_pg_session_store_frozen_reports_history_and_column_meta_compat(
     pg_engine: AsyncEngine,
 ) -> None:
-    from datapilot.memory.session_store import _serialize_column_meta
+    from datapilot.core.contracts import serialize_column_display_meta
 
     col_full = ColumnDisplayMeta(
         key="cost",
@@ -370,7 +342,7 @@ async def test_pg_session_store_frozen_reports_history_and_column_meta_compat(
         frozen_t2 = {
             "obj_1": {
                 "frozen_at": (base_ts + timedelta(minutes=1)).isoformat(),
-                "columns": [_serialize_column_meta(col_full)],
+                "columns": [serialize_column_display_meta(col_full)],
                 "rows": [{"cost": 100.0}],
                 "value_labels": {},
                 "row_count": 1,
@@ -400,7 +372,7 @@ async def test_pg_session_store_frozen_reports_history_and_column_meta_compat(
         frozen_t3 = {
             "obj_1": {
                 "frozen_at": (base_ts + timedelta(minutes=2)).isoformat(),
-                "columns": [_serialize_column_meta(col_full)],
+                "columns": [serialize_column_display_meta(col_full)],
                 "rows": [{"cost": 250.0}],
                 "value_labels": {"slot": {"2": "Search Top"}},
                 "row_count": 1,
@@ -500,3 +472,144 @@ async def test_pg_session_store_frozen_reports_history_and_column_meta_compat(
     finally:
         async with pg_engine.begin() as conn:
             await conn.execute(delete(agent_sessions).where(agent_sessions.c.session_id.in_(sids)))
+
+
+async def test_alembic_rev_0008_upgrade_downgrade_and_pending_ask_judge_review_roundtrip(
+    migrated_pg_url: str,
+    pg_engine: AsyncEngine,
+) -> None:
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import text
+
+    repo_root = Path(__file__).resolve().parents[2]
+    cfg = Config(str(repo_root / "alembic.ini"))
+    cfg.set_main_option("sqlalchemy.url", migrated_pg_url)
+
+    async def _inspect_rev_0008() -> tuple[bool, bool]:
+        async with pg_engine.connect() as conn:
+            has_pa = bool(
+                await conn.scalar(
+                    text(
+                        "SELECT EXISTS ("
+                        "  SELECT 1 FROM information_schema.columns "
+                        "  WHERE table_name = 'agent_sessions' AND column_name = 'pending_ask'"
+                        ")"
+                    )
+                )
+            )
+            has_jr = bool(
+                await conn.scalar(
+                    text(
+                        "SELECT EXISTS ("
+                        "  SELECT 1 FROM information_schema.columns "
+                        "  WHERE table_name = 'agent_turns' AND column_name = 'judge_review'"
+                        ")"
+                    )
+                )
+            )
+            return has_pa, has_jr
+
+    assert await _inspect_rev_0008() == (True, True)
+    command.downgrade(cfg, "0007")
+    try:
+        assert await _inspect_rev_0008() == (False, False)
+    finally:
+        command.upgrade(cfg, "head")
+    assert await _inspect_rev_0008() == (True, True)
+
+    store = PgSessionStore(pg_engine)
+    sid = "sess_rev0008_roundtrip"
+    now = datetime(2026, 7, 2, 8, 0, tzinfo=UTC)
+    async with pg_engine.begin() as conn:
+        await conn.execute(delete(agent_sessions).where(agent_sessions.c.session_id == sid))
+
+    try:
+        pa = PendingAsk(
+            tool_call_id="call_ask_9",
+            turn_question="深度分析 6 月美区下滑",
+            question="是否排除测试项目？",
+            outline=("1. 趋势", "2. 渠道归因"),
+            options=("确认开始", "排除项目 6"),
+            created_at=now,
+        )
+        st = SessionState(
+            session_id=sid,
+            actor="alice",
+            domain_code="investment_analysis",
+            status="waiting_user",
+            pending_ask=pa,
+            version=0,
+            messages=[ChatMessage(role="user", content="深度分析 6 月美区下滑")],
+        )
+        await store.save(st)
+
+        loaded = await store.load(sid)
+        assert loaded is not None
+        assert loaded.status == "waiting_user"
+        assert loaded.pending_ask is not None
+        assert loaded.pending_ask.tool_call_id == "call_ask_9"
+
+        sessions, _ = await store.list_sessions(actor="alice", limit=20, offset=0)
+        matched = [s for s in sessions if s["session_id"] == sid]
+        assert len(matched) == 1
+        assert matched[0]["status"] == "waiting_user"
+        assert matched[0]["title"] == "深度分析 6 月美区下滑"
+
+        detail_paused = await store.get_session_detail(sid, actor="alice")
+        assert detail_paused.pending_ask is not None
+        assert detail_paused.pending_ask.tool_call_id == "call_ask_9"
+
+        loaded.status = "completed"
+        loaded.pending_ask = None
+        loaded.pending_turn = SessionTurnRecord(
+            turn_index=1,
+            user_question="深度分析 6 月美区下滑",
+            assistant_answer="分析报告正文",
+            judge_review=JudgeReview(
+                status="revise",
+                model="judge-1",
+                revised=True,
+                revision_steps=2,
+                summary="已补充过滤条件",
+                issues=(),
+            ),
+            created_at=now + timedelta(minutes=2),
+        )
+        await store.save(loaded)
+
+        detail_done = await store.get_session_detail(sid, actor="alice")
+        assert detail_done.pending_ask is None
+        assert detail_done.turns[0].judge_review is not None
+        assert detail_done.turns[0].judge_review.revised is True
+
+        # Save a fast turn with judge_review=None and verify true SQL NULL (not 'null'::jsonb)
+        loaded2 = await store.load(sid)
+        assert loaded2 is not None
+        loaded2.pending_turn = SessionTurnRecord(
+            turn_index=2,
+            user_question="快速查数",
+            assistant_answer="100",
+            judge_review=None,
+            created_at=now + timedelta(minutes=3),
+        )
+        await store.save(loaded2)
+        async with pg_engine.connect() as conn:
+            pending_is_sql_null = await conn.scalar(
+                select(agent_sessions.c.pending_ask.is_(None)).where(
+                    agent_sessions.c.session_id == sid
+                )
+            )
+            turn2_judge_is_sql_null = await conn.scalar(
+                select(agent_turns.c.judge_review.is_(None)).where(
+                    agent_turns.c.session_id == sid,
+                    agent_turns.c.turn_index == 2,
+                )
+            )
+        assert pending_is_sql_null is True
+        assert turn2_judge_is_sql_null is True
+    finally:
+        async with pg_engine.begin() as conn:
+            await conn.execute(delete(agent_sessions).where(agent_sessions.c.session_id == sid))

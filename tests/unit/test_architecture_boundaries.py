@@ -46,6 +46,32 @@ WEB_UNSAFE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("new Function", re.compile(r"\bnew\s+Function\s*\(")),
     ("dangerouslySetInnerHTML", re.compile(r"\bdangerouslySetInnerHTML\b")),
 )
+SECRET_SCAN_ROOTS: tuple[str, ...] = (
+    "src",
+    "tests",
+    "web/src",
+    "deploy",
+    "evals",
+    "scripts",
+    ".github",
+)
+SECRET_SCAN_SKIP_DIRS = frozenset({"node_modules", "__pycache__", ".venv", "dist", ".git"})
+SECRET_SCAN_SKIP_FILES = frozenset({".env.example", "uv.lock", "pnpm-lock.yaml"})
+SECRET_SCAN_SKIP_SUFFIXES = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".pdf", ".parquet", ".pyc", ".woff2"}
+)
+SECRET_ALLOW_MARKER = "secret-scan: allow-test-fixture"
+REPO_HIGH_CONFIDENCE_SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("google_oauth_or_gemini_key", re.compile(r"AQ\.[A-Za-z0-9_-]{20,}")),
+    ("google_api_key", re.compile(r"AIza[0-9A-Za-z_-]{20,}")),
+    ("openai_or_anthropic_key", re.compile(r"\bsk-(?:proj-|live-|ant-)?[A-Za-z0-9_-]{20,}")),
+    ("github_pat", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b")),
+    ("private_key_block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
+)
+RUNTIME_PASSWORD_LITERAL_RE = re.compile(
+    r"""\b(?:password|passwd|db_password)\s*[:=]\s*['"](?!replace-with-|changeme|example|dummy|\$\{|<)[^'"\s]{6,}['"]""",
+    re.IGNORECASE,
+)
 
 
 def _resolve_import_from(rel: str, node: ast.ImportFrom) -> set[str]:
@@ -196,6 +222,68 @@ def _find_web_violations(web_src_root: Path) -> list[str]:
             if pattern.search(content):
                 violations.append(f"web/src/{rel}: forbidden unsafe pattern '{label}'")
     return violations
+
+
+def _find_secret_violations(repo_root: Path) -> list[str]:
+    violations: list[str] = []
+    for root_name in SECRET_SCAN_ROOTS:
+        scan_root = repo_root / root_name
+        if not scan_root.exists():
+            continue
+        for path in sorted(scan_root.rglob("*")):
+            if not path.is_file():
+                continue
+            if any(part in SECRET_SCAN_SKIP_DIRS for part in path.parts):
+                continue
+            if path.name in SECRET_SCAN_SKIP_FILES:
+                continue
+            if path.suffix.lower() in SECRET_SCAN_SKIP_SUFFIXES:
+                continue
+            rel = path.relative_to(repo_root).as_posix()
+            is_test_file = rel.startswith("tests/") or rel.endswith(
+                (".test.ts", ".test.tsx", ".spec.ts")
+            )
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                if is_test_file and SECRET_ALLOW_MARKER in line:
+                    continue
+                for label, pattern in REPO_HIGH_CONFIDENCE_SECRETS:
+                    if pattern.search(line):
+                        violations.append(f"{rel}:{lineno}: potential secret ({label})")
+                if not is_test_file and RUNTIME_PASSWORD_LITERAL_RE.search(line):
+                    violations.append(f"{rel}:{lineno}: hardcoded password literal")
+    return violations
+
+
+def test_no_hardcoded_secrets_in_repository() -> None:
+    """Repository files must not contain hardcoded API keys, private keys, or DB passwords."""
+    violations = _find_secret_violations(REPO_ROOT)
+    assert violations == [], "Secret scan violations:\n" + "\n".join(violations)
+
+
+def test_secret_scanner_catches_leaks(tmp_path: Path) -> None:
+    """Self-test ensuring the repo-wide secret scanner catches keys and hardcoded passwords."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "src" / "leak.py").write_text(
+        f'KEY = "{"AIza" + "A" * 24}"\npassword = "{"prod" + "Secret99"}"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "safe.py").write_text(
+        'password = "replace-with-your-password"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "tests" / "fixture.py").write_text(
+        f'FAKE_KEY = "{"sk-" + "1" * 24}"  # {SECRET_ALLOW_MARKER}\n'
+        f'LEAK_KEY = "{"ghp_" + "9" * 32}"\n',
+        encoding="utf-8",
+    )
+    violations = _find_secret_violations(tmp_path)
+    assert any("src/leak.py:1" in v and "google_api_key" in v for v in violations)
+    assert any("src/leak.py:2" in v and "hardcoded password" in v for v in violations)
+    assert any("tests/fixture.py:2" in v and "github_pat" in v for v in violations)
+    assert not any("src/safe.py" in v for v in violations)
+    assert not any("tests/fixture.py:1" in v for v in violations)
 
 
 def test_datapilot_architecture_import_boundaries() -> None:

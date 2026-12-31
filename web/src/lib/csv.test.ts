@@ -22,6 +22,8 @@ describe("CSV export builder (UTF-8 BOM + RFC-4180)", () => {
         table_ref: null,
         column_name: "slot",
         is_masked: false,
+        value_type: "categorical",
+        semantic_role: "dimension",
       },
       {
         key: "cost",
@@ -33,6 +35,8 @@ describe("CSV export builder (UTF-8 BOM + RFC-4180)", () => {
         table_ref: null,
         column_name: null,
         is_masked: false,
+        value_type: "numeric",
+        semantic_role: "measure",
       },
       {
         key: "ctr",
@@ -44,6 +48,8 @@ describe("CSV export builder (UTF-8 BOM + RFC-4180)", () => {
         table_ref: null,
         column_name: null,
         is_masked: false,
+        value_type: "numeric",
+        semantic_role: "measure",
       },
     ];
 

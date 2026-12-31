@@ -34,10 +34,7 @@ ExecutionStatus = Literal["ok", "blocked", "cost_blocked", "execution_error"]
 FreshnessNoticeKind = Literal["beyond_watermark", "within_lookback"]
 
 __all__ = [
-    "Additivity",
-    "ColumnDisplayMeta",
     "ColumnLineage",
-    "ColumnSourceKind",
     "CostCheckSummary",
     "EmptyResultSuggestion",
     "ExecutionStatus",
@@ -46,7 +43,6 @@ __all__ = [
     "GuardrailConfig",
     "GuardrailContext",
     "GuardrailDecision",
-    "GuardrailLane",
     "GuardrailViolation",
     "GuardedQueryResult",
     "QueryDateRange",

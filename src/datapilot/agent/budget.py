@@ -8,12 +8,11 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from datapilot.core.contracts import ChatMessage, DataObjectMeta
+from datapilot.core.contracts import ChatMessage, DataObjectMeta, ExecutionMode
 from datapilot.llm.chat import ModelRouter
 
 logger = logging.getLogger(__name__)
 
-EFFECTIVE_CONTEXT_CAP = 128_000
 LEVEL1_PRUNE_RATIO = 0.60
 LEVEL2_COMPRESS_RATIO = 0.80
 MAX_TOOL_PREVIEW_ROWS = 40
@@ -22,10 +21,11 @@ MAX_TOOL_OUTPUT_CHARS = 20_000
 _MIN_FOLDABLE_TOOL_CHARS = 200
 ROLLING_SUMMARY_PREFIX = "[早期对话滚动摘要]"
 ACTIVE_OBJECTS_MANIFEST_PREFIX = "[系统上下文·当前会话有效数据对象清单]\n"
+JUDGE_REVISION_PREFIX = "[独立审稿返工指令]"
 
 __all__ = [
     "ACTIVE_OBJECTS_MANIFEST_PREFIX",
-    "EFFECTIVE_CONTEXT_CAP",
+    "JUDGE_REVISION_PREFIX",
     "LEVEL1_PRUNE_RATIO",
     "LEVEL2_COMPRESS_RATIO",
     "MAX_TOOL_CELL_CHARS",
@@ -229,7 +229,9 @@ def prune_old_tool_outputs(
             continue
         if msg.tool_call_id and msg.tool_call_id in protected_tool_call_ids:
             protected_indices.add(idx)
-        if msg.name == "retrieve_context":
+        if msg.name == "ask_user":
+            protected_indices.add(idx)
+        elif msg.name == "retrieve_context":
             latest_retrieve_idx = idx
         elif msg.name == "expand_table":
             latest_expand_idx = idx
@@ -322,9 +324,35 @@ def format_active_objects_manifest(
     return f"{header}\n" + "\n".join(lines)
 
 
-_VISUALIZATION_TURN_GUIDANCE = (
-    "## 可视化报告输出模式（本轮已开启）\n"
-    "- 请在获取所需数据对象后，优先通过一次 `render_report_block(blocks=[...])` 批量提交"
+_FAST_MODE_TURN_GUIDANCE = (
+    "## 快速问数模式（本轮已开启）\n"
+    "- 聚焦提问核心维度、指标与日期区间，尽量用 1~2 条精准 SQL 完成查数，"
+    "避免无意义的重复探测或多余附表查询。"
+)
+
+_DEEP_MODE_TURN_GUIDANCE = (
+    "## 深度分析模式（本轮已开启）\n"
+    "- 允许围绕核心问题分步下钻、跨维度对比、使用 DuckDB 交叉计算与拆解原因，"
+    "确保每一条分析结论均有工具查询或计算结果支撑。\n"
+    "- 严禁把缺乏对照组的相关性硬说成唯一因果：无法直接验证的外部猜想必须明确标注为"
+    "「待核实线索」，并严格提示业务规则中的成熟期/水位线与过滤口径约束。"
+)
+
+_ASK_USER_TURN_GUIDANCE = (
+    "## 大纲确认与澄清工具（`ask_user`）\n"
+    "- 若用户提问高度开放（如复杂异动复盘、开放式专题报告）或存在关键分析方向/口径歧义，"
+    "可先快速检索摸清可用表与规则，再调用一次 `ask_user` 给出 3~4 点分析大纲与快捷选项"
+    "暂停等待确认。\n"
+    "- 若提问中的指标、维度、范围与日期已清晰明确，请直接执行分析，无需无谓暂停；"
+    "单轮最多暂停 1 次。"
+)
+
+_AUTONOMOUS_VISUALIZATION_GUIDANCE = (
+    "## 可视化报告输出（由你自主决定是否调用 `render_report_block`）\n"
+    "- **克制原则**：闲聊、概念解释、拒答或仅返回单个数字/1 行简单结论时，**不要**调用 "
+    "`render_report_block`，直接给出简洁准确的文字回答即可。\n"
+    "- **出图时机**：涉及时间趋势、多维度对比、明确要求画图/出报告或深度分析报告时，"
+    "在获取数据对象后优先通过一次 `render_report_block(blocks=[...])` 批量提交"
     "完整报告块（支持 `kpi`、`chart`、`table`），再输出简洁精准的中文分析结论。\n"
     "- 若上方有效数据对象清单中已有满足当前可视化需求的 `obj_*`，可直接绑定该 `obj_id` "
     "生成报告块，无需重复查询数仓。\n"
@@ -335,22 +363,34 @@ _VISUALIZATION_TURN_GUIDANCE = (
     "`line`/`area`/`stacked_area` 要求 X 轴为时间列（`temporal`）。"
 )
 
+_FORCED_VISUALIZATION_GUIDANCE = (
+    "## 显式可视化转换请求\n"
+    "- 用户当前显式要求将数据转为可视化报告，请优先复用上方已有有效 `obj_*` 调用一次 "
+    "`render_report_block(blocks=[...])` 输出最合适的图表/KPI/交互表块。"
+)
+
 
 def build_turn_context_message(
     active_objects: Sequence[DataObjectMeta],
     *,
     scope_drifted: bool = False,
     enable_visualization: bool = False,
-) -> str | None:
-    """Build trailing turn-context content without mutating messages[0], or None if unneeded."""
+    mode: ExecutionMode = "fast",
+    allow_ask_user: bool = False,
+    force_visualization: bool = False,
+) -> str:
+    """Build trailing turn-context content without mutating messages[0]."""
     sections: list[str] = []
     manifest = format_active_objects_manifest(active_objects, scope_drifted=scope_drifted)
     if manifest:
         sections.append(manifest)
+    sections.append(_DEEP_MODE_TURN_GUIDANCE if mode == "deep" else _FAST_MODE_TURN_GUIDANCE)
+    if allow_ask_user:
+        sections.append(_ASK_USER_TURN_GUIDANCE)
     if enable_visualization:
-        sections.append(_VISUALIZATION_TURN_GUIDANCE)
-    if not sections:
-        return None
+        sections.append(_AUTONOMOUS_VISUALIZATION_GUIDANCE)
+        if force_visualization:
+            sections.append(_FORCED_VISUALIZATION_GUIDANCE)
     return ACTIVE_OBJECTS_MANIFEST_PREFIX + "\n\n".join(sections)
 
 
@@ -363,6 +403,8 @@ def _is_real_user_turn(msg: ChatMessage) -> bool:
     if content.startswith(ACTIVE_OBJECTS_MANIFEST_PREFIX):
         return False
     if content.startswith("数字溯源核查未通过："):
+        return False
+    if content.startswith(JUDGE_REVISION_PREFIX):
         return False
     return True
 
@@ -434,8 +476,6 @@ async def maybe_compress_context_level2(
     effective_limit: int,
     estimated_tokens: int,
     prior_summary: str | None = None,
-    active_objects: Sequence[DataObjectMeta] = (),
-    scope_drifted: bool = False,
     compress_ratio: float = LEVEL2_COMPRESS_RATIO,
     keep_recent_turns: int = 2,
 ) -> tuple[list[ChatMessage], str | None, bool]:
@@ -470,6 +510,7 @@ async def maybe_compress_context_level2(
     )
 
     try:
+        # Leave max_tokens unset so thinking-capable fast models are not truncated mid-thought.
         resp = await router.complete(
             "fast",
             [
@@ -480,7 +521,6 @@ async def maybe_compress_context_level2(
                 ChatMessage(role="user", content=prompt),
             ],
             temperature=0.0,
-            max_tokens=1500,
         )
         summary_text = (resp.message.content or "").strip()
         if not summary_text:
@@ -491,7 +531,6 @@ async def maybe_compress_context_level2(
         return list(messages), prior_summary, False
 
     # Keep messages[0] byte-identical to protect LLM Prompt Cache prefix.
-    del active_objects, scope_drifted
     compressed = [
         head_system,
         ChatMessage(role="user", content=f"{ROLLING_SUMMARY_PREFIX}\n{summary_text}"),

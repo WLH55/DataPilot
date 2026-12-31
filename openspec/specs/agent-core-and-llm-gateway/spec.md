@@ -6,19 +6,19 @@ Defines the zero-framework core contracts, OpenAI-compatible multi-role LLM gate
 
 ## Requirements
 
-### Requirement: Lightweight cross-phase core contracts within strict import whitelist
-系统 SHALL 在 `src/datapilot/core/` 提供零重型外部依赖的跨期共享契约（`Additivity`、`ColumnSourceKind`、`GuardrailLane`、`ColumnDisplayMeta`、`DataObjectMeta`、`ChatMessage`、`AgentEvent` 与 `SessionStore` 协议），且严格满足 `core/` 导入白名单（仅允许标准库、`pydantic`、`pydantic_settings`、`cryptography` 与 `datapilot.core.*`）。既有下游路径 MUST 保持兼容再导出。
+### Requirement: Single-source core contracts with non-null display metadata and complete SessionStore protocol
+系统 SHALL 在 `src/datapilot/core/` 提供符合导入白名单的跨期共享契约与完整 `SessionStore` 协议。下游 MUST 直接从 `datapilot.core` 导入、不保留再导出；`ColumnDisplayMeta.value_type`（默认 `"categorical"`）与 `semantic_role`（默认 `"dimension"`）MUST 非空（反序列化对 `null` 安全回落默认、对非法值抛 `ValueError`）；`SessionState` 仅以 `pending_ask` 为暂停事实源，`judge_review`/`pending_ask` MUST 强类型化。
 
-#### Scenario: Core contracts pass architecture whitelist guard
-- **WHEN** 运行 `tests/unit/test_architecture_boundaries.py`
-- **THEN** `src/datapilot/core/` 零违规通过导入白名单校验，且 `DataObjectMeta`、`ChatMessage`、`AgentEvent`、`SessionStore` 与 `ColumnDisplayMeta` 可被各层直接引用
+#### Scenario: Core contracts pass architecture whitelist guard with strong non-null display metadata
+- **WHEN** 运行 `tests/unit/test_architecture_boundaries.py` 并构造 `ColumnDisplayMeta`
+- **THEN** `src/datapilot/core/` 零违规通过导入白名单校验，`ColumnDisplayMeta.value_type` 与 `semantic_role` 始终为非空合法枚举值，`SessionState` 不再暴露 `pending_tool_call_id`
 
-#### Scenario: Existing guardrails imports remain backward compatible
-- **WHEN** 既有模块从 `datapilot.data.guardrails.models` 导入 `ColumnDisplayMeta`、`ColumnSourceKind` 或 `GuardrailLane`
-- **THEN** 导入正常成功且指向与 `datapilot.core` 相同的类型定义
+#### Scenario: Downstream modules import shared contracts directly from core without re-export shims
+- **WHEN** 检查 `datapilot.data.guardrails.models`、`datapilot.data.parquet_store`、`datapilot.agent.policy` 与 `datapilot.memory.session_store`
+- **THEN** 不再保留历史兼容再导出符号，且全仓无重复定义的 `Additivity`、`SHANGHAI_TZ`、`EMBEDDING_DIMENSIONS` 或 `SESSION_ID_RE`
 
 ### Requirement: Unified OpenAI-compatible chat gateway and role-based routing
-系统 SHALL 在 `src/datapilot/llm/` 基于已安装的 `AsyncOpenAI` 提供统一对话模型网关与环境变量驱动的角色路由（主模型环境变量 `DATAPILOT_LLM_BASE_URL`、`DATAPILOT_LLM_API_KEY`、`DATAPILOT_LLM_MODEL` 默认承担 `reasoning` 角色；可选 `DATAPILOT_LLM_FAST_*` 与 `DATAPILOT_LLM_JUDGE_*` 未配置时自动回落主模型），提供 `complete()` 接口并预留 `stream()` 接口，且不新增第三方重试或分词依赖。
+系统 SHALL 在 `src/datapilot/llm/` 基于已安装的 `AsyncOpenAI` 提供统一对话模型网关与环境变量驱动的角色路由（主模型环境变量 `DATAPILOT_LLM_BASE_URL`、`DATAPILOT_LLM_API_KEY`、`DATAPILOT_LLM_MODEL` 默认承担 `reasoning` 角色；可选 `DATAPILOT_LLM_FAST_*` 与 `DATAPILOT_LLM_JUDGE_*` 未配置时自动回落主模型），提供支持可选 `tool_choice` 参数的 `complete()` 接口，不保留未实现的 token 级 `stream()` 占位桩，且不新增第三方重试或分词依赖。
 
 #### Scenario: Optional sub-roles fall back to main model automatically
 - **WHEN** 仅配置主模型 `DATAPILOT_LLM_*` 而未配置 `DATAPILOT_LLM_FAST_*` 或 `DATAPILOT_LLM_JUDGE_*`
@@ -27,6 +27,14 @@ Defines the zero-framework core contracts, OpenAI-compatible multi-role LLM gate
 #### Scenario: Partial role configuration fails fast
 - **WHEN** 某个角色仅配置了 `BASE_URL` 而缺失 `API_KEY` 或 `MODEL`
 - **THEN** 启动加载配置时立即抛出 `ConfigurationError` 并指明缺失的环境变量名
+
+#### Scenario: Optional tool_choice forwards explicit Function Calling constraint cleanly
+- **WHEN** 调用 `ModelRouter.complete("judge", messages, tools=..., tool_choice={"type": "function", "function": {"name": "submit_judge_verdict"}})`
+- **THEN** 网关将该 `tool_choice` 透传至上游请求体；未传 `tool_choice` 且 `tools` 非空时保持默认 `"auto"`
+
+#### Scenario: ChatClient contract contains only active complete interface without dead stream stubs
+- **WHEN** 实现或检查 `ChatClient`、`OpenAIChatClient` 与 `ModelRouter`
+- **THEN** 仅提供 `complete()` 与 `aclose()`，不包含抛出 `NotImplementedError` 的 `stream()` 占位方法或未使用的 `ChatStreamChunk`
 
 ### Requirement: Gateway retry, secret sanitization, and cross-vendor normalization
 对话模型网关 MUST 使用标准库对 HTTP `429`、`5xx` 与临时网络超时执行有限次数指数退避重试；所有异常消息 MUST 将原始及 URL 编码形态的 API Key 替换为 `***`；并兼容清洗省略 `tool_call.id`、空参数字符串与 `reasoning_content` 等厂商差异，完整提取并在后续轮次原样回传 `ChatToolCall` / `ChatMessage` 上的厂商扩展 `extra_content`（例如 Gemini 3/4 OpenAI 兼容接口返回的 `extra_content.google.thought_signature`）以防止多轮工具回环报 HTTP 400，同时真实透传 `usage.prompt_tokens` 与 `usage.completion_tokens`。
@@ -59,15 +67,15 @@ Defines the zero-framework core contracts, OpenAI-compatible multi-role LLM gate
 - **THEN** `src/datapilot/agent/` 不含任何 `sqlalchemy`、`psycopg`、`pymysql`、`fastapi`、`starlette`、`datapilot.db` 或 `datapilot.api` 导入
 
 ### Requirement: Pure tool-driven Agentic RAG with 4 read-only tools and incremental visibility whitelist
-系统 MUST 采用纯工具驱动 Agentic RAG（首轮零固定 Pre-Hook 检索；系统提示词不预置物理表结构，且不硬编码工具名，而是依据本次实际挂载的 `tools` 列表动态渲染可用工具清单，并按 `Policy.mode` 切换查询节奏：`fast` 模式引导 1~2 条精准 SQL，`deep` 模式允许分步下钻归因）。系统提示词 MUST 保持通用粒度约束（区分 `WHERE` 过滤范围与显式 `GROUP BY` 对比维度输出标准长表、不擅自扩日期或拼未请求的 `UNION ALL` 合计行，严禁写入针对单题格式的过拟合补丁），向模型开放首批 4 个只读原子工具：`retrieve_context`、`expand_table`、`find_join_paths`、`run_warehouse_sql`，初始视野白名单（`GuardrailContext`）为空并仅通过检索与翻书增量合并扩充。
+系统 MUST 采用纯工具驱动 Agentic RAG（首轮零固定 Pre-Hook 检索；系统提示词 `build_system_prompt` 不预置物理表结构、不硬编码工具名，且保持快/深模式中立以确保 `messages[0]` 跨轮次与同会话切模式时逐字节不变；快/深节奏指导统一由每轮尾部 `build_turn_context_message()` 按当轮 `mode` 注入）。系统提示词 MUST 保持通用粒度约束（区分 `WHERE` 过滤范围与显式 `GROUP BY` 对比维度输出标准长表、不擅自扩日期或拼未请求的 `UNION ALL` 合计行，严禁写入针对单题格式的过拟合补丁），向模型开放只读原子工具：`retrieve_context`、`expand_table`、`find_join_paths`、`run_warehouse_sql`，初始视野白名单（`GuardrailContext`）为空并仅通过检索与翻书增量合并扩充。策略体系 MUST 以 `HarnessPolicy` 为基类派生 `FastPolicy` 与 `DeepPolicy`（移除冗余别名及无生产调用的 `AgentRunner(..., policy=...)`、`build_agent_runner(..., policy=..., max_sql_rows=...)` 构造参数，本轮策略唯一由 `mode` 与 `enable_visualization` 决定），并在 `AgentRunner` 与 `DuckDbExecutor` 两端严格校验非空 `access_scope_hash` 相等后才允许复用历史数据对象。
 
 #### Scenario: Chitchat or concept query triggers zero warehouse SQL calls
 - **WHEN** 用户发送闲聊问候（如“你好”）
 - **THEN** 主大脑可直接 0 工具回复，不触发无意义的 `retrieve_context` 或数仓查询
 
 #### Scenario: System prompt dynamically reflects active tools and execution mode
-- **WHEN** `build_system_prompt` 传入自定义工具子集或切换 `mode="deep"`
-- **THEN** 生成的系统提示词仅列出实际传入的工具（不出现未挂载的硬编码工具名），且 `mode="deep"` 不施加 `fast` 模式的 1~2 条 SQL 限制
+- **WHEN** `build_system_prompt` 传入自定义工具子集，且会话先后或首轮以 `mode="fast"` 与 `mode="deep"` 执行
+- **THEN** `messages[0]` 仅列出实际传入工具且保持模式中立、跨轮逐字节不变，绝不向深度分析下发矛盾的“1~2 条 SQL”限制；当前轮次快/深节奏统一由尾部轮次上下文注入
 
 #### Scenario: Guessing an unretrieved table is blocked by visibility whitelist
 - **WHEN** 模型未调用 `retrieve_context` 或 `expand_table` 便直接调用 `run_warehouse_sql` 查询某张物理表
@@ -76,6 +84,10 @@ Defines the zero-framework core contracts, OpenAI-compatible multi-role LLM gate
 #### Scenario: Expand table merges full authorized schema into visibility whitelist
 - **WHEN** 模型先调用 `retrieve_context` 命中表 A，再调用 `expand_table` 翻阅表 B
 - **THEN** 视野白名单（`GuardrailContext`）同时保留表 A 与表 B 的授权列、编码字典、水位线及关联边
+
+#### Scenario: Historical DataObject reuse strictly requires matching access_scope_hash
+- **WHEN** 历史会话中存在 `access_scope_hash` 为空或与当前请求指纹不相等的 `DataObjectMeta`
+- **THEN** `AgentRunner` 拒绝将其纳入可复用历史对象列表，且 `DuckDbExecutor` 在被直接查询时同样以 `duckdb_access_scope_mismatch` 默认拒绝，绝不放行无指纹对象
 
 ### Requirement: Fifth read-only tool run_duckdb_sql within single-domain scope and shared retry budget
 系统 SHALL 向模型开放第 5 个只读原子工具 `run_duckdb_sql`，支持在同一业务域会话内对已落盘的有效 `DataObject`（包括双事实表预聚合结果或同域多数据源结果）执行瞬时 DuckDB 关联、透视、排序与衍生计算。工具提示词由动态工具注册表自动渲染；`run_duckdb_sql` 的护栏拦截与执行失败 MUST 与 `run_warehouse_sql` 共用 `max_sql_retries=3` 硬刹车预算。
@@ -148,3 +160,25 @@ Defines the zero-framework core contracts, OpenAI-compatible multi-role LLM gate
 #### Scenario: Read-only session inspection endpoint returns lossless turns and object lineage
 - **WHEN** 同一 `actor` 在两轮问数后调用 `GET /api/v1/agent/sessions/{session_id}`
 - **THEN** 接口返回 HTTP `200` 统一信封，包含两轮完整原始 `turns` 与所有 `data_objects` 的 `obj_id`、`parent_obj_ids`、`is_truncated` 及失效状态；不同 `actor` 访问时返回拒绝错误
+
+### Requirement: Explicit visualization mode gating and isolated render_report_block budget
+`AgentRunner` MUST 支持正交的 `mode: Literal["fast", "deep"] = "fast"` 与 `enable_visualization: bool = True` 控制（CLI 与 44 题离线/实库评测 `evals/runner.py` 显式锁定 `mode="fast", enable_visualization=False`）。当 `enable_visualization=False` 时，编排内核 MUST NOT 向模型挂载 `render_report_block` 工具；当 `enable_visualization=True`（交互式工作台两模式默认行为）时，动态挂载 `render_report_block` 并由模型自主判断是否调用（闲聊与单值查数不强求画图），其校验报错计入 `max_tool_errors=5` 且 MUST NOT 扣减 SQL 重试预算；`mode="fast"` 下 `enable_visualization=True` 时步数上限放宽至 `14`，`mode="deep"` 下采用 `DeepPolicy`（`max_steps=25`、`max_sql_retries=5`）。
+
+#### Scenario: 44-case eval keeps mode="fast" and enable_visualization=False cleanly isolated
+- **WHEN** 运行 `evals/runner.py` 或显式以 `enable_visualization=False, mode="fast"` 调用 `AgentRunner`
+- **THEN** 发送给模型的工具清单不包含 `render_report_block` 与 `ask_user`，不触发 `Self-Judge`，步数上限保持 `12`
+
+#### Scenario: Visualization mode isolates chart validation errors across fast and deep modes
+- **WHEN** 以 `enable_visualization=True` 运行极速问数或深度分析，且 `render_report_block` 因图表资格矩阵违规被打回 2 次
+- **THEN** 2 次报错仅计入 `tool_errors` 而不增加 `sql_failures`，且极速模式允许最多 `14` 步、深度模式允许最多 `25` 步完成自纠与交付
+
+### Requirement: Static system prompt prefix and trailing active DataObject manifest for Prompt Cache
+编排内核 MUST 保持 `messages[0]` 系统提示词在多轮对话全生命周期内完全静态不可变，严禁在每轮产出新 `DataObject` 或同会话切换 `fast <-> deep` 模式时改写 `messages[0]`。动态活跃 `DataObject` 清单、权限漂移提示、当前轮模式（极速/深度）、自主画图克制约束与 `ask_user` 指引 MUST 统一附着于尾部轮次上下文消息注入模型；同时 `_is_real_user_turn()` MUST 识别跳过合成轮次上下文、数字核查纠错提示与 `Self-Judge` 返工指令消息，确保 Level-2 80% 滚动摘要压缩仍精确保留尾部最近 2 个真实用户回合。
+
+#### Scenario: Multi-turn queries switching fast to deep leave messages[0] byte-identical
+- **WHEN** 同一会话在第 1 轮以 `mode="fast"` 产出 `obj_1`，第 2 轮切换为 `mode="deep"` 发起深度分析
+- **THEN** `messages[0].content` 与第 1 轮完全逐字一致，而模型在尾部上下文中能清晰读取 `obj_1` 清单与深度模式指引
+
+#### Scenario: Synthetic judge revision and turn-context messages do not skew Level-2 keep_recent_turns boundary
+- **WHEN** 多轮深度会话包含尾部轮次上下文与 `Self-Judge` 返工指令并触发 Level-2 80% 摘要压缩（`keep_recent_turns=2`）
+- **THEN** `_is_real_user_turn()` 排除所有合成提示消息，尾部精确保留最近 2 个真实用户提问回合及对应完整工具调用对

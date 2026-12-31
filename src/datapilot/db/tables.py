@@ -24,8 +24,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
+from datapilot.core.contracts import EMBEDDING_DIMENSIONS
+
 metadata = MetaData()
-EMBEDDING_DIMENSIONS = 1024
 
 semantic_assets = Table(
     "semantic_assets",
@@ -222,6 +223,7 @@ agent_sessions = Table(
     Column("visible_table_refs", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
     Column("working_messages", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
     Column("compression_summary", Text, nullable=True),
+    Column("pending_ask", JSONB(none_as_null=True), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint(
@@ -251,6 +253,7 @@ agent_turns = Table(
     Column("token_usage", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
     Column("report_blocks", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
     Column("frozen_objects", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("judge_review", JSONB(none_as_null=True), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("session_id", "turn_index", name="uq_agent_turns_session_turn"),
     CheckConstraint("turn_index >= 1", name="ck_agent_turns_turn_index"),

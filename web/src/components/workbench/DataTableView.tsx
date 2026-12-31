@@ -98,7 +98,7 @@ export function DataTableView({
           <div>
             <div className="font-semibold">临时明细数据已过期（DATA_OBJECT_EXPIRED）</div>
             <div className="mt-0.5 text-amber-800">
-              普通文字会话的本地明细缓存保留 24 小时且跨自然日失效；如需永久留存可回看表格与图表，请开启「生成可视化报告」重新生成定格快照。
+              普通文字会话的本地明细缓存保留 24 小时且跨自然日失效；请重新发起提问获取最新结果，或点击气泡内的「一键转为可视化报告」永久定格快照。
             </div>
           </div>
         </div>

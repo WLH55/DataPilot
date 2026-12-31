@@ -12,6 +12,7 @@ from typing import Any, Literal, cast
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
+from datapilot.agent.runner import cancel_pending_ask
 from datapilot.api.deps import AgentActorDep, ServicesDep, build_agent_runner, require_admin_auth
 from datapilot.api.responses import ApiResponse, get_request_id, ok
 from datapilot.api.routes.playground import _normalize_rls_filters
@@ -126,7 +127,9 @@ async def agent_ask(
         reference_date=body.reference_date,
         session_id=body.session_id,
         actor=actor,
+        mode=body.mode,
         enable_visualization=body.enable_visualization,
+        force_visualization=body.force_visualization,
     )
     return ok(
         AgentAskResponse(
@@ -134,6 +137,9 @@ async def agent_ask(
             answer=result.answer,
             model=result.model,
             steps=result.steps,
+            status=result.status,
+            pending_ask=serialize_value(result.pending_ask),
+            judge_review=serialize_value(result.judge_review),
             grounding_passed=result.grounding_passed,
             grounding_severity=result.grounding_severity,
             grounding_retries=result.grounding_retries,
@@ -172,10 +178,10 @@ async def agent_ask_stream(
             "message": ev.message,
             "tool_name": ev.tool_name,
             "tool_call_id": ev.tool_call_id,
-            "data": serialize_value(ev.data),
         }
-        if ev.kind == "report_block" and "block" in ev.data:
-            payload["block"] = serialize_value(ev.data["block"])
+        for key, value in ev.data.items():
+            if key not in payload:
+                payload[key] = serialize_value(value)
         await queue.put((ev.kind, payload))
 
     async def _run_turn() -> None:
@@ -187,9 +193,13 @@ async def agent_ask_stream(
                 reference_date=body.reference_date,
                 session_id=body.session_id,
                 actor=actor,
+                mode=body.mode,
                 enable_visualization=body.enable_visualization,
+                force_visualization=body.force_visualization,
                 on_event=_on_event,
             )
+            if result.status == "waiting_user":
+                return
             await queue.put(
                 (
                     "final",
@@ -198,6 +208,7 @@ async def agent_ask_stream(
                         "answer": result.answer,
                         "report_blocks": serialize_value(result.report_blocks),
                         "data_objects": serialize_value(result.data_objects),
+                        "judge_review": serialize_value(result.judge_review),
                         "grounding_passed": result.grounding_passed,
                         "grounding_severity": result.grounding_severity,
                         "grounding_retries": result.grounding_retries,
@@ -309,7 +320,28 @@ async def get_agent_session(
             updated_at=detail.updated_at.isoformat() if detail.updated_at else None,
             turns=serialize_value(detail.turns),
             data_objects=serialize_value(detail.data_objects),
+            pending_ask=serialize_value(detail.pending_ask),
         )
+    )
+
+
+@router.post("/sessions/{session_id}/cancel-ask", response_model=ApiResponse[dict[str, Any]])
+async def cancel_agent_pending_ask(
+    session_id: str,
+    services: ServicesDep,
+    actor: AgentActorDep,
+) -> ApiResponse[dict[str, Any]]:
+    """Cancel an active waiting_user outline pause and close its pending ask_user tool call."""
+    validated_sid = validate_session_id(session_id)
+    if services.session_store is None:
+        raise ConfigurationError("会话持久化存储尚未初始化")
+    state = await cancel_pending_ask(services.session_store, validated_sid, actor=actor)
+    return ok(
+        {
+            "session_id": validated_sid,
+            "status": state.status,
+            "cancelled": True,
+        }
     )
 
 

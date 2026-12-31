@@ -11,9 +11,9 @@ from urllib.parse import quote
 
 from openai import AsyncOpenAI
 
+from datapilot.core.contracts import EMBEDDING_DIMENSIONS
 from datapilot.core.errors import ConfigurationError, DataPilotError
 
-EMBEDDING_DIMENSIONS = 1024
 FLOAT16_MAX = 65504.0
 FLOAT16_ZERO_THRESHOLD = 2.0**-25
 DEFAULT_EMBED_BATCH_SIZE = 10

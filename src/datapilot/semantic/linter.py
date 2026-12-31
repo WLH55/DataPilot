@@ -11,7 +11,10 @@ import sqlglot
 from sqlglot import expressions as exp
 from sqlglot.errors import SqlglotError
 
-from datapilot.data.adapters.base import has_executable_comment_or_hint
+from datapilot.data.guardrails._gate_readonly import (
+    _DANGEROUS_FUNCTIONS,
+    has_executable_comment_or_hint,
+)
 from datapilot.semantic.assets import (
     AssetType,
     ColumnAsset,
@@ -55,21 +58,6 @@ _FORBIDDEN_SQL_NODES = (
     exp.Describe,
     exp.Show,
     exp.Hint,
-)
-_DANGEROUS_FUNCTIONS = frozenset(
-    {
-        "sleep",
-        "benchmark",
-        "load_file",
-        "sys_exec",
-        "sys_eval",
-        "pg_sleep",
-        "pg_read_file",
-        "get_lock",
-        "release_lock",
-        "is_free_lock",
-        "is_used_lock",
-    }
 )
 _RESTRICTED_PRIVACY = frozenset({"pii", "confidential"})
 _NONSTANDARD_UNIT_SUGGESTIONS: dict[str, str] = {

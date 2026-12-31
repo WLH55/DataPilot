@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import getpass
 import sys
 from collections.abc import Mapping, Sequence
@@ -13,17 +12,18 @@ import pymysql
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from datapilot.core.contracts import run_async
 from datapilot.core.env import load_env_mapping
-from datapilot.core.errors import DataPilotError, NotFoundError
+from datapilot.core.errors import DataPilotError
 from datapilot.core.security import SECRET_KEYS_ENV, PasswordCipher, generate_fernet_key
 from datapilot.data.adapters import CostCheckConfig, DatasourceOptions
-from datapilot.data.executor import SafeQueryExecutor
+from datapilot.data.executor import SafeQueryExecutor, load_release_guardrail_context
 from datapilot.data.guardrails import GuardrailConfig, GuardrailContext, SqlGuardrail
 from datapilot.db.tables import normalize_psycopg_url
 from datapilot.llm.embedding import EmbeddingClient, EmbeddingConfig, OpenAIEmbeddingClient
 from datapilot.semantic.assets import AssetType
 from datapilot.semantic.embeddings import EmbeddingSyncResult
-from datapilot.semantic.retriever import AccessScope, BlockedAssetNotice, SemanticRetriever
+from datapilot.semantic.retriever import AccessScope, SemanticRetriever
 from datapilot.semantic.store import SemanticAssetStore
 from datapilot.semantic.warehouse_store import DatasourceInput, WarehouseSyncStore
 
@@ -399,9 +399,6 @@ async def _load_guardrail_context_for_cli(
     wh_store: WarehouseSyncStore,
     args: argparse.Namespace,
 ) -> GuardrailContext:
-    snap = await store.get_active_release(args.domain)
-    if snap is None:
-        raise NotFoundError(f"模块 '{args.domain}' 尚未发布生效版本")
     rls_filters = _parse_rls_filters(args.rls_items)
     scope = AccessScope(
         allowed_table_refs=frozenset(args.table_refs) if args.table_refs else None,
@@ -410,28 +407,14 @@ async def _load_guardrail_context_for_cli(
         rls_filters=rls_filters,
         rls_bypass=args.rls_bypass,
     )
-    table_refs = [tbl.table_ref for tbl in snap.package.tables]
-    states = await wh_store.list_table_states(table_refs=table_refs)
-    watermarks = {s.table_ref: s.watermark_date for s in states if s.watermark_date}
-    drifts = await wh_store.list_drift_issues(domain_code=args.domain, include_resolved=False)
-    blocked = [
-        BlockedAssetNotice(
-            asset_type=d.asset_type,
-            asset_key=d.asset_key,
-            table_ref=d.table_ref,
-            column_name=d.column_name,
-            drift_kind=d.drift_kind,
-            detail=d.detail,
-        )
-        for d in drifts
-    ]
-    return GuardrailContext.from_release_package(
-        snap.package,
+    ctx, _ = await load_release_guardrail_context(
+        store,
+        wh_store,
+        args.domain,
         access_scope=scope,
         visible_table_refs=args.table_refs,
-        watermarks=watermarks,
-        blocked_assets=blocked,
     )
+    return ctx
 
 
 def _print_embedding_sync(res: EmbeddingSyncResult) -> None:
@@ -917,10 +900,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint returning process exit code."""
     parser = _build_parser()
     args = parser.parse_args(argv)
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     try:
-        return asyncio.run(_dispatch(args))
+        return int(run_async(_dispatch(args)))
     except DataPilotError as exc:
         print(f"错误: {exc}", file=sys.stderr)
         issues = getattr(exc, "issues", ())

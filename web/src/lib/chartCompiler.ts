@@ -391,7 +391,11 @@ export function compileChartOption(
       }
       const numVal = toFiniteNumber(row[yKey]);
       const prev = rowMap.get(catLabel);
-      rowMap.set(catLabel, prev != null && numVal != null ? prev + numVal : numVal);
+      if (prev == null) {
+        rowMap.set(catLabel, numVal);
+      } else if (numVal != null && yCol?.additivity === "additive") {
+        rowMap.set(catLabel, prev + numVal);
+      }
     }
 
     categories = catOrder;

@@ -37,28 +37,9 @@ import type {
   SmokePreviewReport,
   YamlImportResponse,
 } from "@/lib/types";
-import { formatDateTime } from "@/lib/utils";
+import { formatDateTime, parseRlsText } from "@/lib/utils";
 
 type TabId = "publish" | "yaml" | "proposals" | "playground";
-
-function parseRlsText(raw: string): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
-  for (const line of raw.split(/[\n;]/)) {
-    const trimmed = line.trim();
-    const eqIdx = trimmed.indexOf("=");
-    if (!trimmed || eqIdx <= 0) continue;
-    const key = trimmed.slice(0, eqIdx).trim();
-    const vals = trimmed.slice(eqIdx + 1);
-    const list = vals
-      .split(",")
-      .map((v) => v.trim())
-      .filter(Boolean);
-    if (key && list.length > 0) {
-      out[key] = Array.from(new Set([...(out[key] ?? []), ...list]));
-    }
-  }
-  return out;
-}
 
 export function PublishPage() {
   const queryClient = useQueryClient();
@@ -743,7 +724,7 @@ export function PublishPage() {
               rows={5}
               value={sqlText}
               onChange={(e) => setSqlText(e.target.value)}
-              placeholder="SELECT stat_date, SUM(cost_micros)/1000000.0 AS ad_spend FROM tianji_bi.ads_google_ads_realtime_daily WHERE stat_date = '2026-12-26' GROUP BY stat_date"
+              placeholder="SELECT stat_date, SUM(cost) AS ad_spend FROM analytics_dw.ads_daily WHERE stat_date = '2026-12-26' GROUP BY stat_date"
               className="font-mono text-xs"
             />
 

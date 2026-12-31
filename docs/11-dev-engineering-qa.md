@@ -419,6 +419,87 @@ WebSocket (ws:// 独立协议，全双工常驻连接):
   2. 浏览器原生 `new EventSource(url)` **只支持 `GET` 且不能带 `Authorization: Bearer` / `X-Actor` 自定义请求头**，因此前端统一用标准 `fetch()` 发 `POST /api/v1/agent/ask/stream` 并读 `response.body` 流解析 SSE，配合 `AbortController` 实现主动「停止」；
   3. 后端直接用 FastAPI 原生 `StreamingResponse(media_type="text/event-stream")`（零新依赖，响应头固定 `Cache-Control: no-cache, no-transform` 与 `X-Accel-Buffering: no`，配 15 秒 `: ping\n\n` 心跳防代理断连；纯 ASGI 的 `RequestIdMiddleware` 不会缓冲流式响应）。
 
+---
+
+### Q32：OpenAI 兼容接口的 `finish_reason="length"`、`tool_choice` 强制填表，以及自带 `response_format: json_schema` 分别怎么工作？DataPilot 为什么选 Function Calling 而不选 `response_format`？
+
+- **`finish_reason`（停止原因）是什么，为什么要专门判断 `"length"`**：
+  - 每次调 Chat Completions 接口，返回体都会附带 `finish_reason` 告诉你模型为何停笔：`"stop"`（正常说完）、`"tool_calls"`（正常调完工具）、**`"length"`（话或隐藏思考草稿还没写完，撞上最大输出 token 上限被服务端一刀强行掐断）**、`"content_filter"`（内容审核拦截）。
+  - 同样没收到工具调用，`"stop"` 表示模型不听话直接回了纯文本，而 `"length"` 表示**被字数上限掐断了**。在 [judge.py](../src/datapilot/agent/judge.py) 显式判断 `finish_reason == "length"` 后，横幅与日志会直接指出「裁判输出触达长度上限被截断」，一眼定位额度/思考模型截断问题。
+- **`tool_choice` 是什么？为什么能“强制”模型调用指定工具？**：
+  - `tool_choice` 是 OpenAI 官方请求体里与 `model` / `messages` / `tools` 同级的标准字段，常见 4 种取值：`"auto"`（模型自选）、`"none"`（禁调工具）、`"required"`（至少调一个工具）、`{"type": "function", "function": {"name": "submit_judge_verdict"}}`（强制调用指定函数）。
+  - **强制原理**：推理引擎在解码采样层（Constrained Decoding）会把“直接输出普通文本”对应的 token 概率直接清零（Mask），锁定开头为工具调用标记 + 指定函数名，只放行合法 JSON 参数路径，而非靠模型自觉。
+  - **跨网关三级降级 + 提示词双保险**：因为部分中转网关不支持对象形态的 `tool_choice`（会报 `400`），[judge.py](../src/datapilot/agent/judge.py) 实现了 `指定函数对象 -> "required" -> "auto"` 三级自动降级；一旦降级到 `"auto"`，提示词中那句「请务必调用 `submit_judge_verdict` 提交」就作为第二道防线兜底。
+- **自带格式化输出 `response_format: json_schema` 真实请求长什么样？模型怎么知道要什么格式？**
+  - 请求体里加一个与 `messages` 同级的 `response_format` 字段，把完整 JSON Schema 传给服务端：
+    ```json
+    {
+      "model": "gpt-4o",
+      "messages": [
+        {"role": "system", "content": "你是独立审稿裁判..."},
+        {"role": "user", "content": "## 卷宗 1 ..."}
+      ],
+      "response_format": {
+        "type": "json_schema",
+        "json_schema": {
+          "name": "judge_verdict",
+          "strict": true,
+          "schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "verdict": {"type": "string", "enum": ["pass", "revise"]},
+              "summary": {"type": "string", "description": "1~2 句中文总评"},
+              "issues": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "category": {"type": "string"},
+                    "severity": {"type": "string", "enum": ["high", "medium"]},
+                    "finding": {"type": "string"},
+                    "suggestion": {"type": "string"}
+                  },
+                  "required": ["category", "severity", "finding", "suggestion"]
+                }
+              }
+            },
+            "required": ["verdict", "summary", "issues"]
+          }
+        }
+      }
+    }
+    ```
+  - 服务端一方面把 `schema`（字段名与注释）注入上下文让模型“看见”，另一方面把 `schema` 编译成语法状态机（Grammar），每吐一个 token 动态屏蔽违反 Schema 的字符（例如吐完 `{"verdict":"` 后下一格只放行 `pass` 或 `revise`）。
+- **DataPilot 为什么选 Function Calling 而不是 `response_format: json_schema`**：
+  - 两者传的 JSON Schema 几乎完全一样，区别在于 `response_format` 把 JSON 吐在 `message.content`，但私有化/中转网关对 `json_schema`、`strict: true`、Schema 关键字子集以及“与思考模型推理链混用”的兼容性极度碎片化；而所有能跑 DataPilot 基础问数（能调 `run_warehouse_sql`）的模型 **100% 天然支持 Function Calling**，复用同一套 `ToolDefinition` + `tool_choice` 协议最稳、代码最薄。
+
+---
+
+### Q33：Spec D 实机验收与红线评审踩坑复盘清单（6 个典型工程坑与下沉护栏）
+
+1. **坑 1：思考模型隐藏思考 token 撞上硬编码 `max_tokens=1500`**
+   - **现象**：本地浏览器跑完 11 块图表、23 张数据表的深度复盘后，`Self-Judge`（`gemini-4-hydrogen`）走了容错降级，提示 `未调用 submit_judge_verdict`。
+   - **根因**：最小诊断脚本测出 3 行输入就消耗了 `521` 个隐藏思考 token（`prompt=839, completion=73, total=1433`），大报告思考量直接撞死在 `max_tokens=1500` 上被截断。
+   - **修复与下沉**：移除 [judge.py](../src/datapilot/agent/judge.py) 与 [budget.py](../src/datapilot/agent/budget.py)（L2 摘要）的 `max_tokens=1500`；显式识别 `finish_reason="length"`；在 [test_self_judge.py](../tests/unit/test_self_judge.py) 与 [test_agent_core.py](../tests/unit/test_agent_core.py) 固化 `max_tokens is None` 与截断诊断回归测试。
+2. **坑 2：Windows 直接跑 `uvicorn --factory` 报 `Psycopg cannot use the 'ProactorEventLoop'`**
+   - **现象**：用 `uv run uvicorn datapilot.api.app:create_app --factory` 启动后，`/api/v1/health` 返回 `200`，但所有查 PG 的接口（`/semantic/domains`、`/agent/sessions` 等）全部 `500`，日志报 `psycopg.InterfaceError: Psycopg cannot use the 'ProactorEventLoop' to run in async mode`。
+   - **根因**：`uvicorn` CLI 在导入 `app.py` 之前就先创建了 Windows 默认的 `ProactorEventLoop`，导致 `app.py` 顶部的 `WindowsSelectorEventLoopPolicy()` 来不及生效。
+   - **正确启动姿势**：Windows 本地开发一律改用官方入口 `uv run python -m datapilot.api --host 127.0.0.1 --port 8000`（[__main__.py](../src/datapilot/api/__main__.py) 在启动 uvicorn 前通过 `asyncio.run(..., loop_factory=asyncio.SelectorEventLoop)` 锁死事件循环）；同时若本地未配 `DATAPILOT_ADMIN_TOKEN`，需显式设置 `$env:DATAPILOT_DEV_ALLOW_ANONYMOUS='true'`（避免默认 Fail-Closed 返回 `503`）。
+3. **坑 3：开启 `DATAPILOT_TEST_DATABASE_URL` 时历史 CLI 测试误读 `.env` 调真 Embedding API**
+   - **现象**：本地携带 PostgreSQL 测试库跑 `scripts/verify.py` 时，[test_semantic_embeddings.py](../tests/unit/test_semantic_embeddings.py) 中 2 条 PG 集成单测失败——一条本应测“未配置 Embedding 跳过”，结果读到本机 `.env` 里的 `gemini-embedding-001` 真调了外网 API；另一条 monkeypatch `_build_optional_embedder` 漏了 `env` 关键字参数报 `TypeError`。
+   - **修复与下沉**：在 CLI 测试中补齐 `monkeypatch.setenv("DATAPILOT_ENV_FILE", "none")` 彻底隔离本机 `.env`（与 [test_semantic_cli.py](../tests/unit/test_semantic_cli.py) 保持一致），并同步对齐 mock 工厂函数签名 `(*, required: bool, env: Any = None)`。
+4. **坑 4（P0-1）：跨模块序列化字段名错配 + 手写假 dict 单测盲区**
+   - **现象**：[tools.py](../src/datapilot/agent/tools.py) 序列化规则输出 `code/name/desc/sql`、单指标输出 `routes(expr/filter)`、复合指标输出 `algorithm`、表输出 `default_filter/lookback_days`、编码锚点输出 `table_ref/col/raw/label`；但 [judge.py](../src/datapilot/agent/judge.py) 一度按假想别名（`title/content/formula/val`）提取，导致规则正文、公式或编码原值被静默剥空，而手写假 dict 的单测却一路全绿。
+   - **修复与下沉铁律**：[tools.py](../src/datapilot/agent/tools.py) 统一由 `_serialize_value_anchor` 输出 `table_ref/col/raw/label`，[judge.py](../src/datapilot/agent/judge.py) 严格只消费 `tools.py` 真实字段并彻底清除全部假别名；[test_self_judge.py](../tests/unit/test_self_judge.py) 直接调用上游真实 `_serialize_metric`/`_serialize_rule`/`_serialize_table_view`/`_serialize_value_anchor` 串联下游提取函数验证契约——**以后凡消费另一模块 JSON 回执的逻辑，严禁两边各自手写假 dict 自嗨，必须用上游真实序列化函数端到端验证**。
+5. **坑 5（P1-4）：SQLAlchemy `JSONB` 未写 `none_as_null=True` 导致 `None` 写成 `'null'::jsonb`**
+   - **现象**：PostgreSQL 可空列写成 `Column("judge_review", JSONB, nullable=True)` 时，SQLAlchemy 2.0 默认 `none_as_null=False`，传 Python `None` 会绑定为 JSON 字面量 **`'null'::jsonb`** 而非 SQL `NULL`；单测通过 `psycopg3` 读回两者都会反序列化成 Python `None` 根本测不出来，但线上查 `WHERE judge_review IS NOT NULL` 或建局部索引时，`'null'::jsonb IS NOT NULL` 为 `TRUE`，会把所有普通行全部误命中。
+   - **修复与下沉铁律**：[tables.py](../src/datapilot/db/tables.py) 全部可空 `JSONB` 列显式声明 `JSONB(none_as_null=True)`，并在 [test_pg_session_store.py](../tests/unit/test_pg_session_store.py) 增加原生 SQL `select(col.is_(None))` 实库断言锁死。
+6. **坑 6（P0-2 / P1-1 / P1-2）：返工回滚与前后端图表状态分裂（图文自相矛盾）**
+   - **现象**：深度分析返工阶段有 3 种隐蔽分裂路径——① 返工替换图表后撞硬刹车，只回滚了正文（`$50,000`）未回滚 `report_blocks`（`$30,000`）；② 返工重跑新 SQL 改了数（`$200`）却忘重新调 `render_report_block`，旧错图（`$500`）继续挂在标着 `revised=True` 的报告旁；③ 返工撞 0-Token `hard_block` 或空文本未回滚初稿，且前端收到 `final` 的 `report_blocks: []` 时因写了 `length > 0 ? ... : streamedBlocks` 仍残留中途推来的流式草稿块。
+   - **修复与下沉铁律**：进入返工前原子快照「正文 + grounding 状态 + 报告块列表 + 对象数」，任何中断路径（硬刹车 / 空文本 / `hard_block`）统一走 `_rollback_judge_revision()` 同步回滚文字、图表与 grounding 状态且跳过深模式兜底表；返工成功但产出新数却未重画图时自动清空过期旧块并基于新叶对象生成一致明细表；前端 [WorkbenchPage.tsx](../web/src/pages/WorkbenchPage.tsx) 以 `Array.isArray(payload.report_blocks)` 为唯一终态权威；全部 4 条路径已固化进 [test_agent_core.py](../tests/unit/test_agent_core.py)。
+
 
 
 

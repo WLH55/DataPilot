@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import os
 import sys
@@ -14,6 +13,7 @@ from typing import Any
 from datapilot.api.deps import build_agent_runner, build_services, close_services
 from datapilot.api.schemas import serialize_value
 from datapilot.api.settings import ApiSettings
+from datapilot.core.contracts import run_async
 from datapilot.core.errors import DataPilotError
 from datapilot.data.parquet_store import LocalParquetStore, validate_session_id
 from datapilot.semantic.retriever import AccessScope
@@ -163,6 +163,7 @@ async def _run_ask(args: argparse.Namespace) -> dict[str, Any]:
             reference_date=ref_date,
             session_id=validated_sid,
             actor=actor,
+            enable_visualization=False,
         )
     finally:
         await close_services(services)
@@ -187,19 +188,13 @@ async def _run_ask(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def _run_async(coro: Any) -> Any:
-    if sys.platform == "win32":
-        return asyncio.run(coro, loop_factory=asyncio.SelectorEventLoop)
-    return asyncio.run(coro)
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint registered as `datapilot` in pyproject.toml [project.scripts]."""
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
         if args.command == "ask":
-            payload = _run_async(_run_ask(args))
+            payload = run_async(_run_ask(args))
             if args.as_json:
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
             else:

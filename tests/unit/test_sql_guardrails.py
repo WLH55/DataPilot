@@ -43,7 +43,6 @@ from datapilot.semantic.retriever import (
     RetrievalResult,
     TableDetailView,
     TableExpandResult,
-    VisibilityWhitelist,
 )
 
 ADS_DAILY_REF = "doris_main:tianji_bi.ads_daily"
@@ -362,7 +361,6 @@ def test_access_scope_backward_compatible_and_context_incremental_merge() -> Non
                 matched_term="美区",
             ),
         ),
-        visibility_whitelist=VisibilityWhitelist(allowed_tables=(ADS_DAILY_REF,)),
     )
     scope = AccessScope(rls_filters={"country": ("US",)})
     ctx = GuardrailContext.from_retrieval(retrieval, access_scope=scope, reference_now=FIXED_NOW)
@@ -377,7 +375,6 @@ def test_access_scope_backward_compatible_and_context_incremental_merge() -> Non
         rules=(),
         direct_joins=(pkg.joins[0],),
         blocked_assets=(),
-        visibility_whitelist=VisibilityWhitelist(allowed_tables=(COUNTRY_REF,)),
     )
     merged = ctx.merge_expand(expanded)
     assert ADS_DAILY_REF in merged.tables

@@ -10,7 +10,6 @@ Strict architectural invariant:
 from __future__ import annotations
 
 import asyncio
-import re
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -24,6 +23,7 @@ from sqlglot.errors import SqlglotError
 from sqlglot.optimizer.scope import Scope, build_scope
 
 from datapilot.core.contracts import (
+    DUCKDB_MEMORY_LIMIT_RE,
     Additivity,
     ColumnDisplayMeta,
     DataObjectMeta,
@@ -53,7 +53,6 @@ from datapilot.data.parquet_store import ParquetStore
 
 __all__ = ["DuckDbExecutor"]
 
-_MEMORY_LIMIT_RE = re.compile(r"^[1-9][0-9]*(?:B|KB|MB|GB|KiB|MiB|GiB)$")
 _ALLOWED_ROOT_NODES = (exp.Select, exp.Union, exp.Subquery)
 _FORBIDDEN_NODE_NAMES = (
     "Alter",
@@ -151,10 +150,6 @@ class _DuckColInfo:
 class _DuckScopeOut:
     columns: dict[str, _DuckColInfo]
     ordered_cols: tuple[_DuckColInfo, ...]
-
-
-def _has_cjk(text: str) -> bool:
-    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
 
 
 def _validate_duckdb_readonly_ast(
@@ -448,7 +443,7 @@ class DuckDbExecutor:
         timeout_seconds: float = 10.0,
     ) -> None:
         cleaned_mem = memory_limit.strip()
-        if not _MEMORY_LIMIT_RE.match(cleaned_mem):
+        if not DUCKDB_MEMORY_LIMIT_RE.match(cleaned_mem):
             raise ValueError(f"非法 DuckDB memory_limit 配置: {memory_limit!r}")
         if threads < 1 or threads > 16:
             raise ValueError("DuckDB threads 必须在 1 到 16 之间")
@@ -617,8 +612,9 @@ class DuckDbExecutor:
                         )
                         continue
                     if (
-                        meta.access_scope_hash is not None
-                        and meta.access_scope_hash != current_access_scope_hash
+                        not meta.access_scope_hash
+                        or not current_access_scope_hash
+                        or meta.access_scope_hash != current_access_scope_hash
                     ):
                         violations.append(
                             GuardrailViolation(
@@ -868,18 +864,6 @@ class DuckDbExecutor:
                 up = col_info.upstream_meta
                 disp_name = custom_label.strip() if custom_label else up.display_name
                 eff_add = col_info.additivity if col_info.additivity is not None else up.additivity
-                if up.value_type is not None and up.semantic_role is not None:
-                    val_type, sem_role = up.value_type, up.semantic_role
-                else:
-                    val_type, sem_role = classify_column_meta(
-                        key,
-                        source_kind=up.source_kind,
-                        has_value_anchors=up.has_value_anchors,
-                        additivity=eff_add,
-                        unit=up.unit,
-                        sample_values=col_samples,
-                        column_name=up.column_name,
-                    )
                 col_meta = ColumnDisplayMeta(
                     key=key,
                     display_name=disp_name,
@@ -892,8 +876,8 @@ class DuckDbExecutor:
                     is_masked=up.is_masked or is_masked,
                     has_value_anchors=up.has_value_anchors,
                     additivity=eff_add,
-                    value_type=val_type,
-                    semantic_role=sem_role,
+                    value_type=up.value_type,
+                    semantic_role=up.semantic_role,
                 )
                 columns_meta.append(col_meta)
                 if col_meta.lane == "yellow":
@@ -921,12 +905,7 @@ class DuckDbExecutor:
                 derived_names.append(key)
             # Layer 3: New derived expression -> forced source_kind="derived", lane="yellow".
             else:
-                if custom_label:
-                    disp_name = custom_label.strip()
-                elif _has_cjk(key):
-                    disp_name = key
-                else:
-                    disp_name = key
+                disp_name = custom_label.strip() if custom_label else key
                 derived_add = col_info.additivity if col_info is not None else None
                 val_type, sem_role = classify_column_meta(
                     key,

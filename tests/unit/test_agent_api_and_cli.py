@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -40,7 +40,6 @@ from datapilot.data.guardrails import (
 from datapilot.data.parquet_store import LocalParquetStore
 from datapilot.llm.chat import (
     ChatResponse,
-    ChatStreamChunk,
     LlmError,
     ModelRouter,
     TokenUsage,
@@ -61,7 +60,6 @@ from datapilot.semantic.retriever import (
     SemanticRetriever,
     TableDetailView,
     TableExpandResult,
-    VisibilityWhitelist,
 )
 from datapilot.semantic.store import SemanticAssetStore
 from datapilot.semantic.warehouse_store import WarehouseSyncStore
@@ -140,10 +138,6 @@ class _StubAgentPorts:
             release_version=1,
             metrics=(self._metric,),
             tables=(tv,),
-            visibility_whitelist=VisibilityWhitelist(
-                allowed_tables=(_ADS_REF,),
-                allowed_columns_by_table={_ADS_REF: tuple(c.column_name for c in self._cols)},
-            ),
         )
 
     async def expand_table(
@@ -274,25 +268,13 @@ class _ScriptedChatClient:
         messages: Sequence[ChatMessage],
         *,
         tools: Sequence[ToolDefinition] = (),
+        tool_choice: Any = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
         step_hint: int = 0,
     ) -> ChatResponse:
-        del messages, tools, temperature, max_tokens, step_hint
+        del messages, tools, tool_choice, temperature, max_tokens, step_hint
         return self._responses.pop(0)
-
-    async def stream(
-        self,
-        messages: Sequence[ChatMessage],
-        *,
-        tools: Sequence[ToolDefinition] = (),
-        temperature: float | None = None,
-        max_tokens: int | None = None,
-    ) -> AsyncIterator[ChatStreamChunk]:
-        del messages, tools, temperature, max_tokens
-        raise NotImplementedError
-        if False:
-            yield ChatStreamChunk()
 
     async def aclose(self) -> None:
         return None
@@ -415,7 +397,9 @@ async def test_agent_ask_fail_closed_rls_and_explicit_params(
                 reference_date: date | None = None,
                 session_id: str | None = None,
                 actor: str = "default",
-                enable_visualization: bool = False,
+                mode: Any = "fast",
+                enable_visualization: bool = True,
+                force_visualization: bool = False,
                 on_event: Callable[[AgentEvent], Awaitable[None] | None] | None = None,
             ) -> Any:
                 captured_scopes.append(access_scope)
@@ -427,7 +411,9 @@ async def test_agent_ask_fail_closed_rls_and_explicit_params(
                     reference_date=reference_date,
                     session_id=session_id,
                     actor=actor,
+                    mode=mode,
                     enable_visualization=enable_visualization,
+                    force_visualization=force_visualization,
                     on_event=on_event,
                 )
 
@@ -613,7 +599,9 @@ def test_cli_parse_rls_and_ask_invocation(
                 reference_date: date | None = None,
                 session_id: str | None = None,
                 actor: str = "default",
-                enable_visualization: bool = False,
+                mode: Any = "fast",
+                enable_visualization: bool = True,
+                force_visualization: bool = False,
                 on_event: Callable[[AgentEvent], Awaitable[None] | None] | None = None,
             ) -> Any:
                 recorded["question"] = question
@@ -628,7 +616,9 @@ def test_cli_parse_rls_and_ask_invocation(
                     reference_date=reference_date,
                     session_id=session_id,
                     actor=actor,
+                    mode=mode,
                     enable_visualization=enable_visualization,
+                    force_visualization=force_visualization,
                     on_event=on_event,
                 )
 
@@ -1264,4 +1254,213 @@ async def test_object_rows_pagination_410_and_session_report_history_routes(
         assert _unwrap(r_del)["deleted"] is True
         assert pq_store.exists("sess_rows_1", "obj_2") is False
         assert await mem_store.load("sess_rows_1") is None
+    await services.engine.dispose()
+
+
+async def test_agent_stream_deep_waiting_user_cancel_ask_and_judge_events(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spec D API: SSE streams waiting_user + judge_start/judge_result + cancel-ask ownership."""
+    from datapilot.api.routes import agent as agent_routes
+
+    mem_store = InMemorySessionStore()
+    pq_store = LocalParquetStore(tmp_path / "pq_spec_d_api")
+    ports = _StubAgentPorts(rows_by_sql_substring={"ads_daily": [{"cost": Decimal("500.00")}]})
+    services = _make_stub_services(
+        admin_token="tok-spec-d",
+        session_store=mem_store,
+        parquet_store=pq_store,
+    )
+    app = create_app(services=services)
+    headers_alice = {"Authorization": "Bearer tok-spec-d", "X-Actor": "alice"}
+    headers_bob = {"Authorization": "Bearer tok-spec-d", "X-Actor": "bob"}
+
+    pause_client = _ScriptedChatClient(
+        [
+            ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    tool_calls=(
+                        ChatToolCall(
+                            id="ask_api_1",
+                            name="ask_user",
+                            arguments=json.dumps(
+                                {
+                                    "question": "确认分析大纲？",
+                                    "outline": ["1. 看趋势", "2. 拆渠道"],
+                                    "options": ["确认开始"],
+                                },
+                                ensure_ascii=False,
+                            ),
+                        ),
+                    ),
+                ),
+                usage=TokenUsage(prompt_tokens=60, completion_tokens=20, total_tokens=80),
+                model="deep-llm",
+            )
+        ]
+    )
+    resume_client = _ScriptedChatClient(
+        [
+            ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    tool_calls=(
+                        ChatToolCall(
+                            id="r_api_1",
+                            name="retrieve_context",
+                            arguments='{"query":"花费"}',
+                        ),
+                    ),
+                ),
+                usage=TokenUsage(prompt_tokens=80, completion_tokens=15, total_tokens=95),
+                model="deep-llm",
+            ),
+            ChatResponse(
+                message=ChatMessage(role="assistant", content="深度分析完成，当前数据充足。"),
+                usage=TokenUsage(prompt_tokens=90, completion_tokens=20, total_tokens=110),
+                model="deep-llm",
+            ),
+        ]
+    )
+    judge_client = _ScriptedChatClient(
+        [
+            ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    tool_calls=(
+                        ChatToolCall(
+                            id="j_api_1",
+                            name="submit_judge_verdict",
+                            arguments=json.dumps(
+                                {
+                                    "verdict": "pass",
+                                    "summary": "独立审稿通过",
+                                    "issues": [],
+                                },
+                                ensure_ascii=False,
+                            ),
+                        ),
+                    ),
+                ),
+                usage=TokenUsage(prompt_tokens=70, completion_tokens=18, total_tokens=88),
+                model="judge-llm",
+            )
+        ]
+    )
+
+    active_router: list[ModelRouter] = [ModelRouter(reasoning=pause_client, judge=judge_client)]
+
+    def _build_runner(_svc: Any) -> AgentRunner:
+        return AgentRunner(
+            router=active_router[0],
+            ports=ports,
+            session_store=mem_store,
+        )
+
+    monkeypatch.setattr(agent_routes, "build_agent_runner", _build_runner)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        # 1. Deep ask_user -> SSE emits waiting_user (no final) & GET /sessions exposes pending_ask
+        r_pause = await client.post(
+            "/api/v1/agent/ask/stream",
+            json={
+                "question": "深度分析 6 月美区 ROAS 下滑",
+                "session_id": "sess_api_deep_1",
+                "mode": "deep",
+                "rls_filters": {"project_id": ["1"]},
+            },
+            headers=headers_alice,
+        )
+        assert r_pause.status_code == 200
+        frames_p, _ = _parse_sse_frames(r_pause.text)
+        kinds_p = [k for k, _ in frames_p]
+        assert kinds_p[-1] == "waiting_user"
+        assert "final" not in kinds_p
+        assert "data" not in frames_p[-1][1]
+        assert frames_p[-1][1]["pending_ask"]["tool_call_id"] == "ask_api_1"
+
+        r_detail = await client.get("/api/v1/agent/sessions/sess_api_deep_1", headers=headers_alice)
+        d_detail = _unwrap(r_detail)
+        assert d_detail["status"] == "waiting_user"
+        assert d_detail["pending_ask"]["question"] == "确认分析大纲？"
+
+        # 2. Resume stream -> emits judge_start, judge_result, and final with judge_review
+        active_router[0] = ModelRouter(reasoning=resume_client, judge=judge_client)
+        r_resume = await client.post(
+            "/api/v1/agent/ask/stream",
+            json={
+                "question": "确认开始",
+                "session_id": "sess_api_deep_1",
+                "mode": "deep",
+                "rls_filters": {"project_id": ["1"]},
+            },
+            headers=headers_alice,
+        )
+        assert r_resume.status_code == 200
+        frames_r, _ = _parse_sse_frames(r_resume.text)
+        kinds_r = [k for k, _ in frames_r]
+        assert "judge_start" in kinds_r
+        assert "judge_result" in kinds_r
+        judge_frame = next(p for k, p in frames_r if k == "judge_result")
+        assert "data" not in judge_frame
+        assert judge_frame["judge_review"]["status"] == "pass"
+        assert kinds_r[-1] == "final"
+        assert frames_r[-1][1]["judge_review"]["status"] == "pass"
+
+        # 3. Cancel-ask endpoint enforces actor ownership and clears pending_ask
+        pause_client2 = _ScriptedChatClient(
+            [
+                ChatResponse(
+                    message=ChatMessage(
+                        role="assistant",
+                        tool_calls=(
+                            ChatToolCall(
+                                id="ask_api_2",
+                                name="ask_user",
+                                arguments='{"question":"是否继续？"}',
+                            ),
+                        ),
+                    ),
+                    usage=TokenUsage(prompt_tokens=20, completion_tokens=10, total_tokens=30),
+                    model="deep-llm",
+                )
+            ]
+        )
+        active_router[0] = ModelRouter(reasoning=pause_client2, judge=judge_client)
+        await client.post(
+            "/api/v1/agent/ask",
+            json={
+                "question": "深度分析",
+                "session_id": "sess_api_cancel",
+                "mode": "deep",
+                "rls_filters": {"project_id": ["1"]},
+            },
+            headers=headers_alice,
+        )
+        # Decouple cancel-ask from LLM config: must succeed even when llm_router is None
+        services.llm_router = None
+
+        def _forbid_runner_build(_svc: Any) -> Any:
+            raise AssertionError("cancel-ask must not call build_agent_runner")
+
+        monkeypatch.setattr(agent_routes, "build_agent_runner", _forbid_runner_build)
+        r_forbid = await client.post(
+            "/api/v1/agent/sessions/sess_api_cancel/cancel-ask",
+            headers=headers_bob,
+        )
+        assert r_forbid.status_code == 403
+        r_cancel = await client.post(
+            "/api/v1/agent/sessions/sess_api_cancel/cancel-ask",
+            headers=headers_alice,
+        )
+        assert r_cancel.status_code == 200
+        assert _unwrap(r_cancel)["status"] == "active"
+        r_detail2 = await client.get(
+            "/api/v1/agent/sessions/sess_api_cancel", headers=headers_alice
+        )
+        assert _unwrap(r_detail2)["pending_ask"] is None
     await services.engine.dispose()

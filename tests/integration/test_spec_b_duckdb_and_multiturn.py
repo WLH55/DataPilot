@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import Callable, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -21,7 +21,6 @@ from datapilot.core.contracts import ChatMessage, ChatToolCall
 from datapilot.db.tables import agent_sessions
 from datapilot.llm.chat import (
     ChatResponse,
-    ChatStreamChunk,
     ModelRouter,
     TokenUsage,
     ToolDefinition,
@@ -53,26 +52,14 @@ class _DynamicScriptedClient:
         messages: Sequence[ChatMessage],
         *,
         tools: Sequence[ToolDefinition] = (),
+        tool_choice: Any = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
         step_hint: int = 0,
     ) -> ChatResponse:
-        del tools, temperature, max_tokens, step_hint
+        del tools, tool_choice, temperature, max_tokens, step_hint
         handler = self._handlers.pop(0)
         return handler(messages)
-
-    async def stream(
-        self,
-        messages: Sequence[ChatMessage],
-        *,
-        tools: Sequence[ToolDefinition] = (),
-        temperature: float | None = None,
-        max_tokens: int | None = None,
-    ) -> AsyncIterator[ChatStreamChunk]:
-        del messages, tools, temperature, max_tokens
-        raise NotImplementedError
-        if False:
-            yield ChatStreamChunk()
 
     async def aclose(self) -> None:
         return None

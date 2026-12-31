@@ -86,6 +86,36 @@ export class ApiError extends Error {
   }
 }
 
+export function parseApiErrorResponse(
+  res: Response,
+  rawText: string,
+  fallbackMessage: string,
+): ApiError {
+  const headerRequestId = res.headers.get("X-Request-ID");
+  let parsed: Record<string, unknown> = {};
+  if (rawText) {
+    try {
+      const decoded: unknown = JSON.parse(rawText);
+      if (typeof decoded === "object" && decoded !== null && !Array.isArray(decoded)) {
+        parsed = decoded as Record<string, unknown>;
+      } else {
+        parsed = { message: rawText };
+      }
+    } catch {
+      parsed = { message: rawText };
+    }
+  }
+  const requestId =
+    typeof parsed.request_id === "string" && parsed.request_id
+      ? parsed.request_id
+      : headerRequestId;
+  const code = typeof parsed.code === "string" && parsed.code ? parsed.code : "HTTP_ERROR";
+  const message =
+    typeof parsed.message === "string" && parsed.message ? parsed.message : fallbackMessage;
+  const issues = Array.isArray(parsed.issues) ? parsed.issues.map(String) : [];
+  return new ApiError(res.status, message, issues, code, requestId);
+}
+
 async function request<T>(
   path: string,
   options: {
@@ -127,17 +157,19 @@ async function request<T>(
 
   const headerRequestId = res.headers.get("X-Request-ID");
   const rawText = await res.text();
+  if (!res.ok) {
+    throw parseApiErrorResponse(res, rawText, `请求失败 (HTTP ${res.status})`);
+  }
+
   let parsed: Record<string, unknown> = {};
   if (rawText) {
     try {
       const decoded: unknown = JSON.parse(rawText);
       if (typeof decoded === "object" && decoded !== null && !Array.isArray(decoded)) {
         parsed = decoded as Record<string, unknown>;
-      } else {
-        parsed = { message: rawText };
       }
     } catch {
-      parsed = { message: rawText };
+      parsed = {};
     }
   }
 
@@ -145,25 +177,9 @@ async function request<T>(
     typeof parsed.request_id === "string" && parsed.request_id
       ? parsed.request_id
       : headerRequestId;
-  const code = typeof parsed.code === "string" && parsed.code ? parsed.code : "HTTP_ERROR";
 
-  if (!res.ok || (typeof parsed.code === "string" && parsed.code !== "OK")) {
-    const message =
-      typeof parsed.message === "string" && parsed.message
-        ? parsed.message
-        : typeof parsed.detail === "string" && parsed.detail
-          ? parsed.detail
-          : Array.isArray(parsed.detail)
-            ? parsed.detail
-                .map((item) =>
-                  typeof item === "object" && item !== null && "msg" in item
-                    ? String((item as Record<string, unknown>).msg)
-                    : String(item),
-                )
-                .join("; ")
-            : `请求失败 (HTTP ${res.status})`;
-    const issues = Array.isArray(parsed.issues) ? parsed.issues.map(String) : [];
-    throw new ApiError(res.status, message, issues, code, requestId);
+  if (typeof parsed.code === "string" && parsed.code !== "OK") {
+    throw parseApiErrorResponse(res, rawText, `请求失败 (HTTP ${res.status})`);
   }
 
   if (parsed.code === "OK" && "data" in parsed) {
@@ -363,6 +379,11 @@ export const api = {
     request<{ session_id: string; deleted: boolean }>(
       `/api/v1/agent/sessions/${encodeURIComponent(sessionId)}`,
       { method: "DELETE" },
+    ),
+  cancelAgentPendingAsk: (sessionId: string) =>
+    request<{ session_id: string; status: string; cancelled: boolean }>(
+      `/api/v1/agent/sessions/${encodeURIComponent(sessionId)}/cancel-ask`,
+      { method: "POST" },
     ),
   listAgentReports: (params: { limit?: number; offset?: number } = {}) =>
     request<ReportListResponse>("/api/v1/agent/reports", { params }),

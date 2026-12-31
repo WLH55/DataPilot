@@ -43,7 +43,6 @@ from datapilot.semantic.bm25 import (
     BM25Index,
     match_value_anchors,
     rrf_fuse,
-    suggest_value_anchors,
     tokenize_mixed,
 )
 from datapilot.semantic.join_graph import LocalJoinGraph
@@ -175,12 +174,6 @@ def test_value_anchor_exact_match_boundaries_and_difflib_suggestions() -> None:
     assert match_value_anchors("focus on cost", anchors) == []
     us_hits = match_value_anchors("昨天US花费", anchors)
     assert len(us_hits) == 1 and us_hits[0].raw_value == "US"
-
-    # difflib spelling suggestions for close colloquial typo.
-    suggestions = suggest_value_anchors("美国区", anchors, limit=2, cutoff=0.6)
-    assert len(suggestions) == 1
-    assert suggestions[0].raw_value == "US"
-    assert suggestions[0].candidate_term in ("美国", "美区")
 
 
 # ---------------------------------------------------------------------------
@@ -703,12 +696,13 @@ async def test_drift_isolation_access_scope_whitelist_and_book_flipping(
         domain_code="realtime",
         access_scope=restricted_scope,
     )
-    assert scoped.visibility_whitelist.allowed_tables == (ads_ref,)
-    allowed_cols = scoped.visibility_whitelist.allowed_columns_by_table[ads_ref]
+    assert tuple(tv.table.table_ref for tv in scoped.tables) == (ads_ref,)
+    ads_view = scoped.tables[0]
+    allowed_cols = tuple(c.column_name for c in ads_view.columns)
     assert "user_phone" not in allowed_cols
     assert "margin_secret" not in allowed_cols
     assert "buyer_id" in allowed_cols
-    assert scoped.visibility_whitelist.masked_columns_by_table[ads_ref] == ("buyer_id",)
+    assert tuple(c.column_name for c in ads_view.columns if c.privacy == "masked") == ("buyer_id",)
     assert scoped.joins == ()
     assert scoped.verified_queries == ()  # references hidden projects table
 

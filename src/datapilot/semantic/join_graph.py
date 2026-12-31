@@ -73,10 +73,6 @@ class LocalJoinGraph:
             for node, items in adj.items()
         }
 
-    def has_table(self, table_ref: str) -> bool:
-        """Return True if table_ref participates in at least one legal join edge."""
-        return table_ref in self._adj
-
     def direct_edges(self, table_ref: str) -> tuple[JoinAsset, ...]:
         """Return all 1-hop legal join edges incident to table_ref."""
         seen: dict[str, JoinAsset] = {}

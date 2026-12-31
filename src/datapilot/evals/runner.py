@@ -9,10 +9,10 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import pymysql
 
+from datapilot.agent.memory_store import InMemorySessionStore
 from datapilot.api.deps import (
     ApiServices,
     build_agent_runner,
@@ -22,7 +22,9 @@ from datapilot.api.deps import (
 )
 from datapilot.api.schemas import serialize_value
 from datapilot.api.settings import ApiSettings
-from datapilot.core.errors import DataPilotError, NotFoundError
+from datapilot.core.contracts import SHANGHAI_TZ
+from datapilot.core.errors import DataPilotError
+from datapilot.data.executor import load_release_guardrail_context
 from datapilot.data.guardrails.models import GuardedQueryResult, GuardrailContext
 from datapilot.evals.graders import (
     compute_flip_ledger,
@@ -44,9 +46,9 @@ from datapilot.evals.models import (
     load_eval_cases,
 )
 from datapilot.llm.chat import LlmError
-from datapilot.semantic.retriever import AccessScope, BlockedAssetNotice
+from datapilot.semantic.retriever import AccessScope
 
-DEFAULT_TZ = ZoneInfo("Asia/Shanghai")
+DEFAULT_TZ = SHANGHAI_TZ
 
 __all__ = ["format_eval_report", "run_eval_suite", "save_eval_report"]
 
@@ -81,36 +83,15 @@ async def _load_domain_context_and_adapter(
     access_scope: AccessScope,
     reference_now: datetime,
 ) -> tuple[GuardrailContext, Any, str, tuple[str, ...]]:
-    snap = await services.asset_store.get_active_release(domain_code)
-    if snap is None:
-        raise NotFoundError(f"模块 '{domain_code}' 尚未发布生效版本")
-    domain_datasources = sorted({tbl.datasource for tbl in snap.package.tables})
-    ds_code = resolve_domain_datasource_code(None, domain_datasources, domain_code)
-    table_refs = [tbl.table_ref for tbl in snap.package.tables]
-    states = await services.warehouse_store.list_table_states(table_refs=table_refs)
-    watermarks = {s.table_ref: s.watermark_date for s in states if s.watermark_date}
-    drifts = await services.warehouse_store.list_drift_issues(
-        domain_code=domain_code,
-        include_resolved=False,
-    )
-    blocked = [
-        BlockedAssetNotice(
-            asset_type=d.asset_type,
-            asset_key=d.asset_key,
-            table_ref=d.table_ref,
-            column_name=d.column_name,
-            drift_kind=d.drift_kind,
-            detail=d.detail,
-        )
-        for d in drifts
-    ]
-    ctx = GuardrailContext.from_release_package(
-        snap.package,
+    ctx, snap = await load_release_guardrail_context(
+        services.asset_store,
+        services.warehouse_store,
+        domain_code,
         access_scope=access_scope,
-        watermarks=watermarks,
-        blocked_assets=blocked,
         reference_now=reference_now,
     )
+    domain_datasources = sorted({tbl.datasource for tbl in snap.package.tables})
+    ds_code = resolve_domain_datasource_code(None, domain_datasources, domain_code)
     adapter, default_db = await services.warehouse_store.open_adapter(ds_code)
     confidential_cols = tuple(
         sorted({col.column_name for col in snap.package.columns if col.privacy == "confidential"})
@@ -331,7 +312,6 @@ async def run_eval_suite(
     if services is None:
         settings = ApiSettings(database_url=database_url) if database_url else ApiSettings()
         active_services = build_services(settings, require_llm=needs_llm)
-        active_services.session_store = None
     else:
         active_services = services
 
@@ -347,7 +327,11 @@ async def run_eval_suite(
     )
 
     try:
-        agent_runner = build_agent_runner(active_services) if needs_llm else None
+        agent_runner = (
+            build_agent_runner(active_services, session_store=InMemorySessionStore())
+            if needs_llm
+            else None
+        )
 
         for case in cases:
             attempts: list[CaseAttemptResult] = []
@@ -434,6 +418,8 @@ async def run_eval_suite(
                             access_scope=scope,
                             domain_code=case.domain_code,
                             reference_date=ref_date,
+                            mode="fast",
+                            enable_visualization=False,
                         )
                     except LlmError as exc:
                         is_infra = _is_infra_llm_error(exc)
@@ -500,6 +486,8 @@ async def run_eval_suite(
                             access_scope=scope,
                             domain_code=case.domain_code,
                             reference_date=ref_date,
+                            mode="fast",
+                            enable_visualization=False,
                         )
                     except LlmError as exc:
                         is_infra = _is_infra_llm_error(exc)

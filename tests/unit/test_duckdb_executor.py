@@ -266,7 +266,7 @@ async def test_duckdb_guardrail_2_whitelist_truncation_invalidation_and_scope(
     assert r_trunc.status == "blocked"
     assert r_trunc.violations[0].code == "duckdb_truncated_upstream_forbidden"
 
-    # 3. Privilege drift (access_scope_hash mismatch) blocked.
+    # 3. Privilege drift (access_scope_hash mismatch or missing hash) blocked.
     r_scope = await executor.execute(
         "SELECT cost FROM obj_1",
         session_id="s1",
@@ -279,6 +279,35 @@ async def test_duckdb_guardrail_2_whitelist_truncation_invalidation_and_scope(
     )
     assert r_scope.status == "blocked"
     assert r_scope.violations[0].code == "duckdb_access_scope_mismatch"
+
+    null_hash_objs = {
+        "obj_1": DataObjectMeta(
+            obj_id=objs["obj_1"].obj_id,
+            sql=objs["obj_1"].sql,
+            columns=objs["obj_1"].columns,
+            row_count=objs["obj_1"].row_count,
+            lane=objs["obj_1"].lane,
+            yellow_reasons=objs["obj_1"].yellow_reasons,
+            parquet_uri=objs["obj_1"].parquet_uri,
+            referenced_tables=objs["obj_1"].referenced_tables,
+            watermark_snapshot=objs["obj_1"].watermark_snapshot,
+            access_scope_hash=None,
+            created_at=objs["obj_1"].created_at,
+            expires_at=objs["obj_1"].expires_at,
+        )
+    }
+    r_null_scope = await executor.execute(
+        "SELECT cost FROM obj_1",
+        session_id="s1",
+        available_objects=null_hash_objs,
+        parquet_store=store,
+        current_access_scope_hash=SCOPE_HASH,
+        current_watermarks=wms,
+        guardrail_context=ctx,
+        now_utc=now,
+    )
+    assert r_null_scope.status == "blocked"
+    assert r_null_scope.violations[0].code == "duckdb_access_scope_mismatch"
 
     # 4. Watermark change invalidates object and blocks DuckDB reuse.
     r_wm = await executor.execute(

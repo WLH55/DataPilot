@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from datapilot.core.contracts import ExecutionMode
+
 BrakeReason = Literal[
     "max_steps",
     "max_sql_retries",
@@ -14,13 +16,13 @@ BrakeReason = Literal[
     "max_duplicate_tool_calls",
     "max_tool_errors",
 ]
-ExecutionMode = Literal["fast", "deep"]
 
 __all__ = [
     "BrakeDecision",
     "BrakeReason",
-    "ExecutionMode",
+    "DeepPolicy",
     "FastPolicy",
+    "HarnessPolicy",
     "LoopCounters",
     "canonical_tool_signature",
     "check_hard_brakes",
@@ -28,8 +30,8 @@ __all__ = [
 
 
 @dataclass(frozen=True, slots=True)
-class FastPolicy:
-    """Hard execution limits for Spec A Fast Path single-turn queries."""
+class HarnessPolicy:
+    """Base hard execution limits shared by Fast and Deep execution policies."""
 
     mode: ExecutionMode = "fast"
     max_steps: int = 12
@@ -38,6 +40,27 @@ class FastPolicy:
     max_duplicate_tool_calls: int = 2
     max_tool_errors: int = 5
     max_grounding_retries: int = 1
+    max_judge_revisions: int = 0
+    max_judge_revision_steps: int = 5
+
+
+@dataclass(frozen=True, slots=True)
+class FastPolicy(HarnessPolicy):
+    """Hard execution limits for Fast Path single-turn queries."""
+
+    mode: ExecutionMode = "fast"
+    max_steps: int = 12
+    max_sql_retries: int = 3
+
+
+@dataclass(frozen=True, slots=True)
+class DeepPolicy(HarnessPolicy):
+    """Expanded execution limits for multi-step deep attribution and report generation."""
+
+    mode: ExecutionMode = "deep"
+    max_steps: int = 25
+    max_sql_retries: int = 5
+    max_judge_revisions: int = 1
 
 
 @dataclass(slots=True)
@@ -72,7 +95,7 @@ def canonical_tool_signature(tool_name: str, arguments: Mapping[str, Any]) -> st
     return f"{tool_name}:{normalized}"
 
 
-def check_hard_brakes(counters: LoopCounters, policy: FastPolicy) -> BrakeDecision:
+def check_hard_brakes(counters: LoopCounters, policy: HarnessPolicy) -> BrakeDecision:
     """Evaluate all 5 external hard brakes purely from loop counters and policy."""
     if counters.steps >= policy.max_steps:
         return BrakeDecision(

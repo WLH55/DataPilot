@@ -614,19 +614,20 @@ def _render_markdown_table(
     return lines
 
 
-def _select_display_objects(
+def select_non_empty_leaf_objects(
     data_objects: Sequence[MaterializedDataObject],
+    *,
+    fallback_to_last: bool = False,
 ) -> list[MaterializedDataObject]:
-    """Select all non-empty leaf DataObjects (filtering empty tables & consumed DuckDB parents)."""
+    """Select non-empty leaf DataObjects (filtering empty tables & consumed DuckDB parents)."""
     if not data_objects:
         return []
+    non_empty = [obj for obj in data_objects if obj.meta.row_count > 0 or len(obj.rows) > 0]
+    if not non_empty:
+        return [data_objects[-1]] if fallback_to_last else []
     consumed_parents = {pid for obj in data_objects for pid in obj.meta.parent_obj_ids}
-    leaves = [
-        obj
-        for obj in data_objects
-        if obj.meta.row_count > 0 and obj.meta.obj_id not in consumed_parents
-    ]
-    return leaves if leaves else [data_objects[-1]]
+    leaves = [obj for obj in non_empty if obj.meta.obj_id not in consumed_parents]
+    return leaves or ([data_objects[-1]] if fallback_to_last else non_empty)
 
 
 def render_deterministic_fallback(
@@ -643,7 +644,7 @@ def render_deterministic_fallback(
             "为确保数据严谨，已停止生成推测性数字，请补充或确认查询范围、权限或业务口径后重试。"
         )
 
-    selected = _select_display_objects(data_objects)
+    selected = select_non_empty_leaf_objects(data_objects, fallback_to_last=True)
     lines: list[str] = []
     if reason:
         lines.append(f"已按确定性实查结果直接展示（{reason}）：")
@@ -667,7 +668,7 @@ def render_soft_grounding_appendix(
     """Render a non-destructive gentle verification note + exact leaf tables for soft_warn."""
     if not data_objects:
         return ""
-    selected = _select_display_objects(data_objects)
+    selected = select_non_empty_leaf_objects(data_objects, fallback_to_last=True)
     listed = "、".join(f"`{n}`" for n in ungrounded_numbers[:8])
     header = (
         "\n\n---\n"

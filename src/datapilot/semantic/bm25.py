@@ -8,7 +8,6 @@ from collections import Counter, defaultdict
 from collections.abc import Hashable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
-from difflib import SequenceMatcher
 
 from datapilot.semantic.assets import ValueAnchorAsset
 
@@ -20,11 +19,9 @@ _ASCII_ALNUM_RE = re.compile(r"^[a-z0-9_]+$")
 __all__ = [
     "BM25Index",
     "MatchedValueAnchor",
-    "ValueAnchorSuggestion",
     "match_value_anchors",
     "normalize_lookup_text",
     "rrf_fuse",
-    "suggest_value_anchors",
     "tokenize_mixed",
 ]
 
@@ -38,18 +35,6 @@ class MatchedValueAnchor:
     raw_value: str
     label: str
     matched_term: str
-
-
-@dataclass(frozen=True, slots=True)
-class ValueAnchorSuggestion:
-    """Fuzzy spelling suggestion from stdlib difflib over static ValueAnchor terms."""
-
-    table_ref: str
-    column_name: str
-    raw_value: str
-    label: str
-    candidate_term: str
-    similarity: float
 
 
 def normalize_lookup_text(value: str) -> str:
@@ -253,44 +238,3 @@ def match_value_anchors(
             )
     matched.sort(key=lambda item: (item.table_ref, item.column_name, item.raw_value))
     return matched
-
-
-def suggest_value_anchors(
-    term: str,
-    anchors: Sequence[ValueAnchorAsset],
-    *,
-    limit: int = 3,
-    cutoff: float = 0.6,
-) -> list[ValueAnchorSuggestion]:
-    """Return top spelling suggestions over static ValueAnchor labels/synonyms via difflib."""
-    norm_query = normalize_lookup_text(term)
-    if not norm_query or limit <= 0 or not anchors:
-        return []
-
-    best_by_anchor: dict[tuple[str, str, str], ValueAnchorSuggestion] = {}
-    for anchor in anchors:
-        identity = (anchor.table_ref, anchor.column_name, anchor.raw_value)
-        for candidate in (anchor.label, *anchor.synonyms):
-            cleaned = candidate.strip()
-            norm_cand = normalize_lookup_text(cleaned)
-            if not norm_cand:
-                continue
-            ratio = SequenceMatcher(None, norm_query, norm_cand).ratio()
-            if ratio < cutoff:
-                continue
-            prev = best_by_anchor.get(identity)
-            if prev is None or ratio > prev.similarity:
-                best_by_anchor[identity] = ValueAnchorSuggestion(
-                    table_ref=anchor.table_ref,
-                    column_name=anchor.column_name,
-                    raw_value=anchor.raw_value,
-                    label=anchor.label,
-                    candidate_term=cleaned,
-                    similarity=round(ratio, 4),
-                )
-
-    ranked = sorted(
-        best_by_anchor.values(),
-        key=lambda item: (-item.similarity, item.table_ref, item.column_name, item.raw_value),
-    )
-    return ranked[:limit]

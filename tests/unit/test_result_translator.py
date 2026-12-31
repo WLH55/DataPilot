@@ -324,15 +324,6 @@ def test_freshness_notices_and_empty_result_difflib_suggestions() -> None:
     assert res_old.lane == "green"
 
 
-def test_core_contracts_backward_compat_reexport() -> None:
-    from datapilot.core import contracts as core_contracts
-    from datapilot.data.guardrails import models as guardrail_models
-
-    assert guardrail_models.ColumnDisplayMeta is core_contracts.ColumnDisplayMeta
-    assert guardrail_models.ColumnSourceKind == core_contracts.ColumnSourceKind
-    assert guardrail_models.GuardrailLane == core_contracts.GuardrailLane
-
-
 def test_four_layer_additivity_propagation_in_translator() -> None:
     guard = SqlGuardrail()
     translator = ResultTranslator()

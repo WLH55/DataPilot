@@ -69,7 +69,6 @@ __all__ = [
     "TableCatalogItem",
     "TableDetailView",
     "TableExpandResult",
-    "VisibilityWhitelist",
     "compute_access_scope_hash",
 ]
 
@@ -142,15 +141,6 @@ def compute_access_scope_hash(scope: AccessScope) -> str:
     }
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
-@dataclass(frozen=True, slots=True)
-class VisibilityWhitelist:
-    """Deterministic table/column whitelist handed to downstream SQL AST guardrails."""
-
-    allowed_tables: tuple[str, ...] = ()
-    allowed_columns_by_table: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    masked_columns_by_table: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,7 +243,6 @@ class RetrievalResult:
     verified_queries: tuple[VerifiedQueryAsset, ...] = ()
     blocked_assets: tuple[BlockedAssetNotice, ...] = ()
     catalog: SmallModuleCatalog | None = None
-    visibility_whitelist: VisibilityWhitelist = field(default_factory=VisibilityWhitelist)
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,7 +256,6 @@ class TableExpandResult:
     rules: tuple[RuleAsset, ...]
     direct_joins: tuple[JoinAsset, ...]
     blocked_assets: tuple[BlockedAssetNotice, ...]
-    visibility_whitelist: VisibilityWhitelist
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,25 +322,6 @@ def _query_mentions_domain(query: str, domain: DomainAsset) -> bool:
         elif compact in query_compact:
             return True
     return False
-
-
-def _build_visibility_whitelist(
-    table_views: Sequence[TableDetailView],
-) -> VisibilityWhitelist:
-    allowed_tables = tuple(sorted({tv.table.table_ref for tv in table_views}))
-    allowed_cols: dict[str, tuple[str, ...]] = {}
-    masked_cols: dict[str, tuple[str, ...]] = {}
-    for tv in table_views:
-        ref = tv.table.table_ref
-        allowed_cols[ref] = tuple(sorted(col.column_name for col in tv.columns))
-        masked = tuple(sorted(col.column_name for col in tv.columns if col.privacy == "masked"))
-        if masked:
-            masked_cols[ref] = masked
-    return VisibilityWhitelist(
-        allowed_tables=allowed_tables,
-        allowed_columns_by_table=allowed_cols,
-        masked_columns_by_table=masked_cols,
-    )
 
 
 def _scope_package_assets(
@@ -1225,7 +1194,6 @@ class SemanticRetriever:
             verified_queries=tuple(scoped.verified_queries_by_code[c] for c in selected_vq_codes),
             blocked_assets=scoped.blocked_assets,
             catalog=catalog,
-            visibility_whitelist=_build_visibility_whitelist(table_views),
         )
 
     async def expand_table(
@@ -1274,7 +1242,6 @@ class SemanticRetriever:
             rules=rules,
             direct_joins=direct_joins,
             blocked_assets=related_blocked,
-            visibility_whitelist=_build_visibility_whitelist([table_view]),
         )
 
     async def find_join_paths(

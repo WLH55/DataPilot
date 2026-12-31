@@ -19,11 +19,12 @@ from pydantic import (
     model_validator,
 )
 
+from datapilot.core.contracts import Additivity
+
 CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 AssetStatus = Literal["active", "disabled"]
 TableCategory = Literal["business", "dictionary"]
-Additivity = Literal["additive", "semi_additive", "non_additive"]
 PrivacyLevel = Literal["normal", "masked", "pii", "confidential"]
 JoinCardinality = Literal["one_to_one", "many_to_one", "one_to_many", "many_to_many"]
 

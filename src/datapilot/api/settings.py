@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Self
 
 from pydantic import Field, field_validator, model_validator
@@ -13,9 +12,8 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
+from datapilot.core.contracts import DUCKDB_MEMORY_LIMIT_RE
 from datapilot.core.env import AppEnv, resolve_env_files
-
-_DUCKDB_MEMORY_LIMIT_RE = re.compile(r"^[1-9][0-9]*(?:B|KB|MB|GB|KiB|MiB|GiB)$")
 
 
 class ApiSettings(BaseSettings):
@@ -50,7 +48,7 @@ class ApiSettings(BaseSettings):
     @classmethod
     def _validate_duckdb_memory_limit(cls, value: str) -> str:
         cleaned = value.strip()
-        if not _DUCKDB_MEMORY_LIMIT_RE.match(cleaned):
+        if not DUCKDB_MEMORY_LIMIT_RE.match(cleaned):
             raise ValueError(
                 "DATAPILOT_DUCKDB_MEMORY_LIMIT 格式无效，须为如 512MB、1GB、256MiB 的正整数内存上限"
             )

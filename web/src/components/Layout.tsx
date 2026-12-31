@@ -26,14 +26,13 @@ import {
   api,
   ApiError,
   getStoredActor,
-  getStoredToken,
   setStoredActor,
-  setStoredToken,
   setUnauthorizedHandler,
 } from "@/lib/api";
 import type { DomainSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { AlertBanner, Badge, Button, Input, Modal } from "./ui/primitives";
+import { AdminTokenModal } from "./AdminTokenModal";
+import { AlertBanner, Badge, Button } from "./ui/primitives";
 
 interface ToastMessage {
   id: number;
@@ -81,7 +80,6 @@ export function Layout({ children }: { children?: ReactNode }) {
   );
   const [actor, setActorState] = useState<string>(() => getStoredActor());
   const [tokenModalOpen, setTokenModalOpen] = useState(false);
-  const [tokenInput, setTokenInput] = useState(() => getStoredToken());
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const notify = useCallback(
@@ -147,13 +145,6 @@ export function Layout({ children }: { children?: ReactNode }) {
     setActorState(val);
     setStoredActor(val);
   }, []);
-
-  const handleSaveToken = () => {
-    setStoredToken(tokenInput);
-    setTokenModalOpen(false);
-    void queryClient.invalidateQueries();
-    notify("indigo", "访问令牌已保存，正在刷新数据");
-  };
 
   const selectedDomain = useMemo(
     () => domains.find((d) => d.code === selectedDomainCode) ?? null,
@@ -313,31 +304,15 @@ export function Layout({ children }: { children?: ReactNode }) {
           {children ?? <Outlet />}
         </main>
 
-        <Modal
+        <AdminTokenModal
           open={tokenModalOpen}
           title="治理后台访问令牌"
           onClose={() => setTokenModalOpen(false)}
-          maxWidth="max-w-md"
-        >
-          <div className="space-y-4">
-            <p className="text-xs text-slate-600">
-              请输入后端配置的 <code className="rounded bg-slate-100 px-1">DATAPILOT_ADMIN_TOKEN</code>
-              。令牌仅保存在当前浏览器会话（sessionStorage）中，关闭标签页自动清除。
-            </p>
-            <Input
-              type="password"
-              value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
-              placeholder="输入 Bearer Token"
-            />
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setTokenModalOpen(false)}>
-                取消
-              </Button>
-              <Button onClick={handleSaveToken}>保存并解锁</Button>
-            </div>
-          </div>
-        </Modal>
+          onSaved={() => {
+            void queryClient.invalidateQueries();
+            notify("indigo", "访问令牌已保存，正在刷新数据");
+          }}
+        />
       </div>
     </GovernanceContext.Provider>
   );

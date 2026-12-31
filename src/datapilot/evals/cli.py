@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
+from datapilot.core.contracts import run_async
 from datapilot.core.errors import DataPilotError
 from datapilot.evals.models import DEFAULT_EVAL_OUTPUT_DIR, DEFAULT_EVAL_REFERENCE_DATE
 from datapilot.evals.runner import format_eval_report, run_eval_suite
@@ -77,19 +76,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _run_async(coro: Any) -> Any:
-    if sys.platform == "win32":
-        return asyncio.run(coro, loop_factory=asyncio.SelectorEventLoop)
-    return asyncio.run(coro)
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     """Entrypoint for `uv run python -m datapilot.evals run`."""
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
         if args.command == "run":
-            report, saved_path = _run_async(
+            report, saved_path = run_async(
                 run_eval_suite(
                     split=args.split,
                     repeat=args.repeat,

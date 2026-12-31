@@ -44,9 +44,7 @@ class EvalCase:
     question: str
     tags: tuple[str, ...] = ()
     rls_filters: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
-    expected_lane: str | None = None
     expected_status: str | None = None
-    min_rows: int = 0
     gold_sql: str | None = None
     check_stage: str | None = None
     expected_violation_codes: tuple[str, ...] = ()
@@ -180,9 +178,7 @@ def _parse_case(raw: Mapping[str, Any]) -> EvalCase:
         question=str(raw["question"]),
         tags=tuple(str(t) for t in (raw.get("tags") or ())),
         rls_filters=rls_filters,
-        expected_lane=raw.get("expected_lane"),
         expected_status=raw.get("expected_status"),
-        min_rows=int(raw.get("min_rows") or 0),
         gold_sql=raw.get("gold_sql"),
         check_stage=raw.get("check_stage"),
         expected_violation_codes=tuple(str(c) for c in (raw.get("expected_violation_codes") or ())),

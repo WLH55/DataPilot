@@ -28,7 +28,6 @@ __all__ = [
     "DEFAULT_APP_ENV",
     "ENV_FILE_OVERRIDE_VAR",
     "VALID_APP_ENVS",
-    "apply_env_defaults",
     "load_env_mapping",
     "normalize_app_env",
     "parse_dotenv_file",
@@ -175,16 +174,4 @@ def load_env_mapping(
     merged.update({str(k): str(v) for k, v in live_env.items()})
     resolved_env = normalize_app_env(app_env if app_env is not None else merged.get(APP_ENV_VAR))
     merged[APP_ENV_VAR] = resolved_env
-    return merged
-
-
-def apply_env_defaults(
-    *,
-    app_env: str | None = None,
-    base_dir: Path | None = None,
-) -> dict[str, str]:
-    """Populate missing process environment variables from layered `.env*` files."""
-    merged = load_env_mapping(app_env=app_env, base_dir=base_dir)
-    for key, value in merged.items():
-        os.environ.setdefault(key, value)
     return merged

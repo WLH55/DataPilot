@@ -9,7 +9,6 @@ import shutil
 import time
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -18,16 +17,10 @@ from typing import Any, Protocol, runtime_checkable
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from datapilot.core.contracts import (
-    SHANGHAI_TZ,
-    ColumnDisplayMeta,
-    DataObjectMeta,
-    check_object_invalidation_reason,
-)
+from datapilot.core.contracts import SESSION_ID_RE, ColumnDisplayMeta
 
 logger = logging.getLogger(__name__)
 
-SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 OBJ_ID_RE = re.compile(r"^obj_[1-9][0-9]*$")
 _INT64_MIN = -(2**63)
 _INT64_MAX = 2**63 - 1
@@ -37,9 +30,6 @@ __all__ = [
     "OBJ_ID_RE",
     "ParquetStore",
     "SESSION_ID_RE",
-    "SHANGHAI_TZ",
-    "check_object_invalidation_reason",
-    "invalidate_and_cleanup_objects",
     "validate_parquet_ids",
     "validate_session_id",
 ]
@@ -356,43 +346,3 @@ class LocalParquetStore:
                 directory.rmdir()
         except OSError:
             pass
-
-
-def invalidate_and_cleanup_objects(
-    session_id: str,
-    objects: Sequence[DataObjectMeta],
-    *,
-    parquet_store: ParquetStore,
-    current_watermarks: Mapping[str, str | None],
-    now_utc: datetime | None = None,
-) -> tuple[list[DataObjectMeta], list[str], dict[str, str]]:
-    """Directly invalidate expired/rolled/drifted DataObjects and delete their Parquet files."""
-    now = now_utc if now_utc is not None else datetime.now(UTC)
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=UTC)
-
-    updated: list[DataObjectMeta] = []
-    newly_invalidated: list[str] = []
-    reasons: dict[str, str] = {}
-
-    for meta in objects:
-        reason = check_object_invalidation_reason(
-            meta,
-            current_watermarks=current_watermarks,
-            now_utc=now,
-        )
-        if reason is None:
-            updated.append(meta)
-            continue
-        reasons[meta.obj_id] = reason
-        if meta.invalidated_at is None:
-            try:
-                parquet_store.delete(session_id, meta.obj_id)
-            except ValueError:
-                pass
-            updated.append(replace(meta, invalidated_at=now))
-            newly_invalidated.append(meta.obj_id)
-        else:
-            updated.append(meta)
-
-    return updated, newly_invalidated, reasons

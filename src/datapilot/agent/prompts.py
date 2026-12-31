@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 
-from datapilot.agent.policy import ExecutionMode
 from datapilot.llm.chat import ToolDefinition
 
 __all__ = ["DomainSummary", "build_system_prompt"]
@@ -21,27 +20,14 @@ class DomainSummary:
     description: str = ""
 
 
-def _build_mode_guidance(mode: ExecutionMode) -> str:
-    if mode == "deep":
-        return (
-            "- **深度分析模式**：可围绕核心问题分步拆解下钻、对比归因与验证假设，"
-            "确保每一步分析结论均有工具查询或计算结果支撑。"
-        )
-    return (
-        "- **快速问数模式**：聚焦提问核心维度、指标与日期区间，尽量用 1~2 条精准 SQL "
-        "完成查数，避免无意义的重复探测或多余附表查询。"
-    )
-
-
 def build_system_prompt(
     *,
     reference_date: date,
     available_domains: Sequence[DomainSummary],
     tools: Sequence[ToolDefinition] = (),
-    mode: ExecutionMode = "fast",
     preferred_domain_code: str | None = None,
 ) -> str:
-    """Build a decoupled system prompt with dynamic active tools and mode pacing."""
+    """Build a mode-neutral system prompt with dynamic active tools (cache-stable prefix)."""
     if available_domains:
         domain_lines = [
             f"- `{dom.code}`（{dom.name}）：{dom.description or '已发布报表模块'}"
@@ -62,8 +48,6 @@ def build_system_prompt(
         tool_lines = [f"- `{tool.name}`：{tool.description}" for tool in tools]
         tools_section = "## 当前可用工具\n" + "\n".join(tool_lines) + "\n\n"
 
-    mode_guidance = _build_mode_guidance(mode)
-
     return (
         "你是 DataPilot 企业级只读数据分析助手，"
         "负责基于语义层口径与安全 SQL 护栏回答业务问数问题。\n\n"
@@ -83,8 +67,7 @@ def build_system_prompt(
         "   - 严禁 `SELECT *`、严禁任何写操作、严禁访问受限机密/隐私列；"
         "分区大表须在顶层 `WHERE ... AND ...` 中限定日期范围；如遇护栏拦截或执行报错，"
         "仔细阅读报错原因并修正重试。\n"
-        "3. **查询节奏与粒度对齐**：\n"
-        f"   {mode_guidance}\n"
+        "3. **粒度对齐与查询规范**：\n"
         "   - **区分过滤范围与分组维度**：提问中的范围限定（如特定项目/时间范围内按国家、"
         "广告位或渠道对比）属于 `WHERE` 过滤条件，主查询应按提问显式要求的**对比维度**分组"
         "输出标准长表（每个类别占一行，不要把过滤范围擅自并入 `GROUP BY`，也不要把多类别"

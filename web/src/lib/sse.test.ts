@@ -15,7 +15,7 @@ describe("SseStreamParser", () => {
 
     received.push(
       ...parser.push(
-        "问题\"}\r\n\r\nevent: report_block\ndata: {\"step\":2,\"data\":{\"block\":{\"block_id\":\"b1\",\"kind\":\"table\"}}}\n\n",
+        "问题\"}\r\n\r\nevent: report_block\ndata: {\"step\":2,\"block\":{\"block_id\":\"b1\",\"kind\":\"table\"}}\n\n",
       ),
     );
     expect(received).toHaveLength(2);
@@ -33,6 +33,25 @@ describe("SseStreamParser", () => {
       message: "并发冲突",
       data: { code: "SESSION_CONFLICT", message: "并发冲突" },
     });
+  });
+
+  it("parses flat waiting_user, judge_start, judge_result, and replace_previous report_block", () => {
+    const parser = new SseStreamParser();
+    const events = parser.push(
+      'event: waiting_user\ndata: {"step":1,"message":"确认大纲？","session_id":"s_deep","pending_ask":{"tool_call_id":"ask_1","question":"确认大纲？","outline":["1. 趋势"],"options":["开始"]}}\n\n' +
+        'event: judge_start\ndata: {"step":4,"message":"独立裁判核查中"}\n\n' +
+        'event: judge_result\ndata: {"step":4,"message":"发现硬错","judge_review":{"status":"revise","issues":[{"category":"formula_mismatch","severity":"high","finding":"漏过滤"}],"revised":false,"revision_steps":0,"summary":"发现硬错"}}\n\n' +
+        'event: report_block\ndata: {"step":6,"block":{"block_id":"b_new","kind":"table","obj_id":"obj_2"},"replace_previous":true}\n\n',
+    );
+    expect(events.map((e) => e.event)).toEqual([
+      "waiting_user",
+      "judge_start",
+      "judge_result",
+      "report_block",
+    ]);
+    expect((events[0].data.pending_ask as { tool_call_id: string }).tool_call_id).toBe("ask_1");
+    expect((events[2].data.judge_review as { status: string }).status).toBe("revise");
+    expect(events[3].data.replace_previous).toBe(true);
   });
 });
 

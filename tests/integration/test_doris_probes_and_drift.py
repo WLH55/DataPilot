@@ -351,7 +351,7 @@ async def test_live_doris_smoke_preview_and_drop_column_drift_lifecycle(
         assert smoke2.items[0].metric_code == "ad_spend"
         assert Decimal(str(smoke2.items[0].value)) == Decimal("500")
 
-        # 3) Real Doris ALTER TABLE DROP COLUMN cost_micros -> 1054 recheck & patrol isolate!
+        # 3) Real Doris ALTER TABLE DROP COLUMN cost_micros -> patrol isolates affected assets!
         _exec_doris(
             host,
             port,
@@ -360,10 +360,8 @@ async def test_live_doris_smoke_preview_and_drop_column_drift_lifecycle(
             db,
             f"ALTER TABLE `{db}`.`{tbl_name}` DROP COLUMN `cost_micros`",
         )
-        recheck = await wh_store.recheck_table_on_error(
-            t_ref, error_code=1054, error_message="Unknown column 'cost_micros'"
-        )
-        assert recheck.checked_tables == 1
+        patrol_drop = await wh_store.patrol_schema_drift(table_refs=[t_ref])
+        assert patrol_drop.checked_tables == 1
         issues = await wh_store.list_drift_issues(domain_code="it_probe")
         assert {(i.asset_type, i.asset_key, i.column_name) for i in issues} == {
             (AssetType.METRIC, "it_probe|ad_spend", "cost_micros"),

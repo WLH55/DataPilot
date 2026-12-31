@@ -12,6 +12,8 @@ function col(partial: Partial<ColumnDisplayMeta> & { key: string }): ColumnDispl
     table_ref: null,
     column_name: partial.key,
     is_masked: false,
+    value_type: "categorical",
+    semantic_role: "dimension",
     ...partial,
   };
 }
@@ -168,5 +170,67 @@ describe("compileChartOption (pure-data zero-XSS ECharts compiler)", () => {
     expect(scatterSeries).toHaveLength(2);
     expect(scatterSeries[0].type).toBe("scatter");
     expect(scatterSeries[0].data[0]).toEqual([1200, 44.68]);
+  });
+
+  it("only sums duplicate (xKey, seriesKey) cells for strictly additive measures", () => {
+    const extendedCols: ColumnDisplayMeta[] = [
+      ...baseCols,
+      col({
+        key: "dau",
+        display_name: "日活",
+        value_type: "numeric",
+        semantic_role: "measure",
+        additivity: "semi_additive",
+      }),
+      col({
+        key: "derived_ratio",
+        display_name: "衍生比率",
+        value_type: "numeric",
+        semantic_role: "measure",
+        additivity: null,
+      }),
+    ];
+    const duplicateRows = [
+      { stat_date: "2026-04-01", slot: 1, cost: 1200, roi_6: 44.68, dau: 500, derived_ratio: 1.5 },
+      { stat_date: "2026-04-01", slot: 1, cost: 800, roi_6: 52.1, dau: 600, derived_ratio: 2.5 },
+    ];
+
+    const nonAdditiveOpt = compileChartOption(
+      { chart_type: "line", encodings: { x: "stat_date", y: ["roi_6"], series: "slot" } },
+      duplicateRows,
+      extendedCols,
+      valueLabels,
+    );
+    const roiSeries = nonAdditiveOpt.series as Array<{ name: string; data: Array<number | null> }>;
+    expect(roiSeries).toHaveLength(1);
+    expect(roiSeries[0].data).toEqual([44.68]);
+
+    const semiAdditiveOpt = compileChartOption(
+      { chart_type: "line", encodings: { x: "stat_date", y: ["dau"], series: "slot" } },
+      duplicateRows,
+      extendedCols,
+      valueLabels,
+    );
+    const dauSeries = semiAdditiveOpt.series as Array<{ name: string; data: Array<number | null> }>;
+    expect(dauSeries[0].data).toEqual([500]);
+
+    const unknownAdditivityOpt = compileChartOption(
+      { chart_type: "line", encodings: { x: "stat_date", y: ["derived_ratio"], series: "slot" } },
+      duplicateRows,
+      extendedCols,
+      valueLabels,
+    );
+    const ratioSeries = unknownAdditivityOpt.series as Array<{ name: string; data: Array<number | null> }>;
+    expect(ratioSeries[0].data).toEqual([1.5]);
+
+    const additiveOpt = compileChartOption(
+      { chart_type: "bar", encodings: { x: "stat_date", y: ["cost"], series: "slot" } },
+      duplicateRows,
+      extendedCols,
+      valueLabels,
+    );
+    const costSeries = additiveOpt.series as Array<{ name: string; data: Array<number | null> }>;
+    expect(costSeries).toHaveLength(1);
+    expect(costSeries[0].data).toEqual([2000]);
   });
 });

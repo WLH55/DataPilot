@@ -75,20 +75,11 @@ export function isTemporalColumn(col: ColumnDisplayMeta): boolean {
 }
 
 export function isNumericColumn(col: ColumnDisplayMeta): boolean {
-  if (col.value_type !== undefined && col.value_type !== null) {
-    return col.value_type === "numeric";
-  }
-  return col.semantic_role === "measure" || col.additivity != null;
+  return col.value_type === "numeric";
 }
 
 export function isMeasureColumn(col: ColumnDisplayMeta): boolean {
-  if (col.semantic_role !== undefined && col.semantic_role !== null) {
-    return col.semantic_role === "measure";
-  }
-  if (col.additivity != null || col.source_kind === "metric") {
-    return true;
-  }
-  return col.value_type === "numeric";
+  return col.semantic_role === "measure";
 }
 
 function isNegativeNumber(value: unknown): boolean {

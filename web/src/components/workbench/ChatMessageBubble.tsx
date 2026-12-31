@@ -17,6 +17,7 @@ import type { ReportBlock, SessionTurnRecord } from "@/lib/types";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Badge, Button } from "@/components/ui/primitives";
 import { DataTableView } from "./DataTableView";
+import { JudgeReviewBanner } from "./JudgeReviewBanner";
 
 interface ChatMessageBubbleProps {
   sessionId: string;
@@ -110,6 +111,8 @@ export function ChatMessageBubble({
           <div className="prose prose-slate prose-sm max-w-none break-words text-slate-800 [&_code]:rounded [&_code]:bg-slate-100 [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-slate-200 [&_td]:px-2.5 [&_td]:py-1.5 [&_td]:text-xs [&_th]:border [&_th]:border-slate-200 [&_th]:bg-slate-50 [&_th]:px-2.5 [&_th]:py-1.5 [&_th]:text-left [&_th]:text-xs">
             <Markdown remarkPlugins={[remarkGfm]}>{turn.assistant_answer}</Markdown>
           </div>
+
+          {turn.judge_review && <JudgeReviewBanner review={turn.judge_review} compact />}
 
           {/* Visual Report Turn: Clickable Report Card Badge */}
           {hasReport && (

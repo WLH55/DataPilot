@@ -954,6 +954,7 @@ async def test_cli_embedding_commands_and_publish_hook(
     store = SemanticAssetStore(pg_engine)
     await _seed_realtime_domain(store)
 
+    monkeypatch.setenv("DATAPILOT_ENV_FILE", "none")
     monkeypatch.setenv("DATAPILOT_DATABASE_URL", migrated_pg_url)
     monkeypatch.setenv("DATAPILOT_ACTOR", "cli-user")
     for env_key in (
@@ -984,8 +985,8 @@ async def test_cli_embedding_commands_and_publish_hook(
     # 3) sync-embeddings & rebuild-embeddings with injected fake embedder -> exit 0 + closed.
     created_embedders: list[FakeEmbedder] = []
 
-    def _fake_factory(*, required: bool) -> FakeEmbedder:
-        del required
+    def _fake_factory(*, required: bool, env: Any = None) -> FakeEmbedder:
+        del required, env
         emb = FakeEmbedder(model_name="cli-model-v1")
         created_embedders.append(emb)
         return emb
@@ -1007,8 +1008,8 @@ async def test_cli_embedding_commands_and_publish_hook(
     assert created_embedders[-1].closed is True
 
     # 4) publish when embedder fails -> exit 0 with explicit warning & recovery hint.
-    def _failing_factory(*, required: bool) -> FakeEmbedder:
-        del required
+    def _failing_factory(*, required: bool, env: Any = None) -> FakeEmbedder:
+        del required, env
         emb = FakeEmbedder(
             model_name="cli-model-v2",
             fail_with=EmbeddingError("rate limit exceeded"),
@@ -1109,11 +1110,12 @@ async def test_red_tier_regressions_aba_delete_db_fail_open_and_rebuild_dedup(
     # 4) CLI exits non-zero when sync-embeddings gets stale_skipped.
     from datapilot.semantic.embeddings import EmbeddingSyncResult
 
+    monkeypatch.setenv("DATAPILOT_ENV_FILE", "none")
     monkeypatch.setenv("DATAPILOT_DATABASE_URL", migrated_pg_url)
     monkeypatch.setattr(
         semantic_cli,
         "_build_optional_embedder",
-        lambda *, required: FakeEmbedder(model_name="cli-stale"),
+        lambda *, required, env=None: FakeEmbedder(model_name="cli-stale"),
     )
 
     async def _stale_sync(self: Any, domain_code: str, **_kw: Any) -> EmbeddingSyncResult:

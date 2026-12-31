@@ -13,12 +13,8 @@ export function UnitSelector({ value, onChange }: UnitSelectorProps) {
   const [customMode, setCustomMode] = useState(() => Boolean(value.trim()) && !isPresetUnit(value));
 
   useEffect(() => {
-    if (value.trim() && !isPresetUnit(value)) {
-      setCustomMode(true);
-    } else if (!value.trim()) {
-      setCustomMode((prev) => prev);
-    } else {
-      setCustomMode(false);
+    if (value.trim()) {
+      setCustomMode(!isPresetUnit(value));
     }
   }, [value]);
 

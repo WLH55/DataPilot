@@ -16,6 +16,8 @@ function col(partial: Partial<ColumnDisplayMeta> & { key: string }): ColumnDispl
     table_ref: null,
     column_name: partial.key,
     is_masked: false,
+    value_type: "categorical",
+    semantic_role: "dimension",
     ...partial,
   };
 }

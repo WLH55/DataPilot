@@ -18,9 +18,9 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from datapilot.agent.policy import FastPolicy
+from datapilot.agent.memory_store import InMemorySessionStore
 from datapilot.agent.prompts import DomainSummary
-from datapilot.agent.runner import AgentRunner, InMemorySessionStore
+from datapilot.agent.runner import AgentRunner
 from datapilot.api.responses import (
     error_response,
     format_http_exception_detail,
@@ -40,7 +40,7 @@ from datapilot.core.errors import (
 )
 from datapilot.core.security import PasswordCipher
 from datapilot.data.duckdb_executor import DuckDbExecutor
-from datapilot.data.executor import SafeQueryExecutor
+from datapilot.data.executor import SafeQueryExecutor, load_release_guardrail_context
 from datapilot.data.guardrails.models import GuardedQueryResult, GuardrailContext
 from datapilot.data.parquet_store import LocalParquetStore, ParquetStore
 from datapilot.db.tables import normalize_psycopg_url
@@ -57,7 +57,6 @@ from datapilot.semantic.join_graph import JoinPathsResult
 from datapilot.semantic.proposal_store import SemanticProposalStore
 from datapilot.semantic.retriever import (
     AccessScope,
-    BlockedAssetNotice,
     RetrievalResult,
     SemanticRetriever,
     TableExpandResult,
@@ -387,35 +386,15 @@ class ServiceAgentPorts:
         access_scope: AccessScope,
         reference_now: datetime | None = None,
     ) -> GuardrailContext:
-        snap = await self._services.asset_store.get_active_release(domain_code)
-        if snap is None:
-            raise NotFoundError(f"模块 '{domain_code}' 尚未发布生效版本")
-        table_refs = [tbl.table_ref for tbl in snap.package.tables]
-        states = await self._services.warehouse_store.list_table_states(table_refs=table_refs)
-        watermarks = {s.table_ref: s.watermark_date for s in states if s.watermark_date}
-        drifts = await self._services.warehouse_store.list_drift_issues(
-            domain_code=domain_code,
-            include_resolved=False,
-        )
-        blocked = [
-            BlockedAssetNotice(
-                asset_type=d.asset_type,
-                asset_key=d.asset_key,
-                table_ref=d.table_ref,
-                column_name=d.column_name,
-                drift_kind=d.drift_kind,
-                detail=d.detail,
-            )
-            for d in drifts
-        ]
-        return GuardrailContext.from_release_package(
-            snap.package,
+        ctx, _ = await load_release_guardrail_context(
+            self._services.asset_store,
+            self._services.warehouse_store,
+            domain_code,
             access_scope=access_scope,
             visible_table_refs=visible_table_refs,
-            watermarks=watermarks,
-            blocked_assets=blocked,
             reference_now=reference_now,
         )
+        return ctx
 
     async def get_current_watermarks(
         self,
@@ -432,8 +411,6 @@ class ServiceAgentPorts:
 def build_agent_runner(
     services: ApiServices,
     *,
-    policy: FastPolicy | None = None,
-    max_sql_rows: int | None = None,
     session_store: SessionStore | None = None,
 ) -> AgentRunner:
     """Create an AgentRunner wired to the shared ApiServices container."""
@@ -442,9 +419,6 @@ def build_agent_runner(
             "未配置对话大模型服务，请设置环境变量: "
             "DATAPILOT_LLM_BASE_URL, DATAPILOT_LLM_API_KEY, DATAPILOT_LLM_MODEL"
         )
-    effective_max_rows = (
-        max_sql_rows if max_sql_rows is not None else services.settings.max_query_rows
-    )
     effective_store: SessionStore = (
         session_store
         if session_store is not None
@@ -453,9 +427,8 @@ def build_agent_runner(
     return AgentRunner(
         router=services.llm_router,
         ports=ServiceAgentPorts(services),
-        policy=policy,
         session_store=effective_store,
-        max_sql_rows=effective_max_rows,
+        max_sql_rows=services.settings.max_query_rows,
         parquet_ttl_hours=services.settings.parquet_ttl_hours,
     )
 
@@ -507,17 +480,7 @@ def require_admin_auth(
         )
 
 
-def require_actor(
-    x_actor: Annotated[str | None, Header(alias="X-Actor")] = None,
-) -> str:
-    """Require non-empty caller attribution header (supports percent-encoded UTF-8 names)."""
-    decoded = unquote(x_actor or "")
-    cleaned = decoded.strip()
-    if not cleaned:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="写操作必须在请求头中提供操作人署名 X-Actor",
-        )
+def _validate_actor_header(cleaned: str) -> str:
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -531,26 +494,29 @@ def require_actor(
     return cleaned
 
 
+def require_actor(
+    x_actor: Annotated[str | None, Header(alias="X-Actor")] = None,
+) -> str:
+    """Require non-empty caller attribution header (supports percent-encoded UTF-8 names)."""
+    cleaned = unquote(x_actor or "").strip()
+    if not cleaned:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="写操作必须在请求头中提供操作人署名 X-Actor",
+        )
+    return _validate_actor_header(cleaned)
+
+
 def resolve_agent_actor(
     x_actor: Annotated[str | None, Header(alias="X-Actor")] = None,
 ) -> str:
     """Resolve optional caller attribution header for Agent routes (defaults to 'default')."""
     if x_actor is None or not x_actor.strip():
         return "default"
-    decoded = unquote(x_actor).strip()
-    if not decoded:
+    cleaned = unquote(x_actor).strip()
+    if not cleaned:
         return "default"
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="操作人署名 X-Actor 包含非法控制字符",
-        )
-    if len(decoded) > 64:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="操作人署名 X-Actor 长度不能超过 64 个字符",
-        )
-    return decoded
+    return _validate_actor_header(cleaned)
 
 
 ServicesDep = Annotated[ApiServices, Depends(get_services)]

@@ -48,20 +48,8 @@ Provides live read-only JOIN key uniqueness/fan-out probing, pre-publish 1-day p
 - **WHEN** 待发布变动同时包含 1 个健康单表指标、1 个复合指标 `roas` 与 1 个表尚未有数据的空分区单表指标
 - **THEN** 健康单表指标返回 `status="ok"` 与真实数值，复合指标返回 `status="skipped"`，空分区表返回 `status="ok"`（`row_count=0`、`value=None`）且整体不崩溃
 
-### Requirement: Three-in-one schema drift detection and column-level incompatible isolation
-系统 SHALL 提供三合一改表结构漂移监测引擎，并将受影响的线上资产以列级粒度精准记录至无外键表 `semantic_drift_issues`（`status IN ('incompatible', 'resolved')`，在 `WHERE status = 'incompatible'` 上建局部唯一索引防重复插行），绝不篡改只读历史快照，也不株连同表未用到变更列的健康指标：
-
-- **三种统一入口**：
-  1. **定时轻量批量巡检（`patrol_schema_drift`）**：仅查 `INFORMATION_SCHEMA.COLUMNS`（严禁扫描业务表任何数据行）批量计算已接入物理表结构指纹；指纹未变的表直接跳过，仅对指纹变动或表消失的表执行列级漂移分析；
-  2. **手动同步联动**：执行表同步（`sync_tables(dry_run=False)`）时若识别到删列或物理类型变更，同步触发该表的线上漂移评估；
-  3. **在线报错即时单表复核（`recheck_table_on_error`）**：当线上执行 SQL 捕获原生数据库 `Unknown column`（错误码 `1054` 或同类报错文本）或 `Table doesn't exist`（错误码 `1146` 或同类报错文本）时，当场对该单表拉取最新物理列并刷新漂移状态，堵死定时巡检空窗期。
-- **不兼容变更判定口径**：
-  - **标红（`incompatible`）**：整表消失（`table_missing`）、物理列被删除（`column_dropped`）、或列物理类型发生跨大类不兼容变更（`column_type_changed`，例如数值类 `int/bigint/decimal/float/double` ↔ 字符串类 `varchar/char/text/string` ↔ 日期时间类 `date/datetime/timestamp` ↔ 复杂/集合类 `array/map/struct/bitmap/hll/json`）；
-  - **兼容不误报**：新增物理列、或同大类安全扩容（如 `varchar(50) → varchar(255)`、`int → bigint`、`decimal(18,2) → decimal(22,6)`、`float → double`）仅更新 `warehouse_table_states` 指纹与快照，MUST NOT 产生 `incompatible` 告警。
-- **针对线上生效快照的列级精准追溯**：
-  - 仅评估各模块当前线上生效的 `active_release` 快照（尚未发布的模块不误报）；
-  - 针对发生 `table_missing` / `column_dropped` / `column_type_changed` 的具体表与列，通过 AST 与结构化字段精准定位实际依赖该列的资产：单表指标（路由 `dimensions`/`expression`/`filter`）、递归下游复合指标（含 `reference_sql` 列引用与子指标传递依赖）、关联边（`on` / `extra_condition`）、编码字典（`ValueAnchor`）及黄金案例（`verified_query.sql`）；
-  - 同一张表上未引用该变更列的其他健康指标、关联边与黄金案例 MUST NOT 被标记为 `incompatible`。
+### Requirement: Two-entry schema drift detection and column-level incompatible isolation
+系统 SHALL 提供定时批量巡检（`patrol_schema_drift`，仅查 `INFORMATION_SCHEMA.COLUMNS` 比对结构指纹）与手动同步联动（`sync_tables(dry_run=False)`）两类已接线结构漂移检测入口，移除未接线的 `recheck_table_on_error`。检测到整表消失、删列或跨大类类型变更时，按列级依赖将受影响的线上 `active_release` 资产记入无外键表 `semantic_drift_issues`（`status IN ('incompatible', 'resolved')`，局部唯一索引防重复），不篡改只读快照、不误报新增列或同大类扩容、不株连同表健康指标。
 
 #### Scenario: 删列仅标红依赖该列的指标与下游复合指标，同表健康指标不受株连
 - **WHEN** 已发布模块 `realtime` 的 `v1` 快照包含引用 `cost_micros` 的单表指标 `ad_spend`、依赖 `ad_spend` 的复合指标 `roas`、以及仅引用 `clicks` 的健康指标 `clicks_cnt`，随后数仓删除 `cost_micros` 并触发定时巡检
@@ -70,10 +58,6 @@ Provides live read-only JOIN key uniqueness/fan-out probing, pre-publish 1-day p
 #### Scenario: 同大类安全扩容不触发漂移误报
 - **WHEN** 数仓将 `ads_daily.clicks` 从 `int` 升级为 `bigint`、将 `country_name` 从 `varchar(50)` 扩为 `varchar(255)`，执行定时巡检
 - **THEN** `warehouse_table_states` 刷新为新列快照与新指纹，`semantic_drift_issues` 不产生任何 `incompatible` 告警
-
-#### Scenario: 线上捕获 1054 Unknown column 触发即时单表复核
-- **WHEN** 定时巡检尚未运行，线上查询遇到错误码 `1054`（`Unknown column 'cost_micros'`），调用 `recheck_table_on_error("doris_main:tianji_bi.ads_daily", error_code=1054)`
-- **THEN** 立即单表复核该表物理结构并落库 `semantic_drift_issues` 将依赖 `cost_micros` 的线上指标标红为 `incompatible`
 
 #### Scenario: 重复定时巡检不产生重复告警行
 - **WHEN** 某列被删后连续执行 3 次定时巡检

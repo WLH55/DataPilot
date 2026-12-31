@@ -24,7 +24,8 @@ from datapilot.db.tables import (
     semantic_domain_releases,
     semantic_proposals,
 )
-from datapilot.semantic.assets import AssetType, DomainAsset, ensure_asset_code
+from datapilot.semantic.assets import AssetType, DomainAsset, compute_asset_key, ensure_asset_code
+from datapilot.semantic.release import parse_release_package
 
 router = APIRouter(
     prefix="/api/v1/semantic",
@@ -53,6 +54,7 @@ async def list_domain_summaries(
                     semantic_domain_releases.c.version,
                     semantic_domain_releases.c.published_at,
                     semantic_domain_releases.c.published_by,
+                    semantic_domain_releases.c.package,
                 ).join(
                     semantic_domain_releases,
                     semantic_active_releases.c.release_id == semantic_domain_releases.c.id,
@@ -95,6 +97,16 @@ async def list_domain_summaries(
             if row["domain_code"]:
                 pending_props_by_domain[str(row["domain_code"])] += 1
 
+    # Batch-fetch open drift issues once to avoid N+1 DB queries across domains.
+    all_open_drifts = await services.warehouse_store.list_drift_issues(include_resolved=False)
+    domain_drift_counts: dict[str, int] = defaultdict(int)
+    global_open_drifts: list[tuple[str, str]] = []
+    for drift in all_open_drifts:
+        if drift.domain_code is not None:
+            domain_drift_counts[drift.domain_code] += 1
+        else:
+            global_open_drifts.append((drift.asset_type.value, drift.asset_key))
+
     summaries: list[dict[str, Any]] = []
     for stored in domains:
         if not isinstance(stored.asset, DomainAsset):
@@ -111,12 +123,18 @@ async def list_domain_summaries(
             and j.get("right_table_ref") in bound_set
         )
         rel_info = active_release_by_domain.get(dom.code)
-        open_drift = len(
-            await services.warehouse_store.list_drift_issues(
-                domain_code=dom.code,
-                include_resolved=False,
-            )
-        )
+        open_drift = domain_drift_counts[dom.code]
+        if rel_info and global_open_drifts:
+            pkg = parse_release_package(rel_info["package"])
+            global_pairs: set[tuple[str, str]] = {
+                (AssetType.TABLE.value, tbl.table_ref) for tbl in pkg.tables
+            }
+            for join in pkg.joins:
+                if join.scope is None:
+                    global_pairs.add((AssetType.JOIN.value, compute_asset_key(join)))
+            for anchor in pkg.value_anchors:
+                global_pairs.add((AssetType.VALUE_ANCHOR.value, compute_asset_key(anchor)))
+            open_drift += sum(1 for pair in global_open_drifts if pair in global_pairs)
         summaries.append(
             {
                 "code": dom.code,

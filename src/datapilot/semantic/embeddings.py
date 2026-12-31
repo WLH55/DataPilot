@@ -35,17 +35,6 @@ from datapilot.semantic.assets import (
 )
 from datapilot.semantic.release import ReleasePackage, parse_release_package
 
-EMBEDDABLE_ASSET_TYPES = frozenset(
-    {
-        AssetType.DOMAIN,
-        AssetType.TABLE,
-        AssetType.COLUMN,
-        AssetType.METRIC,
-        AssetType.RULE,
-        AssetType.VERIFIED_QUERY,
-    }
-)
-
 EmbeddingSyncStatus = Literal["synced", "skipped", "failed"]
 
 _UPSERT_CHUNK_SIZE = 200
@@ -53,7 +42,6 @@ _DELETE_CHUNK_SIZE = 500
 _HASH_QUERY_CHUNK_SIZE = 1000
 
 __all__ = [
-    "EMBEDDABLE_ASSET_TYPES",
     "EmbeddingDocument",
     "EmbeddingSyncResult",
     "EmbeddingSyncStatus",

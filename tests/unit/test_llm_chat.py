@@ -268,10 +268,9 @@ async def test_vendor_normalization_missing_tool_id_empty_args_and_reasoning() -
     assert res.message.tool_calls[1].id == "call_4_1"
     assert res.message.tool_calls[1].arguments == "{}"
 
-    # Reserved stream() hook raises NotImplementedError cleanly
-    with pytest.raises(NotImplementedError):
-        async for _ in client.stream([ChatMessage(role="user", content="hi")]):
-            pass
+    # Dead stream() stubs are cleanly removed from ChatClient and ModelRouter
+    assert not hasattr(client, "stream")
+    assert not hasattr(ModelRouter, "stream")
 
 
 async def test_real_openai_error_classes_quote_plus_redaction_and_dict_usage() -> None:
@@ -406,3 +405,36 @@ async def test_extra_content_thought_signature_roundtrip() -> None:
     assert sent_asst["tool_calls"][0]["extra_content"] == {
         "google": {"thought_signature": "sig-abc-123"}
     }
+
+
+async def test_tool_choice_forwarding_default_required_and_named_function() -> None:
+    tool_def = ToolDefinition(
+        name="submit_judge_verdict",
+        description="Submit structured judge verdict",
+        parameters={"type": "object", "properties": {"verdict": {"type": "string"}}},
+    )
+    stub = _StubAsyncOpenAI([_ok_raw_response(content="ok")] * 3)
+    client = OpenAIChatClient(
+        LlmRoleConfig(base_url="https://api.example.com/v1", api_key="k", model="judge-llm"),
+        client=stub,
+    )
+    router = ModelRouter(reasoning=client, judge=client)
+
+    await router.complete("judge", [ChatMessage(role="user", content="1")], tools=[tool_def])
+    await router.complete(
+        "judge",
+        [ChatMessage(role="user", content="2")],
+        tools=[tool_def],
+        tool_choice="required",
+    )
+    forced_obj = {"type": "function", "function": {"name": "submit_judge_verdict"}}
+    await router.complete(
+        "judge",
+        [ChatMessage(role="user", content="3")],
+        tools=[tool_def],
+        tool_choice=forced_obj,
+    )
+
+    assert stub.api.requests[0]["tool_choice"] == "auto"
+    assert stub.api.requests[1]["tool_choice"] == "required"
+    assert stub.api.requests[2]["tool_choice"] == forced_obj

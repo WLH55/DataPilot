@@ -13,14 +13,6 @@ export type WarehouseEngine = "doris" | "mysql";
 export type ProposalType = "metric" | "join" | "rule" | "verified_query";
 export type ProposalStatus = "pending" | "approved" | "rejected";
 
-export interface ApiEnvelope<T> {
-  code: string;
-  message: string;
-  data: T;
-  issues?: string[];
-  request_id?: string | null;
-}
-
 export interface HealthResponse {
   status: "ok";
   env?: "dev" | "test" | "prod";
@@ -53,8 +45,8 @@ export interface DatasourceItem {
 export interface DatasourceTestResult {
   ok: boolean;
   code: string;
-  engine: WarehouseEngine;
-  database_name: string;
+  engine: WarehouseEngine | null;
+  database_name: string | null;
   elapsed_ms: number;
   message: string;
 }
@@ -333,8 +325,8 @@ export interface ColumnDisplayMeta {
   is_masked: boolean;
   has_value_anchors?: boolean;
   additivity?: Additivity | null;
-  value_type?: ColumnValueType | null;
-  semantic_role?: ColumnSemanticRole | null;
+  value_type: ColumnValueType;
+  semantic_role: ColumnSemanticRole;
 }
 
 export type ChartType =
@@ -440,6 +432,36 @@ export interface FrozenObjectSnapshot {
   sql?: string;
 }
 
+export type ExecutionMode = "fast" | "deep";
+
+export interface PendingAsk {
+  tool_call_id: string;
+  turn_question: string;
+  question: string;
+  mode: ExecutionMode;
+  enable_visualization: boolean;
+  outline: string[];
+  options: string[];
+  created_at?: string | null;
+}
+
+export interface JudgeIssue {
+  category: string;
+  severity: "high" | "medium";
+  finding: string;
+  suggestion?: string;
+}
+
+export interface JudgeReview {
+  status: "pass" | "revise" | "caveat_only" | "degraded";
+  model?: string | null;
+  issues: JudgeIssue[];
+  revised: boolean;
+  revision_steps: number;
+  summary: string;
+  error_message?: string | null;
+}
+
 export interface SessionTurnRecord {
   turn_index: number;
   user_question: string;
@@ -451,6 +473,7 @@ export interface SessionTurnRecord {
   created_at?: string | null;
   report_blocks?: ReportBlock[];
   frozen_objects?: Record<string, FrozenObjectSnapshot>;
+  judge_review?: JudgeReview | null;
 }
 
 export interface SessionDetail {
@@ -466,6 +489,7 @@ export interface SessionDetail {
   updated_at?: string | null;
   turns: SessionTurnRecord[];
   data_objects: DataObjectMeta[];
+  pending_ask?: PendingAsk | null;
 }
 
 export interface SessionListItem {
@@ -474,7 +498,7 @@ export interface SessionListItem {
   domain_code: string | null;
   turn_count: number;
   has_reports: boolean;
-  status?: string;
+  status: string;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -482,16 +506,17 @@ export interface SessionListItem {
 export interface SessionListResponse {
   items: SessionListItem[];
   total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface ReportListItem {
-  turn_id?: number;
+  turn_id: number;
   session_id: string;
   turn_index: number;
   title: string;
-  domain_code?: string | null;
   block_count: number;
-  block_kinds?: Array<"kpi" | "chart" | "table">;
+  block_kinds: Array<"kpi" | "chart" | "table">;
   frozen_at?: string | null;
   created_at?: string | null;
 }
@@ -499,9 +524,12 @@ export interface ReportListItem {
 export interface ReportListResponse {
   items: ReportListItem[];
   total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface ObjectRowsResponse {
+  session_id: string;
   obj_id: string;
   source: "frozen_snapshot" | "parquet";
   frozen_at: string | null;
@@ -527,7 +555,9 @@ export interface AgentAskStreamRequest {
   can_view_masked?: boolean;
   can_view_confidential?: boolean;
   reference_date?: string | null;
+  mode?: ExecutionMode;
   enable_visualization?: boolean;
+  force_visualization?: boolean;
 }
 
 export type AgentStreamEventKind =
@@ -535,6 +565,9 @@ export type AgentStreamEventKind =
   | "tool_start"
   | "tool_result"
   | "report_block"
+  | "waiting_user"
+  | "judge_start"
+  | "judge_result"
   | "final"
   | "error";
 

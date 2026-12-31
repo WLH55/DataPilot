@@ -21,7 +21,6 @@ import { splitListInput } from "@/lib/utils";
 interface RouteDraft {
   table_ref: string;
   expression: string;
-  filter: string;
   dimensions: string;
   note: string;
 }
@@ -40,7 +39,7 @@ export function MetricsPage() {
   const [unit, setUnit] = useState("");
   const [additivity, setAdditivity] = useState("additive");
   const [routes, setRoutes] = useState<RouteDraft[]>([
-    { table_ref: "", expression: "", filter: "", dimensions: "", note: "" },
+    { table_ref: "", expression: "", dimensions: "", note: "" },
   ]);
   const [depTables, setDepTables] = useState("");
   const [depMetrics, setDepMetrics] = useState("");
@@ -51,7 +50,7 @@ export function MetricsPage() {
   const [impactModal, setImpactModal] = useState<{ key: string; forDisable: boolean } | null>(null);
 
   const metricsQuery = useQuery({
-    queryKey: ["assets", "metric", selectedDomainCode],
+    queryKey: ["assets", "metric", selectedDomainCode, { includeDisabled: true }],
     queryFn: () =>
       api.listAssets({
         asset_type: "metric",
@@ -62,7 +61,7 @@ export function MetricsPage() {
   });
 
   const tablesQuery = useQuery({
-    queryKey: ["assets", "table"],
+    queryKey: ["assets", "table", { includeDisabled: false }],
     queryFn: () => api.listAssets({ asset_type: "table", include_disabled: false }),
   });
 
@@ -86,7 +85,6 @@ export function MetricsPage() {
               routes: routes.map((r) => ({
                 table_ref: r.table_ref,
                 expression: r.expression.trim(),
-                filter: r.filter.trim() || null,
                 dimensions: splitListInput(r.dimensions),
                 note: r.note.trim(),
               })),
@@ -148,7 +146,7 @@ export function MetricsPage() {
     setSynonyms("");
     setUnit("");
     setAdditivity("additive");
-    setRoutes([{ table_ref: defaultRef, expression: "", filter: "", dimensions: "", note: "" }]);
+    setRoutes([{ table_ref: defaultRef, expression: "", dimensions: "", note: "" }]);
     setDepTables(selectedDomain?.table_refs.join(", ") ?? "");
     setDepMetrics("");
     setAlgorithm("");
@@ -171,7 +169,6 @@ export function MetricsPage() {
         (c.routes as Array<Record<string, unknown>>).map((r) => ({
           table_ref: String(r.table_ref ?? ""),
           expression: String(r.expression ?? ""),
-          filter: String(r.filter ?? ""),
           dimensions: Array.isArray(r.dimensions) ? r.dimensions.join(", ") : "",
           note: String(r.note ?? ""),
         })),
@@ -401,7 +398,7 @@ export function MetricsPage() {
                   onClick={() =>
                     setRoutes((prev) => [
                       ...prev,
-                      { table_ref: availableTables[0] ?? "", expression: "", filter: "", dimensions: "", note: "" },
+                      { table_ref: availableTables[0] ?? "", expression: "", dimensions: "", note: "" },
                     ])
                   }
                 >

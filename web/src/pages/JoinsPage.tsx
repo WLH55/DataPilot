@@ -42,23 +42,23 @@ export function JoinsPage() {
   const [probeResults, setProbeResults] = useState<Record<string, JoinProbeResult>>({});
 
   const tablesQuery = useQuery({
-    queryKey: ["assets", "table"],
+    queryKey: ["assets", "table", { includeDisabled: false }],
     queryFn: () => api.listAssets({ asset_type: "table", include_disabled: false }),
   });
 
   const joinsQuery = useQuery({
-    queryKey: ["assets", "join"],
+    queryKey: ["assets", "join", { includeDisabled: true }],
     queryFn: () => api.listAssets({ asset_type: "join", include_disabled: true }),
   });
 
   const leftColsQuery = useQuery({
-    queryKey: ["assets", "column", leftTable],
+    queryKey: ["assets", "column", leftTable, { includeDisabled: false }],
     queryFn: () => api.listAssets({ asset_type: "column", table_ref: leftTable, include_disabled: false }),
     enabled: Boolean(leftTable),
   });
 
   const rightColsQuery = useQuery({
-    queryKey: ["assets", "column", rightTable],
+    queryKey: ["assets", "column", rightTable, { includeDisabled: false }],
     queryFn: () => api.listAssets({ asset_type: "column", table_ref: rightTable, include_disabled: false }),
     enabled: Boolean(rightTable),
   });

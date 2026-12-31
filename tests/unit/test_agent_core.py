@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -15,8 +15,10 @@ from datapilot.agent import (
     ACTIVE_OBJECTS_MANIFEST_PREFIX,
     ROLLING_SUMMARY_PREFIX,
     AgentRunner,
+    DeepPolicy,
     DomainSummary,
     FastPolicy,
+    HarnessPolicy,
     InMemorySessionStore,
     LoopCounters,
     MaterializedDataObject,
@@ -51,7 +53,6 @@ from datapilot.data.guardrails import (
 from datapilot.data.parquet_store import LocalParquetStore
 from datapilot.llm.chat import (
     ChatResponse,
-    ChatStreamChunk,
     LlmError,
     ModelRouter,
     TokenUsage,
@@ -75,7 +76,6 @@ from datapilot.semantic.retriever import (
     RetrievalResult,
     TableDetailView,
     TableExpandResult,
-    VisibilityWhitelist,
 )
 
 TABLE_A = "mysql_main:tianji_bi.ads_daily"
@@ -96,6 +96,8 @@ class _FakeChatClient:
         self._context_window = context_window
         self.received_messages: list[list[ChatMessage]] = []
         self.received_tools: list[list[str]] = []
+        self.received_tool_choices: list[Any] = []
+        self.received_max_tokens: list[int | None] = []
 
     @property
     def model_name(self) -> str:
@@ -110,27 +112,17 @@ class _FakeChatClient:
         messages: Sequence[ChatMessage],
         *,
         tools: Sequence[ToolDefinition] = (),
+        tool_choice: Any = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
         step_hint: int = 0,
     ) -> ChatResponse:
-        del temperature, max_tokens, step_hint
+        del temperature, step_hint
         self.received_messages.append(list(messages))
         self.received_tools.append([t.name for t in tools])
+        self.received_tool_choices.append(tool_choice)
+        self.received_max_tokens.append(max_tokens)
         return self._responses.pop(0)
-
-    async def stream(
-        self,
-        messages: Sequence[ChatMessage],
-        *,
-        tools: Sequence[ToolDefinition] = (),
-        temperature: float | None = None,
-        max_tokens: int | None = None,
-    ) -> AsyncIterator[ChatStreamChunk]:
-        del messages, tools, temperature, max_tokens
-        raise NotImplementedError
-        if False:
-            yield ChatStreamChunk()
 
     async def aclose(self) -> None:
         return None
@@ -301,10 +293,6 @@ class _FakeAgentPorts:
             tables=(tv_a,),
             joins=(),
             rules=(self._rule,),
-            visibility_whitelist=VisibilityWhitelist(
-                allowed_tables=(TABLE_A,),
-                allowed_columns_by_table={TABLE_A: tuple(c.column_name for c in self._cols_a)},
-            ),
         )
 
     async def expand_table(
@@ -336,10 +324,6 @@ class _FakeAgentPorts:
             rules=(),
             direct_joins=(self._join_ab,),
             blocked_assets=(),
-            visibility_whitelist=VisibilityWhitelist(
-                allowed_tables=(TABLE_B,),
-                allowed_columns_by_table={TABLE_B: tuple(c.column_name for c in self._cols_b)},
-            ),
         )
 
     async def find_join_paths(
@@ -1281,6 +1265,7 @@ def test_grounding_markdown_bold_and_sql_compression_regressions() -> None:
 
 
 def test_system_prompt_decouples_tools_and_execution_mode() -> None:
+    from datapilot.agent.budget import build_turn_context_message
     from datapilot.agent.prompts import DomainSummary, build_system_prompt
     from datapilot.llm.chat import ToolDefinition
 
@@ -1289,33 +1274,40 @@ def test_system_prompt_decouples_tools_and_execution_mode() -> None:
         description="自定义探查工具",
         parameters={"type": "object", "properties": {}},
     )
-    fast_prompt = build_system_prompt(
+    sys_prompt = build_system_prompt(
         reference_date=REF_DATE,
         available_domains=[DomainSummary(code="d1", name="测试域")],
         tools=[custom_tool],
-        mode="fast",
     )
-    assert "`custom_probe`" in fast_prompt
-    assert "自定义探查工具" in fast_prompt
-    assert "1~2 条" in fast_prompt
-    # No hardcoded unmounted tool names or overfitted period_no patch
+    assert "`custom_probe`" in sys_prompt
+    assert "自定义探查工具" in sys_prompt
+    # Mode-neutral messages[0]: no fast/deep mode conflict, no hardcoded tool names or period_no
     for forbidden in (
+        "1~2 条",
+        "深度分析模式",
         "retrieve_context",
         "expand_table",
         "find_join_paths",
         "run_warehouse_sql",
         "period_no",
     ):
-        assert forbidden not in fast_prompt
+        assert forbidden not in sys_prompt
 
-    deep_prompt = build_system_prompt(
-        reference_date=REF_DATE,
-        available_domains=[DomainSummary(code="d1", name="测试域")],
-        tools=[custom_tool],
-        mode="deep",
-    )
-    assert "深度分析模式" in deep_prompt
-    assert "1~2 条" not in deep_prompt
+    # Fast vs Deep pacing lives exclusively in trailing turn context (cache-safe)
+    fast_ctx = build_turn_context_message((), mode="fast")
+    assert "1~2 条" in fast_ctx
+    assert "深度分析模式" not in fast_ctx
+
+    deep_ctx = build_turn_context_message((), mode="deep")
+    assert "深度分析模式" in deep_ctx
+    assert "1~2 条" not in deep_ctx
+
+    # Clean HarnessPolicy hierarchy (no FastPolicy alias)
+    assert HarnessPolicy is not FastPolicy
+    assert issubclass(FastPolicy, HarnessPolicy)
+    assert issubclass(DeepPolicy, HarnessPolicy)
+    assert FastPolicy().max_judge_revisions == 0
+    assert DeepPolicy().max_judge_revisions == 1
 
 
 async def test_tiered_grounding_short_dates_small_ints_and_total_tokens_accounting() -> None:
@@ -1600,29 +1592,15 @@ async def test_spec_b_level2_compression_boundaries_and_fail_open() -> None:
         [_text_resp("### 用户核心目标与偏好\n查看投放花费\n### 已产出数据对象引用\nobj_1")]
     )
     reasoner = _FakeChatClient([])
-    obj_meta = DataObjectMeta(
-        obj_id="obj_1",
-        sql="SELECT 1",
-        columns=(
-            ColumnDisplayMeta(
-                key="cost",
-                display_name="花费 (USD)",
-                source_kind="metric",
-                lane="green",
-                additivity="additive",
-            ),
-        ),
-        row_count=2,
-    )
     compressed, summary, did = await maybe_compress_context_level2(
         msgs,
         router=ModelRouter(reasoning=reasoner, fast=fast_ok),
         effective_limit=1000,
         estimated_tokens=850,
-        active_objects=[obj_meta],
     )
     assert did is True
     assert summary is not None and "obj_1" in summary
+    assert fast_ok.received_max_tokens == [None]
     # Prompt Cache invariant: messages[0] MUST remain 100% byte-identical after compression.
     assert compressed[0] == msgs[0]
     assert compressed[1].role == "user" and (compressed[1].content or "").startswith(
@@ -1815,6 +1793,48 @@ async def test_spec_b_multiturn_resume_grounding_draft_cleanup_and_leaf_fallback
     assert res3.executed_sqls[0]["status"] == "blocked"
     assert "duckdb_object_invalidated" in res3.executed_sqls[0]["violation_codes"]
 
+    # Strict access_scope_hash check: historical object with access_scope_hash=None is rejected
+    null_hash_store = InMemorySessionStore()
+    null_hash_obj = DataObjectMeta(
+        obj_id="obj_1",
+        sql="SELECT 1 AS cost",
+        columns=(
+            ColumnDisplayMeta(
+                key="cost",
+                display_name="花费",
+                source_kind="metric",
+                lane="green",
+                value_type="numeric",
+                semantic_role="measure",
+            ),
+        ),
+        row_count=1,
+        access_scope_hash=None,
+    )
+    await null_hash_store.save(
+        SessionState(
+            session_id="sess_null_hash",
+            actor="alice",
+            domain_code="investment_analysis",
+            data_objects=[null_hash_obj],
+            messages=[ChatMessage(role="system", content="sys")],
+        )
+    )
+    c_null_hash = _FakeChatClient([_text_resp("没有可复用的历史对象，请重新查数。")])
+    await AgentRunner(
+        router=ModelRouter(reasoning=c_null_hash),
+        ports=ports,
+        session_store=null_hash_store,
+    ).run(
+        "直接复用上次的 obj_1",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_null_hash",
+        actor="alice",
+    )
+    sent_null_hash = "\n".join(m.content or "" for m in c_null_hash.received_messages[0])
+    assert "`obj_1`" not in sent_null_hash
+
     # Leaf-table fallback & soft-warn rendering:
     cols = (ColumnDisplayMeta(key="v", display_name="数值", source_kind="column", lane="green"),)
     m1 = MaterializedDataObject(
@@ -1875,7 +1895,7 @@ async def test_prompt_cache_tail_migration_and_level2_boundary(tmp_path: Path) -
     )
     scope = AccessScope(rls_filters={"project_id": ("1", "2")})
 
-    # Turn 1 (default enable_visualization=False): no synthetic manifest before user turn
+    # Turn 1 (explicit enable_visualization=False): mode-neutral messages[0], fast pacing in tail
     c1 = _FakeChatClient(
         [
             _tool_resp([("t1", "retrieve_context", {"query": "花费"})]),
@@ -1905,13 +1925,16 @@ async def test_prompt_cache_tail_migration_and_level2_boundary(tmp_path: Path) -
         reference_date=REF_DATE,
         session_id="sess_cache_1",
         actor="alice",
+        enable_visualization=False,
     )
     assert r1.report_blocks == ()
     assert "render_report_block" not in c1.received_tools[0]
     sys_msg_t1 = c1.received_messages[0][0].content
     assert sys_msg_t1 is not None and "render_report_block" not in sys_msg_t1
-    assert not any(
+    assert "1~2 条" not in sys_msg_t1
+    assert any(
         (m.content or "").startswith(ACTIVE_OBJECTS_MANIFEST_PREFIX)
+        and "快速问数模式" in (m.content or "")
         for m in c1.received_messages[0]
     )
 
@@ -1929,6 +1952,7 @@ async def test_prompt_cache_tail_migration_and_level2_boundary(tmp_path: Path) -
         reference_date=REF_DATE,
         session_id="sess_cache_1",
         actor="alice",
+        enable_visualization=False,
     )
     assert c2.received_messages[0][0].content == sys_msg_t1
     t2_msgs = c2.received_messages[0]
@@ -1941,7 +1965,8 @@ async def test_prompt_cache_tail_migration_and_level2_boundary(tmp_path: Path) -
     for prev_m, next_m in zip(t2_msgs, t2_msgs[1:], strict=False):
         assert not (prev_m.role == "user" and next_m.role == "user")
 
-    # Turn 3 (enable_visualization=True): messages[0] STILL byte-identical!
+    # Turn 3 (enable_visualization=True, force_visualization=True for one-click conversion):
+    # messages[0] STILL byte-identical!
     c3 = _FakeChatClient([_text_resp("已为你生成可视化明细表，总花费 $500.00。")])
     r3 = await AgentRunner(router=ModelRouter(reasoning=c3), ports=ports, session_store=store).run(
         "把刚才结果转成可视化报告",
@@ -1950,10 +1975,11 @@ async def test_prompt_cache_tail_migration_and_level2_boundary(tmp_path: Path) -
         session_id="sess_cache_1",
         actor="alice",
         enable_visualization=True,
+        force_visualization=True,
     )
     assert c3.received_messages[0][0].content == sys_msg_t1
     assert "render_report_block" in c3.received_tools[0]
-    # Automatic table fallback reused historical obj_1 without running new SQL!
+    # Explicit one-click conversion falls back to table block reusing historical obj_1!
     assert len(r3.report_blocks) == 1
     assert r3.report_blocks[0]["block_id"] == "blk_fallback_1"
     assert r3.report_blocks[0]["kind"] == "table"
@@ -1961,6 +1987,23 @@ async def test_prompt_cache_tail_migration_and_level2_boundary(tmp_path: Path) -
     detail_t3 = await store.get_session_detail("sess_cache_1", actor="alice")
     assert "obj_1" in detail_t3.turns[2].frozen_objects
     assert detail_t3.turns[2].frozen_objects["obj_1"]["row_count"] == 2
+
+    # Turn 4 (mode="fast", enable_visualization=True, autonomous omission): NO forced fallback!
+    c4 = _FakeChatClient([_text_resp("总花费 $500.00。")])
+    r4 = await AgentRunner(router=ModelRouter(reasoning=c4), ports=ports, session_store=store).run(
+        "只告诉我总花费是多少",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_cache_1",
+        actor="alice",
+        mode="fast",
+        enable_visualization=True,
+    )
+    assert c4.received_messages[0][0].content == sys_msg_t1
+    assert r4.report_blocks == ()
+    detail_t4 = await store.get_session_detail("sess_cache_1", actor="alice")
+    assert detail_t4.turns[3].report_blocks == ()
+    assert detail_t4.turns[3].frozen_objects == {}
 
     # Level-2 compression skips synthetic ACTIVE_OBJECTS_MANIFEST_PREFIX pairs in middle
     # and keeps exact last 2 real user turns.
@@ -2150,11 +2193,12 @@ async def test_visualization_batch_atomic_validation_on_event_and_budget_isolati
         ports=ports,
         session_store=store,
     ).run(
-        "测试硬刹车兜底表",
+        "测试深模式硬刹车兜底表",
         access_scope=scope,
         reference_date=REF_DATE,
         session_id="sess_viz_brake",
         actor="alice",
+        mode="deep",
         enable_visualization=True,
     )
     assert brake_res.brake_triggered == "max_consecutive_invalid_args"
@@ -2181,3 +2225,748 @@ async def test_visualization_batch_atomic_validation_on_event_and_budget_isolati
     assert res_13.brake_triggered is None
     assert res_13.steps == 13
     assert res_13.answer == "第 13 步成功交付。"
+
+
+async def test_deep_mode_ask_user_restart_resume_and_cancel_ask(tmp_path: Path) -> None:
+    """Spec D: deep ask_user pauses -> survives restart -> resumes without re-asking."""
+    from datapilot.core.contracts import AgentEvent
+
+    store = InMemorySessionStore()
+    ports = _FakeAgentPorts(
+        rows_by_sql_substring={
+            "GROUP BY": [
+                {"project_id": "1", "cost": 200.0},
+                {"project_id": "2", "cost": 300.0},
+            ]
+        },
+        parquet_dir=tmp_path / "pq_hitl",
+    )
+    scope = AccessScope(rls_filters={"project_id": ("1", "2")})
+
+    # Fast mode never mounts ask_user
+    fast_c = _FakeChatClient([_text_resp("你好")])
+    await AgentRunner(router=ModelRouter(reasoning=fast_c), ports=ports, session_store=store).run(
+        "你好",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        mode="fast",
+        enable_visualization=True,
+    )
+    assert "ask_user" not in fast_c.received_tools[0]
+    assert "render_report_block" in fast_c.received_tools[0]
+
+    # Deep mode step 1: retrieve_context + ask_user pause
+    c_pause = _FakeChatClient(
+        [
+            _tool_resp([("r1", "retrieve_context", {"query": "花费"})]),
+            _tool_resp(
+                [
+                    (
+                        "ask_1",
+                        "ask_user",
+                        {
+                            "question": "请确认深度分析大纲：",
+                            "outline": ["1. 查各项目花费", "2. 对比贡献占比"],
+                            "options": ["按大纲开始", "排除项目 2"],
+                        },
+                    )
+                ]
+            ),
+        ]
+    )
+    ev_pause: list[AgentEvent] = []
+    res_pause = await AgentRunner(
+        router=ModelRouter(reasoning=c_pause),
+        ports=ports,
+        session_store=store,
+    ).run(
+        "深度分析项目花费结构",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_deep_hitl",
+        actor="alice",
+        mode="deep",
+        enable_visualization=True,
+        on_event=ev_pause.append,
+    )
+    assert "ask_user" in c_pause.received_tools[0]
+    assert res_pause.status == "waiting_user"
+    assert res_pause.pending_ask is not None
+    assert res_pause.pending_ask.tool_call_id == "ask_1"
+    assert [e.kind for e in ev_pause][-1] == "waiting_user"
+
+    # Simulate true backend restart: fresh AgentRunner instance reading the same SessionStore
+    c_resume = _FakeChatClient(
+        [
+            _tool_resp(
+                [
+                    (
+                        "q1",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "GROUP BY project_id"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            _text_resp("项目 1 花费 $200.00，项目 2 花费 $300.00，合计 $500.00。"),
+        ]
+    )
+    c_judge = _FakeChatClient(
+        [
+            _tool_resp(
+                [
+                    (
+                        "j1",
+                        "submit_judge_verdict",
+                        {"verdict": "pass", "summary": "审稿通过", "issues": []},
+                    )
+                ]
+            )
+        ]
+    )
+    res_done = await AgentRunner(
+        router=ModelRouter(reasoning=c_resume, judge=c_judge),
+        ports=ports,
+        session_store=store,
+    ).run(
+        "按大纲开始",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_deep_hitl",
+        actor="alice",
+        mode="deep",
+        enable_visualization=True,
+    )
+    assert res_done.status == "completed"
+    assert res_done.pending_ask is None
+    assert "ask_user" not in c_resume.received_tools[0]
+    # Verify ask_1 received answered tool receipt (NOT interrupted)
+    ask_receipts = [
+        m for m in c_resume.received_messages[0] if m.role == "tool" and m.tool_call_id == "ask_1"
+    ]
+    assert len(ask_receipts) == 1
+    assert "按大纲开始" in (ask_receipts[0].content or "")
+    assert res_done.judge_review is not None
+    assert res_done.judge_review.status == "pass"
+    # Verify judge received the ask_reply and original question in dossier
+    assert "按大纲开始" in (c_judge.received_messages[0][1].content or "")
+
+    # Cancel-ask path: pause a second session, reject bob, cancel as alice, then ask new question
+    c_pause2 = _FakeChatClient(
+        [_tool_resp([("ask_2", "ask_user", {"question": "确认范围？", "options": ["好"]})])]
+    )
+    await AgentRunner(router=ModelRouter(reasoning=c_pause2), ports=ports, session_store=store).run(
+        "深度分析趋势",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_deep_cancel",
+        actor="alice",
+        mode="deep",
+    )
+    runner_cancel = AgentRunner(
+        router=ModelRouter(reasoning=_FakeChatClient([_text_resp("已开启新问题。")])),
+        ports=ports,
+        session_store=store,
+    )
+    with pytest.raises(ForbiddenError):
+        await runner_cancel.cancel_pending_ask("sess_deep_cancel", actor="bob")
+    cancelled_st = await runner_cancel.cancel_pending_ask("sess_deep_cancel", actor="alice")
+    assert cancelled_st.status == "active"
+    assert cancelled_st.pending_ask is None
+    res_after_cancel = await runner_cancel.run(
+        "你好换个问题",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_deep_cancel",
+        actor="alice",
+        mode="fast",
+    )
+    assert res_after_cancel.answer == "已开启新问题。"
+
+
+async def test_deep_mode_self_judge_high_revision_replaces_charts_and_caps_at_one_round(
+    tmp_path: Path,
+) -> None:
+    """Spec D: Self-Judge high finding triggers 1 revision round (<=4 steps) and replaces blocks."""
+    from datapilot.core.contracts import AgentEvent
+
+    store = InMemorySessionStore()
+    ports = _FakeAgentPorts(
+        rows_by_sql_substring={
+            "project_id = '1'": [
+                {"project_id": "1", "cost": 200.0},
+            ],
+            "WHERE stat_date = '2026-12-26'": [
+                {"project_id": "1", "cost": 200.0},
+                {"project_id": "2", "cost": 300.0},
+            ],
+        },
+        parquet_dir=tmp_path / "pq_judge_rev",
+    )
+    scope = AccessScope(rls_filters={"project_id": ("1", "2")})
+
+    reasoning_client = _FakeChatClient(
+        [
+            # Draft pass: retrieve -> SQL (missing status='active') -> chart(obj_1) -> draft text
+            _tool_resp([("r1", "retrieve_context", {"query": "项目花费"})]),
+            _tool_resp(
+                [
+                    (
+                        "q1",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "GROUP BY project_id"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            _tool_resp(
+                [
+                    (
+                        "b1",
+                        "render_report_block",
+                        {
+                            "blocks": [
+                                {
+                                    "block_id": "blk_tbl_1",
+                                    "kind": "table",
+                                    "title": "草稿表(含停用项目)",
+                                    "obj_id": "obj_1",
+                                }
+                            ]
+                        },
+                    )
+                ]
+            ),
+            _text_resp("草稿：总花费 $500.00（项目 1 为 $200.00，项目 2 为 $300.00）。"),
+            # Revision pass (3 steps <= 4): re-query SQL -> replace chart -> revised text
+            _tool_resp(
+                [
+                    (
+                        "q2",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "AND project_id = '1' GROUP BY project_id"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            _tool_resp(
+                [
+                    (
+                        "b2",
+                        "render_report_block",
+                        {
+                            "blocks": [
+                                {
+                                    "block_id": "blk_tbl_1",
+                                    "kind": "table",
+                                    "title": "修正表(仅启用项目)",
+                                    "obj_id": "obj_2",
+                                }
+                            ]
+                        },
+                    )
+                ]
+            ),
+            _text_resp("修正后：仅统计启用项目，项目 1 花费为 $200.00。"),
+        ]
+    )
+    judge_client = _FakeChatClient(
+        [
+            _tool_resp(
+                [
+                    (
+                        "j1",
+                        "submit_judge_verdict",
+                        {
+                            "verdict": "revise",
+                            "summary": "SQL 漏了启用项目过滤",
+                            "issues": [
+                                {
+                                    "category": "formula_mismatch",
+                                    "severity": "high",
+                                    "finding": "obj_1 未过滤 status='active'",
+                                    "suggestion": "补充 WHERE status='active' 重算并更新图表",
+                                }
+                            ],
+                        },
+                    )
+                ]
+            )
+        ]
+    )
+    emitted: list[AgentEvent] = []
+    res = await AgentRunner(
+        router=ModelRouter(reasoning=reasoning_client, judge=judge_client),
+        ports=ports,
+        session_store=store,
+    ).run(
+        "深度分析启用项目花费",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_deep_rev",
+        actor="alice",
+        mode="deep",
+        enable_visualization=True,
+        on_event=emitted.append,
+    )
+    assert res.grounding_passed is True
+    assert "项目 1 花费为 $200.00" in res.answer
+    # Judge called ONLY once (no infinite loop)
+    assert len(judge_client.received_messages) == 1
+    assert res.judge_review is not None
+    assert res.judge_review.revised is True
+    assert res.judge_review.revision_steps == 3
+    # Draft block was REPLACED cleanly by revised block (no stale obj_1 block left!)
+    assert len(res.report_blocks) == 1
+    assert res.report_blocks[0]["title"] == "修正表(仅启用项目)"
+    assert res.report_blocks[0]["obj_id"] == "obj_2"
+    detail = await store.get_session_detail("sess_deep_rev", actor="alice")
+    assert detail.turns[0].judge_review is not None
+    assert detail.turns[0].judge_review.revised is True
+    assert list(detail.turns[0].frozen_objects.keys()) == ["obj_2"]
+    assert "judge_start" in [e.kind for e in emitted]
+    assert "judge_result" in [e.kind for e in emitted]
+    # Verify replace_previous flag on revision report_block event
+    rb_events = [e for e in emitted if e.kind == "report_block"]
+    assert rb_events[-1].data.get("replace_previous") is True
+
+    # Medium-only judge issue attaches caveat_only without triggering revision round
+    c_med_main = _FakeChatClient(
+        [
+            _tool_resp([("r2", "retrieve_context", {"query": "花费"})]),
+            _text_resp("按项目口径查询完成。"),
+        ]
+    )
+    c_med_judge = _FakeChatClient(
+        [
+            _tool_resp(
+                [
+                    (
+                        "jm1",
+                        "submit_judge_verdict",
+                        {
+                            "verdict": "pass",
+                            "summary": "建议补充按周趋势",
+                            "issues": [
+                                {
+                                    "category": "incomplete_scope",
+                                    "severity": "medium",
+                                    "finding": "可进一步按周拆解",
+                                    "suggestion": "后续补充周度对比",
+                                }
+                            ],
+                        },
+                    )
+                ]
+            )
+        ]
+    )
+    res_med = await AgentRunner(
+        router=ModelRouter(reasoning=c_med_main, judge=c_med_judge),
+        ports=ports,
+        session_store=store,
+    ).run(
+        "深度分析项目口径",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_deep_med",
+        actor="alice",
+        mode="deep",
+    )
+    assert res_med.judge_review is not None
+    assert res_med.judge_review.status == "caveat_only"
+    assert res_med.judge_review.revised is False
+    assert res_med.steps == 2
+
+    # Revision hitting 5-step cap preserves pre-revision grounded report safely
+    c_cap_main = _FakeChatClient(
+        [
+            _tool_resp([("rc1", "retrieve_context", {"query": "花费"})]),
+            _text_resp("原经 0-Token 核查的草稿结论。"),
+            *[
+                _tool_resp([(f"rev{i}", "retrieve_context", {"query": f"fix{i}"})])
+                for i in range(5)
+            ],
+        ]
+    )
+    c_cap_judge = _FakeChatClient(
+        [
+            _tool_resp(
+                [
+                    (
+                        "jc1",
+                        "submit_judge_verdict",
+                        {
+                            "verdict": "revise",
+                            "summary": "需要补充核查",
+                            "issues": [
+                                {
+                                    "category": "formula_mismatch",
+                                    "severity": "high",
+                                    "finding": "建议重算",
+                                    "suggestion": "补过滤重算",
+                                }
+                            ],
+                        },
+                    )
+                ]
+            )
+        ]
+    )
+    res_cap = await AgentRunner(
+        router=ModelRouter(reasoning=c_cap_main, judge=c_cap_judge),
+        ports=ports,
+        session_store=store,
+    ).run(
+        "深度分析步数封顶测试",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_deep_cap",
+        actor="alice",
+        mode="deep",
+    )
+    assert res_cap.brake_triggered == "max_steps"
+    assert res_cap.answer == "原经 0-Token 核查的草稿结论。"
+    assert res_cap.judge_review is not None
+    assert res_cap.judge_review.status == "caveat_only"
+    assert res_cap.judge_review.revised is False
+    assert res_cap.judge_review.revision_steps == 5
+
+
+async def test_red_tier_judge_revision_rollbacks_stale_chart_cleanup_and_ask_pruning(
+    tmp_path: Path,
+) -> None:
+    store = InMemorySessionStore()
+    scope = AccessScope(rls_bypass=True)
+    ports = _FakeAgentPorts(
+        rows_by_sql_substring={
+            "project_id = '1'": [{"project_id": "1", "cost": 200.0}],
+            "WHERE stat_date = '2026-12-26'": [{"project_id": "1", "cost": 500.0}],
+        },
+        parquet_dir=tmp_path / "pq_red",
+    )
+
+    def _revise_judge_client() -> _FakeChatClient:
+        return _FakeChatClient(
+            [
+                _tool_resp(
+                    [
+                        (
+                            "jc1",
+                            "submit_judge_verdict",
+                            {
+                                "verdict": "revise",
+                                "summary": "漏加过滤条件",
+                                "issues": [
+                                    {
+                                        "category": "formula_mismatch",
+                                        "severity": "high",
+                                        "finding": "缺少过滤条件",
+                                        "suggestion": "重查并替换图表",
+                                    }
+                                ],
+                            },
+                        )
+                    ]
+                )
+            ]
+        )
+
+    # 1. P0-2: Revision replaces chart then hits max_steps -> rolls back BOTH answer & report_blocks
+    c1_main = _FakeChatClient(
+        [
+            _tool_resp([("rc1", "retrieve_context", {"query": "花费"})]),
+            _tool_resp(
+                [
+                    (
+                        "sql1",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "GROUP BY project_id"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            _tool_resp(
+                [
+                    (
+                        "blk1",
+                        "render_report_block",
+                        {
+                            "blocks": [
+                                {
+                                    "block_id": "blk_old",
+                                    "kind": "table",
+                                    "title": "旧图表(500)",
+                                    "obj_id": "obj_1",
+                                }
+                            ]
+                        },
+                    )
+                ]
+            ),
+            _text_resp("初稿：项目 1 花费 500.00。"),
+            # Revision runs new SQL + replaces chart, then exhausts 5-step cap
+            _tool_resp(
+                [
+                    (
+                        "sql2",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "AND project_id = '1' GROUP BY project_id"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            _tool_resp(
+                [
+                    (
+                        "blk2",
+                        "render_report_block",
+                        {
+                            "blocks": [
+                                {
+                                    "block_id": "blk_new",
+                                    "kind": "table",
+                                    "title": "新图表(200)",
+                                    "obj_id": "obj_2",
+                                }
+                            ]
+                        },
+                    )
+                ]
+            ),
+            *[
+                _tool_resp([(f"pad{i}", "retrieve_context", {"query": f"pad{i}"})])
+                for i in range(3)
+            ],
+        ]
+    )
+    res1 = await AgentRunner(
+        router=ModelRouter(reasoning=c1_main, judge=_revise_judge_client()),
+        ports=ports,
+        session_store=store,
+    ).run(
+        "深度分析项目1花费",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_red_p0_2",
+        actor="alice",
+        mode="deep",
+        enable_visualization=True,
+    )
+    assert res1.answer == "初稿：项目 1 花费 500.00。"
+    assert [b["block_id"] for b in res1.report_blocks] == ["blk_old"]
+    assert res1.report_blocks[0]["obj_id"] == "obj_1"
+    assert res1.judge_review is not None and res1.judge_review.revised is False
+
+    # 2. P1-1: Revision runs new SQL without re-charting -> stale obj_1 cleared, replaced by obj_2
+    ports2 = _FakeAgentPorts(
+        rows_by_sql_substring={
+            "project_id = '1'": [{"project_id": "1", "cost": 200.0}],
+            "WHERE stat_date = '2026-12-26'": [{"project_id": "1", "cost": 500.0}],
+        },
+        parquet_dir=tmp_path / "pq_red2",
+    )
+    c2_main = _FakeChatClient(
+        [
+            _tool_resp([("rc1", "retrieve_context", {"query": "花费"})]),
+            _tool_resp(
+                [
+                    (
+                        "sql1",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "GROUP BY project_id"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            _tool_resp(
+                [
+                    (
+                        "blk1",
+                        "render_report_block",
+                        {
+                            "blocks": [
+                                {
+                                    "block_id": "blk_stale",
+                                    "kind": "table",
+                                    "title": "旧图表(500)",
+                                    "obj_id": "obj_1",
+                                }
+                            ]
+                        },
+                    )
+                ]
+            ),
+            _text_resp("初稿：项目 1 花费 500.00。"),
+            _tool_resp(
+                [
+                    (
+                        "sql2",
+                        "run_warehouse_sql",
+                        {
+                            "domain_code": "investment_analysis",
+                            "sql": (
+                                "SELECT project_id, SUM(cost_micros)/1000000.0 AS cost "
+                                "FROM tianji_bi.ads_daily WHERE stat_date = '2026-12-26' "
+                                "AND project_id = '1' GROUP BY project_id"
+                            ),
+                        },
+                    )
+                ]
+            ),
+            _text_resp("修订稿：项目 1 花费 200.00。"),
+        ]
+    )
+    res2 = await AgentRunner(
+        router=ModelRouter(reasoning=c2_main, judge=_revise_judge_client()),
+        ports=ports2,
+        session_store=store,
+    ).run(
+        "深度分析项目1花费",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_red_p1_1",
+        actor="alice",
+        mode="deep",
+        enable_visualization=True,
+    )
+    assert "200.00" in res2.answer
+    assert res2.judge_review is not None and res2.judge_review.revised is True
+    assert all(b["block_id"] != "blk_stale" for b in res2.report_blocks)
+    assert len(res2.report_blocks) == 1 and res2.report_blocks[0]["obj_id"] == "obj_2"
+
+    # 3. P1-2: Revision fails 0-Token hard_block -> rolls back to pre-revision answer & blocks
+    ports3 = _FakeAgentPorts(
+        rows_by_sql_substring={},
+        parquet_dir=tmp_path / "pq_red3",
+    )
+    c3_main = _FakeChatClient(
+        [
+            _tool_resp([("rc1", "retrieve_context", {"query": "花费"})]),
+            _text_resp("初稿：当前仅依据语义规则说明口径，无未核验数值。"),
+            # Two fabricated currency KPIs without SQL -> 0-Token hard_block
+            _text_resp("修订稿1：项目总花费 $55,621.74。"),
+            _text_resp("修订稿2：项目总花费 $55,621.74。"),
+        ]
+    )
+    res3 = await AgentRunner(
+        router=ModelRouter(reasoning=c3_main, judge=_revise_judge_client()),
+        ports=ports3,
+        session_store=store,
+    ).run(
+        "深度分析项目1花费",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_red_p1_2",
+        actor="alice",
+        mode="deep",
+    )
+    assert res3.answer == "初稿：当前仅依据语义规则说明口径，无未核验数值。"
+    assert res3.grounding_fallback_used is False
+    assert res3.judge_review is not None
+    assert res3.judge_review.revised is False
+    assert res3.judge_review.status == "caveat_only"
+
+    # 3b. P1-2: Revision returning empty text also rolls back cleanly
+    c3b_main = _FakeChatClient(
+        [
+            _tool_resp([("rc1", "retrieve_context", {"query": "花费"})]),
+            _text_resp("初稿：语义规则核验结论。"),
+            _text_resp("   "),
+        ]
+    )
+    res3b = await AgentRunner(
+        router=ModelRouter(reasoning=c3b_main, judge=_revise_judge_client()),
+        ports=ports3,
+        session_store=store,
+    ).run(
+        "深度分析项目1花费",
+        access_scope=scope,
+        reference_date=REF_DATE,
+        session_id="sess_red_p1_2b",
+        actor="alice",
+        mode="deep",
+    )
+    assert res3b.answer == "初稿：语义规则核验结论。"
+    assert res3b.judge_review is not None
+    assert res3b.judge_review.revised is False
+    assert res3b.judge_review.status == "caveat_only"
+
+    # 4. P2-1: Level-1 pruning protects long ask_user user-confirmation receipts
+    long_reply = json.dumps(
+        {"status": "answered", "user_reply": "重点排查" * 100}, ensure_ascii=False
+    )
+    msgs_prune = [
+        ChatMessage(role="system", content="sys"),
+        ChatMessage(role="user", content="Q1"),
+        ChatMessage(
+            role="assistant",
+            tool_calls=(ChatToolCall(id="ask1", name="ask_user", arguments="{}"),),
+        ),
+        ChatMessage(role="tool", name="ask_user", tool_call_id="ask1", content=long_reply),
+        ChatMessage(
+            role="assistant",
+            tool_calls=(ChatToolCall(id="sql_old", name="run_warehouse_sql", arguments="{}"),),
+        ),
+        ChatMessage(
+            role="tool",
+            name="run_warehouse_sql",
+            tool_call_id="sql_old",
+            content='{"rows":[' + ("1," * 300) + "1]}",
+        ),
+        ChatMessage(
+            role="assistant",
+            tool_calls=(ChatToolCall(id="sql_new", name="run_warehouse_sql", arguments="{}"),),
+        ),
+        ChatMessage(
+            role="tool",
+            name="run_warehouse_sql",
+            tool_call_id="sql_new",
+            content='{"rows":[{"cost":100}]}',
+        ),
+        ChatMessage(role="assistant", content="done"),
+    ]
+    pruned_msgs, did_prune = prune_old_tool_outputs(
+        msgs_prune,
+        effective_limit=100,
+        estimated_tokens=90,
+    )
+    assert did_prune is True
+    assert pruned_msgs[3].content == long_reply
+    assert (pruned_msgs[5].content or "").startswith("[已折叠:")

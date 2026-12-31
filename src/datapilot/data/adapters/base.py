@@ -16,6 +16,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+from datapilot.data.guardrails._gate_readonly import (
+    _DANGEROUS_FUNCTIONS,
+    _FORBIDDEN_AST_NODES,
+    _is_dash_comment_start,
+    has_executable_comment_or_hint,
+)
+
 WarehouseEngine = Literal["doris", "mysql"]
 KeyModel = Literal["UNIQUE_KEY", "AGGREGATE_KEY", "DUPLICATE_KEY", "PRIMARY_KEY", "NONE"]
 ConnectionFactory = Callable[..., Any]
@@ -25,37 +32,6 @@ _T = TypeVar("_T")
 _WORKLOAD_GROUP_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _FORBIDDEN_IDENT_CHARS = frozenset(".`;'\"\\()\x00")
 _ALLOWED_VIEW_ROOTS = (exp.Select, exp.Union, exp.Subquery)
-_FORBIDDEN_VIEW_NODES = (
-    exp.Alter,
-    exp.Command,
-    exp.Create,
-    exp.Delete,
-    exp.Describe,
-    exp.Drop,
-    exp.Hint,
-    exp.Insert,
-    exp.Into,
-    exp.Lock,
-    exp.Merge,
-    exp.Show,
-    exp.TruncateTable,
-    exp.Update,
-)
-_DANGEROUS_VIEW_FUNCS = frozenset(
-    {
-        "benchmark",
-        "get_lock",
-        "is_free_lock",
-        "is_used_lock",
-        "load_file",
-        "pg_read_file",
-        "pg_sleep",
-        "release_lock",
-        "sleep",
-        "sys_eval",
-        "sys_exec",
-    }
-)
 
 
 class DatasourceOptions(BaseModel):
@@ -216,59 +192,6 @@ def validate_table_filter(
     return tuple(clean_tables), tuple(clean_prefixes)
 
 
-def _is_dash_comment_start(sql: str, index: int, *, require_space: bool = True) -> bool:
-    """Return True if '--' at index starts a line comment under MySQL or ANSI rules."""
-    n = len(sql)
-    if index + 1 >= n or sql[index] != "-" or sql[index + 1] != "-":
-        return False
-    if not require_space or index + 2 >= n:
-        return True
-    nxt = sql[index + 2]
-    return nxt.isspace() or ord(nxt) < 0x20
-
-
-def _scan_executable_comment_or_hint(sql: str, *, require_dash_space: bool) -> bool:
-    i = 0
-    n = len(sql)
-    quote: str | None = None
-    while i < n:
-        ch = sql[i]
-        if quote is not None:
-            if quote in ("'", '"') and ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == quote:
-                if i + 1 < n and sql[i + 1] == quote:
-                    i += 2
-                    continue
-                quote = None
-            i += 1
-            continue
-        if ch in ("'", '"', "`"):
-            quote = ch
-            i += 1
-            continue
-        if ch == "#" or _is_dash_comment_start(sql, i, require_space=require_dash_space):
-            newline = sql.find("\n", i + 1)
-            i = n if newline == -1 else newline + 1
-            continue
-        if ch == "/" and i + 2 < n and sql[i + 1] == "*" and sql[i + 2] in ("!", "+"):
-            return True
-        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
-            end = sql.find("*/", i + 2)
-            i = n if end == -1 else end + 2
-            continue
-        i += 1
-    return False
-
-
-def has_executable_comment_or_hint(sql: str) -> bool:
-    """Detect MySQL/Doris executable comments ('/*!') or hints ('/*+') under dual '--' rules."""
-    return _scan_executable_comment_or_hint(
-        sql, require_dash_space=True
-    ) or _scan_executable_comment_or_hint(sql, require_dash_space=False)
-
-
 def _normalize_percent_s_to_qmark(sql: str) -> str:
     """Replace unquoted PyMySQL '%s' placeholders with '?' for sqlglot parsing."""
     out: list[str] = []
@@ -296,7 +219,7 @@ def _normalize_percent_s_to_qmark(sql: str) -> str:
             out.append(ch)
             i += 1
             continue
-        if ch == "#" or _is_dash_comment_start(sql, i):
+        if ch == "#" or _is_dash_comment_start(sql, i, require_space=True):
             newline = sql.find("\n", i)
             end = n if newline == -1 else newline + 1
             out.append(sql[i:end])
@@ -402,8 +325,10 @@ def validate_readonly_view_sql(
         raise ValueError("view_sql 必须为单条只读 SELECT 查询")
     root = statements[0]
     for node in root.walk():
-        if isinstance(node, _FORBIDDEN_VIEW_NODES):
+        if isinstance(node, _FORBIDDEN_AST_NODES):
             raise ValueError(f"view_sql 包含禁止语法: {type(node).__name__}")
+        if isinstance(node, exp.With) and node.args.get("recursive"):
+            raise ValueError("view_sql 禁止 WITH RECURSIVE 递归查询")
         if not allow_placeholders and isinstance(node, exp.Placeholder):
             raise ValueError("view_sql 禁止包含参数占位符")
         if isinstance(node, exp.Table):
@@ -411,9 +336,9 @@ def validate_readonly_view_sql(
                 raise ValueError(f"view_sql 禁止表值函数: {node.this.sql_name()}")
             if forbid_external_catalog and node.catalog and node.catalog.casefold() != "internal":
                 raise ValueError(f"Doris 禁止访问外部联邦 Catalog: {node.catalog}")
-        if isinstance(node, exp.Anonymous) and node.name.casefold() in _DANGEROUS_VIEW_FUNCS:
+        if isinstance(node, exp.Anonymous) and node.name.casefold() in _DANGEROUS_FUNCTIONS:
             raise ValueError(f"view_sql 禁止危险函数: {node.name}")
-        if isinstance(node, exp.Func) and node.sql_name().casefold() in _DANGEROUS_VIEW_FUNCS:
+        if isinstance(node, exp.Func) and node.sql_name().casefold() in _DANGEROUS_FUNCTIONS:
             raise ValueError(f"view_sql 禁止危险函数: {node.sql_name()}")
     return root.sql(dialect=dialect, comments=False)
 

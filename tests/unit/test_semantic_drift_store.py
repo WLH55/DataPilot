@@ -565,20 +565,14 @@ async def test_three_in_one_drift_patrol_recheck_sync_and_publish_rollback_resol
     assert p_widen.opened_issues == ()
     assert await wh_store.list_drift_issues(domain_code="realtime") == []
 
-    # 2) Drop cost_micros -> online 1054 instant recheck flags ad_spend, roas, daily_spend ONLY!
+    # 2) Drop cost_micros -> patrol flags ad_spend, roas, daily_spend ONLY!
     live_schemas[0] = _make_ads_schema(
         clicks_type=("bigint", "bigint(20)"),
         include_cost=False,
         country_type=("varchar", "varchar(255)"),
     )
-    # Non-drift error (1317 timeout) does nothing.
-    no_op = await wh_store.recheck_table_on_error(ads_ref, error_code=1317, error_message="timeout")
-    assert no_op.checked_tables == 0
-
-    recheck = await wh_store.recheck_table_on_error(
-        ads_ref, error_code=1054, error_message="Unknown column 'cost_micros'"
-    )
-    assert recheck.checked_tables == 1
+    patrol_drop = await wh_store.patrol_schema_drift(datasource_code="doris_main")
+    assert patrol_drop.checked_tables == 1
     active_issues = await wh_store.list_drift_issues(domain_code="realtime")
     assert {(i.asset_type, i.asset_key, i.drift_kind) for i in active_issues} == {
         (AssetType.METRIC, "realtime|ad_spend", "column_dropped"),
@@ -699,8 +693,8 @@ async def test_three_in_one_drift_patrol_recheck_sync_and_publish_rollback_resol
         i.column_name == "revenue" and i.drift_kind == "column_type_changed" for i in rev_issues
     )
 
-    same_recheck = await wh_store.recheck_table_on_error(ads_ref, error_code=1054)
-    assert same_recheck.changed_tables == ()
+    same_patrol = await wh_store.patrol_schema_drift(datasource_code="doris_main")
+    assert same_patrol.changed_tables == ()
 
     live_schemas[0] = _make_ads_schema(
         clicks_type=("bigint", "bigint(20)"),
@@ -810,7 +804,6 @@ async def test_mixed_case_column_dedup_and_domain_global_join_isolation(
     state["drop_cost"] = True
     state["drop_project_id"] = True
     await wh_store.patrol_schema_drift(datasource_code="doris_main")
-    await wh_store.recheck_table_on_error(p_ref, error_code=1054)
     await store.rollback("realtime", 1, actor="alice")
 
     rt_issues = await wh_store.list_drift_issues(domain_code="realtime")

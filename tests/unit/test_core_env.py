@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from pydantic import ValidationError
@@ -11,7 +14,6 @@ from datapilot.api.settings import ApiSettings
 from datapilot.core.env import (
     APP_ENV_VAR,
     ENV_FILE_OVERRIDE_VAR,
-    apply_env_defaults,
     load_env_mapping,
     normalize_app_env,
     parse_dotenv_file,
@@ -19,6 +21,7 @@ from datapilot.core.env import (
 )
 from datapilot.core.errors import ConfigurationError
 from datapilot.core.security import SECRET_KEYS_ENV, PasswordCipher, generate_fernet_key
+from datapilot.db.tables import metadata
 
 
 def test_parse_dotenv_file_handles_bom_export_quotes_and_comments(tmp_path: Path) -> None:
@@ -156,18 +159,66 @@ def test_api_settings_dynamic_env_switching_and_prod_anonymous_guard(
         ApiSettings(env="prod", dev_allow_anonymous=True)
 
 
-def test_apply_env_defaults_and_password_cipher_from_explicit_env(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_password_cipher_from_explicit_env() -> None:
     key = generate_fernet_key()
     cipher = PasswordCipher.from_env(env={SECRET_KEYS_ENV: key})
     token = cipher.encrypt("db-pass")
     assert cipher.decrypt(token) == "db-pass"
 
-    (tmp_path / ".env").write_text("DATAPILOT_SAMPLE_DEFAULT=from_file\n", encoding="utf-8")
-    monkeypatch.delenv("DATAPILOT_SAMPLE_DEFAULT", raising=False)
-    monkeypatch.delenv(ENV_FILE_OVERRIDE_VAR, raising=False)
-    merged = apply_env_defaults(base_dir=tmp_path)
-    assert merged["DATAPILOT_SAMPLE_DEFAULT"] == "from_file"
-    monkeypatch.delenv("DATAPILOT_SAMPLE_DEFAULT", raising=False)
+
+def _load_conftest_module() -> ModuleType:
+    conftest_path = Path(__file__).resolve().parents[1] / "conftest.py"
+    spec = importlib.util.spec_from_file_location("datapilot_tests_conftest", conftest_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_conftest_test_db_env_loading_guard_and_dynamic_truncate(tmp_path: Path) -> None:
+    conftest = _load_conftest_module()
+
+    # 1. Auto-resolves .env.test and ignores .env.local in test mode.
+    (tmp_path / ".env").write_text(
+        "DATAPILOT_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/base_test\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env.local").write_text(
+        "DATAPILOT_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/local_override_test\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env.test").write_text(
+        "DATAPILOT_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/datapilot_test\n",
+        encoding="utf-8",
+    )
+    resolved = conftest.resolve_test_db_url_from_env(repo_root=tmp_path, environ={})
+    assert resolved == "postgresql://postgres@127.0.0.1:5432/datapilot_test"
+
+    # Process env overrides dotenv files.
+    overridden = conftest.resolve_test_db_url_from_env(
+        repo_root=tmp_path,
+        environ={"DATAPILOT_TEST_DATABASE_URL": "postgresql://postgres@127.0.0.1:5432/ci_test"},
+    )
+    assert overridden == "postgresql://postgres@127.0.0.1:5432/ci_test"
+
+    # 2. Fail-closed DB-name guard rejects non-test databases before Alembic/TRUNCATE.
+    assert (
+        conftest.validate_test_db_url("postgresql://postgres@127.0.0.1:5432/datapilot_test")
+        == "postgresql+psycopg://postgres@127.0.0.1:5432/datapilot_test"
+    )
+    assert (
+        conftest.validate_test_db_url("postgresql+psycopg://postgres@127.0.0.1:5432/MyTestDB")
+        == "postgresql+psycopg://postgres@127.0.0.1:5432/MyTestDB"
+    )
+    with pytest.raises(ValueError, match="must contain 'test'"):
+        conftest.validate_test_db_url("postgresql+psycopg://postgres@127.0.0.1:5432/datapilot")
+    with pytest.raises(ValueError, match="must contain 'test'"):
+        conftest.validate_test_db_url("postgresql+psycopg://postgres@127.0.0.1:5432/prod")
+
+    # 3. Dynamic TRUNCATE SQL covers every table defined in SQLAlchemy metadata.
+    truncate_sql = conftest.build_truncate_tables_sql()
+    assert truncate_sql.startswith("TRUNCATE ")
+    assert truncate_sql.endswith(" RESTART IDENTITY CASCADE")
+    for table_name in metadata.tables:
+        assert f'"{table_name}"' in truncate_sql

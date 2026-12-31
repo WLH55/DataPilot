@@ -1,6 +1,6 @@
 # DataPilot Agent 问数与分析层总体设计定稿与核心 Q&A
 
-> **文档定位**：承接 [06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md)、[08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md)、[10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md) 与多轮第一性原理架构对齐（`/opsx-explore grill-me`），完整沉淀 DataPilot **Agent 问数与分析层（Layer 3）与实库评测执行器（Layer 5）的 4 阶段总体设计、8 项核心架构拍板（D1–D8）、核心设计 Q&A（Q1–Q30）及分步 OpenSpec 实施路线图**。  
+> **文档定位**：承接 [06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md)、[08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md)、[10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md) 与多轮第一性原理架构对齐（`/opsx-explore grill-me`），完整沉淀 DataPilot **Agent 问数与分析层（Layer 3）与实库评测执行器（Layer 5）的 4 阶段总体设计、8 项核心架构拍板（D1–D8）、核心设计 Q&A（Q1–Q37）及分步 OpenSpec 实施路线图**。  
 > **状态**：总体设计定稿（D1–D8 已全部达成共识，后续按 **Spec A -> Spec D** 递增实施；涉及数据库/代码语法的补充问答见 [11-dev-engineering-qa.md](./11-dev-engineering-qa.md)）。  
 > **关联文档**：[06-datapilot-architecture-design.md](./06-datapilot-architecture-design.md) · [08-datapilot-project-structure-and-tech-stack.md](./08-datapilot-project-structure-and-tech-stack.md) · [10-semantic-layer-design-draft-and-qa.md](./10-semantic-layer-design-draft-and-qa.md) · [11-dev-engineering-qa.md](./11-dev-engineering-qa.md)
 
@@ -28,7 +28,7 @@
 
 | 编号 | 决策主题 | 已拍板结论 |
 | :---: | :--- | :--- |
-| **D1** | **总节奏与分期** | 拆 4 个递增 Spec 顺序落地：**Spec A**（Fast Path 最小问数闭环 + 44 题评测器）-> **Spec B**（Parquet 外置 + 瞬时 `:memory:` DuckDB + PG 多轮与血缘）-> **Spec C**（纯数据 `ChartSpec`/`ReportBlock` + Layer 1 物理列类型透传与国际标准单位 + 按需展开 Web 问数工作台、SSE 步骤流式、全量报告定格与 0ms 切图；`skills/` 暂缓待真实复用场景）-> **Spec D**（`DeepPolicy` 深度报告 + HITL 大纲确认 + 独立 `Self-Judge` + 可插拔 `IntentRouter`/Jev + 问数审计与反馈回流） |
+| **D1** | **总节奏与分期** | 拆 4 个递增 Spec 顺序落地：**Spec A**（Fast Path 最小问数闭环 + 44 题评测器）-> **Spec B**（Parquet 外置 + 瞬时 `:memory:` DuckDB + PG 多轮与血缘）-> **Spec C**（纯数据 `ChartSpec`/`ReportBlock` + Layer 1 物理列类型透传与国际标准单位 + 按需展开 Web 问数工作台、SSE 步骤流式、全量报告定格与 0ms 切图；`skills/` 暂缓）-> **Spec D**（极简 3 核心：`DeepPolicy` 25 步深度模式 + `ask_user`/`waiting_user` 长时暂停恢复 + 独立干净卷宗 `Self-Judge`，同时前端简化为 `[极速问数\|深度分析]` + AI 自主画图；偏好记忆、业务事件日历、独立审计表、点踩回流、自动意图分流器与 L3 自动评测均延后按需单立项） |
 | **D2** | **编排内核** | 全程**极简自研异步循环**（不引入 LangGraph），透明 PG 状态表承载多轮与长时暂停恢复，内置 `reconcile_dangling_tool_calls()` 悬挂工具 `interrupted` 归一防 HTTP 400 |
 | **D3** | **对话模型网关** | 统一 OpenAI 兼容薄网关（复用 `AsyncOpenAI`）+ 环境变量驱动 `ModelRouter`；日常只需配一套主模型（默认承担 `reasoning`），未单配 `FAST` / `JUDGE` 时自动回落主模型；内置 429/5xx 指数退避重试、Key 脱敏与厂商小差异清洗 |
 | **D4** | **检索与工具箱** | **纯工具驱动 Agentic RAG**（主大脑自主决定检索时机与搜索词）；Spec A 首批 4 个只读原子工具（`retrieve_context` / `expand_table` / `find_join_paths` / `run_warehouse_sql`），视野白名单（`GuardrailContext`）增量合并；Spec D 预留可插拔 `IntentRouter` 接口（可零改动挂接 Jev 等决策模型） |
@@ -63,7 +63,7 @@ User Query (或用户回复恢复会话)
 |        |         +-- 失败 (二次) -> 确定性降级 (无结果拒答 / 有结果吐精确表)    |
 |        +-- 输出 tool_calls:                                                  |
 |              |-- (Spec D) 含 ask_user / 待确认大纲:                            |
-|              |     --> 存 status="waiting_user" 与 pending_tool_call_id，暂停  |
+|              |     --> 存 status="waiting_user" 与 pending_ask，暂停             |
 |              +-- 其余工具:                                                    |
 |                    --> 发出 tool_start -> 执行工具 -> 截断至 40行/8K字符        |
 |                    --> 发出 tool_result -> 追加 role="tool" 回执 -> 下一轮     |
@@ -78,7 +78,7 @@ User Query (或用户回复恢复会话)
 **崩溃恢复与长时人工暂停**：
 
 - **悬挂工具归一（`reconcile_dangling_tool_calls()`）**：每次恢复会话、准备调用模型前，若发现历史 `assistant` 消息的 `tool_calls` 中有某个 `tool_call_id` 缺少配对的 `role="tool"` 回执，自动补插一条 `status="interrupted"` 的合成工具回执（说明“上次执行因服务中断未完成，未产出数据，请按需重试”），既闭合 API 强校验防止 HTTP 400 锁死会话，又保留同批已成功工具的成果。
-- **长时人工暂停恢复（Spec D 启用）**：调用 `ask_user` 或需要大纲确认时，把当前 `messages`、已产出的 `DataObjectMeta` 与 `pending_tool_call_id` 连同 `status="waiting_user"` 写入 PG 业务表并立即结束请求；无论间隔 3 分钟还是 3 天、期间服务重启多少次，用户回复后将回答作为该 `tool_call_id` 的回执拼回即可继续跑循环。
+- **长时人工暂停恢复（Spec D 启用）**：调用 `ask_user` 或需要大纲确认时，把当前 `messages`、已产出的 `DataObjectMeta` 与 `pending_ask`（含 `tool_call_id`）连同 `status="waiting_user"` 写入 PG 业务表并立即结束请求；无论间隔 3 分钟还是 3 天、期间服务重启多少次，用户回复后将回答作为该 `tool_call_id` 的回执拼回即可继续跑循环。
 
 ### 2.2 统一 OpenAI 兼容薄模型网关（`llm/`）
 
@@ -91,7 +91,7 @@ User Query (或用户回复恢复会话)
   1. **有限指数退避重试**：对 HTTP `429` / `5xx` / 临时网络超时做有限次数退避重试，避免瞬时抖动打断评测或问数。
   2. **异常脱敏**：所有报错信息自动将 API Key（含 URL 编码形态）替换为 `***`，严禁泄漏密钥。
   3. **跨厂商小差异清洗**：容错处理部分 OpenAI 兼容接口省略 `tool_call.id`、返回空参数字符串或附带思考链字段（如 `reasoning_content`）的情况；真实透传 `usage.prompt_tokens` / `usage.completion_tokens`。
-- **统一接口**：提供 `complete()`（Spec A 即用）并预留 `stream()`（Spec C 对接 SSE 流式输出）；离线单元测试直接注入 Fake 客户端实现零网络毫秒级验证。未来若需统一多项目配额，仅需将 `BASE_URL` 指向 `LiteLLM Proxy` 即可零代码切换。
+- **统一接口**：提供 `complete()` 与 `aclose()`（步骤级 SSE 通过 `AgentEvent` 推送）；离线单元测试直接注入 Fake 客户端实现零网络毫秒级验证。未来若需统一多项目配额，仅需将 `BASE_URL` 指向 `LiteLLM Proxy` 即可零代码切换。
 
 ### 2.3 原子工具 4 阶段渐进解锁地图与增量视野白名单
 
@@ -286,11 +286,11 @@ uv run python -m datapilot.evals run --split heldout_golden
 | **Spec A（第一刀）** | Fast Path 最小问数闭环 + 44 题实库跑分器 | • `core/`：`DataObjectMeta`、`AgentEvent`、`SessionStore` 协议<br>• `llm/`：OpenAI 兼容对话客户端 + `ModelRouter`<br>• `data/guardrails/`：`ColumnDisplayMeta.additivity` 4 层透传<br>• `agent/`：极简异步循环、`reconcile_dangling_tool_calls()`、5 类硬刹车、~60% 旧工具输出折叠、首批 4 工具、0-Token `answer_numbers`<br>• 入口：`uv run datapilot ask` + 薄同步 API `POST /api/v1/agent/ask`<br>• `evals/`：CLI 评测器 + `pytest -m eval` + `.eval_runs/` 账本与 5% 门禁 | `verify.py` 全绿；44 题评测跑出真实基线；L2/Retrieval/0-Token 100%；`dev_tuning >= 85%~90%`、`heldout_golden >= 80%` |
 | **Spec B** | Parquet 外置 + 瞬时 DuckDB + 多轮血缘 | • 数仓拉数可配上限（默认 `10,000` 行）+ 顶层 AST `LIMIT+1` 截断探测 + 懒格式化前 40 行预览<br>• Gate 2.1 反 `SELECT NULL`/纯常量拦截 + Gate 3 无 `GROUP BY` 纯聚合空结果（全 `NULL`/`COUNT=0`）离线字典提示<br>• 可插拔 `ParquetStore`（本地不可变 Zstd Parquet + 原子 `.tmp` 落盘 + 路径防穿越 + 24h TTL / 自然日 / 水位线直接失效清理）<br>• 瞬时 `:memory:` DuckDB 沙箱（`run_duckdb_sql`）+ 4 道专属护栏 + `columns` 三层血缘继承（含第 2 层别名防绿标洗白）<br>• PG 3 表 `SessionStore`（`rev_0006`，乐观锁 + `actor` 归属 + `AccessScope` 指纹 + 历史 Parquet 按需懒加载）+ ~80% 第 2 级 `Fast` 滚动总结压缩 + 只读会话查询接口 `GET /api/v1/agent/sessions/{session_id}` | 跨源/双事实表 DuckDB 二次计算全通；多轮追问免重查数仓复用上游 Parquet；`dev_tuning` 24 题回归 `broke == 0` |
 | **Spec C** | 可视化报告契约 + Web 问数工作台（SSE & 0ms 切图） | • 纯数据 `ChartSpec` / `ReportBlock`（零 JS、KPI 强制绑定 `obj_id+column_key`、批量原子 `render_report_block` + 开开关未出块兜底表格）<br>• Layer 1 物理列 SQL 类型透传至发布包与 `GuardrailContext` + 全链路英文国际标准单位码统一 + 10 种常规图型图表资格矩阵与 0ms 秒切<br>• 前端默认关闭的显式「生成可视化报告」开关（按需展开右侧画布，不强行画图）+ 产出报告块的轮次按 `obj_id` 去重全量定格存 PG + 左侧 `[全部对话 \| 历史报告]` 双 Tab<br>• `POST /api/v1/agent/ask/stream`（FastAPI 原生步骤/工具/报告块 SSE + 正文过 0-Token 后一次交付）、分页取数 `/objects/{obj_id}/rows`（含 `410`）与会话/历史报告管理接口<br>• 动态活跃 `DataObject` 清单从 `messages[0]` 迁至尾部轮次消息（更新 `_is_real_user_turn()`）保 Prompt Cache<br>• `/` 默认进 `/workbench`（顶部切治理台 6 页）、折叠 Pre-SSO 权限/基准日期条、`vitest` 单测接入 `verify.py`/CI<br>• *（遵循最小代码原则，`skills/` 技能库与 `load_skill` 暂缓，待真实复用场景出现时按需补齐）* | 零 JS formatter/XSS 风险；不可加列自动禁切饼图/堆叠图；切图零 LLM 往返；历史报告永久完整定格；44 题 `dev_tuning` 零退化；`verify.py`（含 `vitest`）全绿 |
-| **Spec D** | 深度分析报告 + HITL + 审计进化闭环 | • `DeepPolicy`（25 步）+ `ask_user` / `propose_memory` 工具 + `waiting_user` 长时暂停恢复<br>• 独立上下文 `Self-Judge`（异构裁判可配）<br>• 可插拔 `IntentRouter` 接口（支持挂接 Jev）<br>• PG 问数审计表 + 业务事件日历 + L3 报告评测 + 点踩一键回流提案箱 | 长时重启恢复可用；深度归因标注待核实线索；点踩用例可脱敏入评测集 |
+| **Spec D** | 深度分析报告 + HITL 长时暂停 + 独立卷宗裁判（极简 3 核心） | • `DeepPolicy`（`max_steps=25`、`max_sql_retries=5`）+ 同会话尾部 `turn_context` 动态模式指令保 `messages[0]` Prompt Cache<br>• `ask_user` 工具（仅深度模式挂载，AI 自主按需触发、单轮最多问 1 次）+ `rev_0008` `agent_sessions.pending_ask` 长时暂停恢复与「取消本次分析」接口<br>• 独立干净卷宗 `Self-Judge`（`llm/chat.py` 补 `tool_choice` 走 Function Calling `submit_judge_verdict`，不传小 `max_tokens` 防思考模型截断、卷宗 3 按「图表引用对象 → 上游父对象 → 最新倒序」防尾截断，网关 3 次网络重试 + 1 次格式重试；`high` 硬错打回主大脑返工 1 轮≤5 步可重跑 SQL/换图/改字，`medium` 挂报告底部提示，故障降级保留报告并明示；结果落 `agent_turns.judge_review` 永久保留）<br>• 工作台前端删去「生成可视化报告」勾选框，改为 `[极速问数 \| 深度分析]` 二选一 + AI 自主决定是否调画图工具（极速不调不强弹右栏，44 题评测显式关闭画图锁死零回归）<br>• *（遵循最小代码原则，偏好记忆、业务事件日历、独立审计表、点踩回流、自动 `IntentRouter` 与 L3 自动评测框架均延后按需立项）* | `verify.py`（含 `vitest`）全绿；`dev_tuning` 24 题回归无退化；浏览器端到端走查通过（含真重启后端后 `waiting_user` 原位续跑与 `Self-Judge` 正式审稿/提示展示） |
 
 ---
 
-## 七、核心设计 Q&A（问答记录，Q1–Q30）
+## 七、核心设计 Q&A（问答记录，Q1–Q37）
 
 > 本节按设计讨论脉络记录关键问答，**只用大白话讲清“为什么这么选、放弃了什么、边界在哪里”**；机制细节以正文为准。
 
@@ -303,7 +303,7 @@ uv run python -m datapilot.evals run --split heldout_golden
 ### Q2：“多步骤固定流程 + 长时人工暂停恢复 + 可视化状态机”具体指什么？手写循环不能做到长时暂停恢复吗？
 
 - **举例（合同风控审批流）**：`① 抽条款 -> ② 并行查法务库/财务库 -> ③ 金额 > 10 万等法务总监 3 天后人工审批 -> ④ 驳回打回 ①，通过则 ⑤ 归档`。服务这 3 天里可能重启多次，总监点同意后要从 ③ 接着跑，不重跑 ①②。这就是多步骤固定流程 + 长时暂停恢复；把这些节点画成可查看每步快照的流程图就是可视化状态机。
-- **手写循环 100% 也能做长时暂停恢复**：在单主大脑循环里只需 3 步——AI 调 `ask_user` 时把 `messages`、已产出 `DataObject`、`pending_tool_call_id` 和 `status="waiting_user"` 存进 PG 并结束请求；放 3 天重启多少次都不丢；用户回复后把回答作为对应 `tool_call_id` 的回执接在后面继续跑 `while` 循环。只有在“十几节点 + 多并行分支汇合”时，框架托管图状态才真正更省事。
+- **手写循环 100% 也能做长时暂停恢复**：在单主大脑循环里只需 3 步——AI 调 `ask_user` 时把 `messages`、已产出 `DataObject`、`pending_ask`（含 `tool_call_id`）和 `status="waiting_user"` 存进 PG 并结束请求；放 3 天重启多少次都不丢；用户回复后把回答作为对应 `tool_call_id` 的回执接在后面继续跑 `while` 循环。只有在“十几节点 + 多并行分支汇合”时，框架托管图状态才真正更省事。
 
 ### Q3：上下文超过 60% 就做全量总结会不会太早？业界一线怎么做的？
 
@@ -494,7 +494,7 @@ uv run python -m datapilot.evals run --split heldout_golden
   - `obj_id` 接续历史最大序号递增（杜绝第 2 轮撞名 `obj_1`）；0-Token 自纠成功后从 `working_messages` 摘掉失败初稿与纠错提示；第 2 轮不查新 SQL 直接解释历史表时，0-Token 数字池自动按需懒加载本会话仍有效的历史 `DataObject`（新查数回合零历史磁盘读取，仅纯追问或有未匹配数字时才读盘并懒格式化前 40 行供降级对照）。
 - **第 2 级 ~80% `Fast` 摘要压缩怎么切分与兜底**：
   - 先跑第 1 级（~60% 零成本折叠旧工具输出），仍 ≥ 80% 有效窗口才触发第 2 级；
-  - **切分边界**：死保 `[0]` 系统消息 + 代码从 PG 实时拼接的“活跃 `DataObject` 清单”，死保尾部**最近 2 个完整用户回合**（含当前轮，绝不拆散任何 `assistant(tool_calls)` 与 `role="tool"` 配对），只把中间已完结的老回合（连同上次旧摘要滚动合并）交给 `ModelRouter.complete("fast", temperature=0.0, max_tokens=1500)`；若 `Fast` 模型超时/报错，打日志并安全跳过，绝不阻断主流程。
+  - **切分边界**：死保 `[0]` 系统消息 + 代码从 PG 实时拼接的“活跃 `DataObject` 清单”，死保尾部**最近 2 个完整用户回合**（含当前轮，绝不拆散任何 `assistant(tool_calls)` 与 `role="tool"` 配对），只把中间已完结的老回合（连同上次旧摘要滚动合并）交给 `ModelRouter.complete("fast", temperature=0.0)`（**不写死小 `max_tokens`**，避免将来 `fast` 角色配成思考模型时被隐藏思考 token 截断）；若 `Fast` 模型超时/报错，打日志并安全跳过，绝不阻断主流程。
   - **压缩提示词 5 段结构化模板**：严禁编造/改写数字，固定输出 ① 用户核心目标与偏好、② 已确认业务口径与表/字段、③ 已产出数据对象引用（`obj_id`+原数字摘要）、④ 已验证结论与踩过的坑、⑤ 待续事项（≤ 800 字）。
 
 ### Q27：什么是 0-Token 降级（`hard_block` / `soft_warn`）？为什么 `grounding.py` 写 `data_objects[-1]` 只吐最后 1 张表是个 Bug，Spec B 怎么修？
@@ -531,6 +531,67 @@ uv run python -m datapilot.evals run --split heldout_golden
   - 改为**步骤 / 工具 / 报告块实时流式推送 + 最终正文过 0-Token 后一次性（`final`）交付**，用户既能实时看到检索、查数与右侧图表秒出，又 100% 杜绝假数闪现；意外刷新页面时后台继续跑完落 PG，前端同时提供显式「停止」按钮（底层 SSE vs WebSocket 原理见 [11-dev-engineering-qa.md](./11-dev-engineering-qa.md) Q31）。
 - **为什么跨端单位必须统一英文国际标准码**：真实投放包曾混用中文 `美元`/`次`/`人` 与 `%`，而 `translator.py` 按英文 `usd`/`cny`/`ratio_0_1` 识别，若在代码里到处堆中文别名分支既丑陋又易漏。Spec C 统一采用**英文国际标准码**（ISO 4217 货币码 `USD`/`CNY` 等、`%`/`percent` 直接拼 `%`、`ratio_0_1` 先 ×100 再拼 `%`、`count` 千分位整数，其余自定义单位放表头/轴标题），并同步清洗 `investment_analysis.yaml`，前后端共享同一组格式化样例锁死一致。
 - **为什么改动 Layer 1 透传物理 SQL 列类型**：`project_id = 1, 2, 3` 与 `slot = 2, 3` 在运行时都是整数，光靠运行时值类型在 0 行结果或衍生列时容易误判。通过 `ColumnAsset.data_type` 在数仓同步与 `publish()`（从 `warehouse_table_states.columns_snapshot` 补齐）透传物理 SQL 类型进不可变发布包与 `GuardrailContext`（旧快照向后兼容回退运行时类型），再结合语义线索确定性算出 `ColumnDisplayMeta.value_type` 与 `semantic_role`，让前后端 10 种常规图型 0ms 秒切与 5 条资格矩阵红线零猜测、零误差。
+
+### Q31：为什么 Spec D 砍掉了业务事件日历、偏好记忆、点踩回流、独立审计表、自动分流器和 L3 自动评测，只保留 3 大核心？
+
+- **防止单期摊子过大与提前造空壳**：早期路线图把 7 块弱耦合功能全塞进 Spec D，一并落地会横跨 6+ 后端包、多张新表与前后端治理页（3,000+ 行），违背最小代码与人类逐行审查铁律。
+- **逐项看真实 ROI**：
+  1. **业务事件日历（Events）**：高德实践明确警示——没有发版 Webhook 或广告变更日志等自动采集源时，全靠人工维护的日历两周后 100% 沦为僵尸空表；当前零自动事件源，真有重大变更/涨价事件，直接往现有语义层 `rules` 写一条带日期的业务规则就能零代码召回；
+  2. **偏好记忆 / 点踩回流 / 独立审计表 / L3 自动评测**：均与“深度归因报告引擎”本身弱耦合，待系统真接入账号登录并放给业务同学试运行、攒出真实摩擦样本后再分别按需立项；
+  3. **自动意图分流器（`IntentRouter`）**：前端直接做显式 `[极速问数 | 深度分析]` 切换，零分类延迟、零误判风险，44 题评测 100% 不受干扰。
+
+### Q32：为什么删掉前端「生成可视化报告」勾选框，改由 AI 自主决定是否画图？怎么防极速模式把单值问答刷进「历史报告」、又不干扰 44 题评测？
+
+- **产品心智更自然**：分析深度（极速 vs 深度）和要不要画图本不是互斥三选一，且普通业务同学每次提问前都要先判断“这题要不要勾画图”很累赘。改为输入框底部只留 `[极速问数 (默认) | 深度分析]` 二选一，两种模式均挂载 `render_report_block` 由 AI 自主判断——闲聊或单值查询（如“6 月项目 1 总花费是多少？”→ `$125,430`）不调画图，趋势/对比/深度分析才调画图滑出右栏并永久定格。
+- **两项关键工程配套**：
+  1. **极速模式取消“没调画图也强塞表格弹右栏”的强制兜底**：仅当 AI 主动调用 `render_report_block` 时才展开右侧画布并定格 PG（未调时聊天气泡仍保留折叠表 +「一键转可视化报告」按钮），彻底避免单值查数把「历史报告」列表刷成垃圾堆；仅**深度模式**因硬刹车没来得及出块时才兜底补交互表；
+  2. **44 题评测零干扰**：后端保留 `enable_visualization` 参数（工作台默认 `True` 让 AI 自决，`evals/runner.py` 显式传 `False` 且 `mode="fast"`），保证 44 题基准分 100% 不受画图工具波动影响。
+
+### Q33：独立裁判 `Self-Judge` 是“完全空白上下文”吗？没语义资产怎么判对错？为什么走 Function Calling 仍要留 1 次格式重试和降级？
+
+- **不是“啥也不给的空白框”，而是“剥离主大脑废话推理链，只喂 4 样干净结构化证据卷宗”**：主大脑跑完 15 步后在原对话里自审极易受确认偏误影响“顺着前文圆谎”。`Self-Judge` 开全新干净上下文（不给主大脑中间试错独白，也不能再调工具查库），固定喂入 4 样硬证据：① 用户原题、基准日与 `ask_user` 补充确认；② 本轮从语义层真实召回的权威口径（公式/可加性/业务规则/表水位线）；③ 本轮实际执行的 SQL、绿黄标签、列元信息与前 40 行数据预览；④ 报告草稿正文与 `ChartSpec` 清单。从而精准揪出 0-Token 抓不到的 **SQL 漏过滤条件、实体张冠李戴、漏业务成熟期提醒、无证据硬下因果结论** 4 类错误。
+- **Function Calling 主通道 + 1% 兜底**：给裁判挂唯一虚拟工具 `submit_judge_verdict(verdict, issues)` 并在 `llm/chat.py` 补可选 `tool_choice` 强制调用，比纯文本抠 JSON 稳得多。但在跨厂商 OpenAI 兼容网关下仍有约 1% 边缘坑（部分网关不支持 `strict: true` 导致枚举写歪/漏字段、或撞 `max_tokens` 把参数 JSON 截断、或忽略指定 `tool_choice` 直接回纯文本）。因此按“**底层网关 3 次网络退避重试 → Pydantic 校验失败再补 1 次格式重调 → 全部耗尽则 Fail-Open 保留已过 0-Token 的报告并在顶部明示审稿未完成**”三层守门。
+
+### Q34：`Self-Judge` 揪出硬错后“返工 1 轮、最多 5 步”是靠提示词控制的吗？如果当前已经 24 步了会变成 29 步吗？为什么从 4 步放宽到 5 步？
+
+- **不是靠提示词自觉，而是 Python 硬代码刹车强制拦截**（[runner.py](../src/datapilot/agent/runner.py)）：
+  - 进入返工瞬间，代码硬锁定 `judge_revisions_used = 1`（绝不二次套娃）并改写循环步数天花板为 **`max_steps = counters.steps + 5`**；
+  - **举例**：若主大脑初稿走了 `10` 步，返工时硬上限立即收紧到 `10 + 5 = 15` 步；若初稿刚好走到 `24` 步，也会额外给予 5 步返工配额（`24 + 5 = 29` 步），不会出现“只剩 1 步改不了”的尴尬；
+  - 每步循环开头由 `check_hard_brakes()` 硬拦；任何返工中断路径（硬刹车 / 空文本 / 0-Token `hard_block`）统一走原子回滚，**同步还原返工前的正文、0-Token 核查状态与 `report_blocks` 报告块**（且不误触发深模式兜底明细表），并把横幅降为 `caveat_only`；若返工成功产出新数但模型忘记重新调用 `render_report_block`，系统自动清理返工前已过期的旧错图并基于新返工叶对象生成一致明细表，彻底杜绝“新文字配旧错图”或“旧文字配新图”。
+  - 提示词里写「本轮返工最多 5 步」只是给模型的**倒计时节奏引导**，帮它收敛动作，而非把安全托付给提示词。
+- **为什么不能只给 1 次调用，且最终从 4 步放宽到 5 步**：
+  - **纯改文字/补口径说明**：1 步就能交卷；
+  - **SQL 漏过滤条件（如忘加 `WHERE status='active'`）**：需要走完 `第 1 步重查 SQL -> 第 2 步 DuckDB 二次汇总（可选） -> 第 3 步批量替换图表 -> 第 4 步重写正文过 0-Token 交付`；若返工 SQL 不小心撞 1 次语法或护栏自愈，4 步刚好会在最后写正文前被硬刹车拉闸回滚，放宽到 **5 步** 即可留出 1 步自愈缓冲，正常 2~3 步修完的照样提前交卷、不花冤枉钱。
+
+### Q35：思考模型（Thinking Models）的“隐藏思考 token”是什么？为什么 `Self-Judge` 曾触发容错降级？`budget.py` L2 摘要为何一并放开 `max_tokens`？
+
+- **什么是隐藏思考 token**：新一代推理模型（如 `gemini-4-hydrogen`、OpenAI o3、DeepSeek-R1）在正式输出回复或工具调用前，会在后台先打一份不可见的“草稿纸”逐步核对逻辑。这份草稿纸虽然不出现在正文里，但**同样占用 `max_tokens` 输出配额**。
+- **Spec D 实机踩坑复盘**：
+  - 浏览器验收 11 块图表、23 张数据表的真实深度报告时，`Self-Judge` 首次触发容错降级（`未调用 submit_judge_verdict`）。
+  - 用 3 行极短测试题实测 `gemini-4-hydrogen` 账单：`prompt_tokens=839`、`completion_tokens=73`，但 `total_tokens=1433`——**短短 3 行输入就消耗了 `521` 个隐藏思考 token**。放到 11 块大报告上，思考量轻易突破原本按老一代非思考模型习惯写死的 `max_tokens=1500`，模型在草稿纸阶段撞墙截断（`finish_reason="length"`），根本来不及输出工具调用。
+- **根治措施（已落地并下沉回归测试）**：
+  1. 移除 [judge.py](../src/datapilot/agent/judge.py) 与 [budget.py](../src/datapilot/agent/budget.py)（L2 滚动摘要）中人为写死的 `max_tokens=1500`，改为留空 `None` 沿用模型原生输出上限（与主循环保持一致）；
+  2. 在 `judge.py` 显式识别 `finish_reason == "length"`，若将来真被截断会在横幅明确提示「裁判输出触达长度上限被截断，未完成工具调用」（详见 [11-dev-engineering-qa.md](./11-dev-engineering-qa.md) Q32）；
+  3. 同步在 [test_self_judge.py](../tests/unit/test_self_judge.py) 与 [test_agent_core.py](../tests/unit/test_agent_core.py) 固化 `max_tokens is None` 断言，防止日后回退。
+
+### Q36：裁判每次都是全新上下文且不查库，如何做 1 次格式重试？为什么仍要做卷宗定额封顶与三层优先排序？
+
+- **不查库但用虚拟填表工具，重试“重交整表”而非“半截续写”**：
+  - 裁判没有 `run_warehouse_sql` / `retrieve_context` 等业务工具，零副作用；只挂唯一虚拟工具 `submit_judge_verdict` 强制结构化交卷（与 `response_format: json_schema` 的底层对比见 [11-dev-engineering-qa.md](./11-dev-engineering-qa.md) Q32）。
+  - 正常只调 1 次；若第 1 次没调工具、被截断或 Pydantic 校验失败（含 `verdict="revise"` 但 `issues=[]` 的矛盾结论），**绝不尝试拼接半截 JSON 续写**，而是在当前短对话追加纠错消息（没调工具补 `user` 提示；调了工具但字段错按 OpenAI 协议补对应 `tool_call_id` 的 `role="tool"` 校验错误回执）让模型重新提交完整结论表；第 2 次仍失败则立刻 Fail-Open 降级保留原报告。
+- **全新上下文不做 L2 滚动摘要，但必须做“分区独立封顶 + 翻译态预览 + 三层优先排序”**：
+  - **为什么必做分区封顶与合法 JSON 裁剪**：深度分析跑 20 步可能产出 20+ 张表，若不限体积既烧钱又可能爆窗；若整个卷宗 2 共用单一粗暴截串，几个巨长复合指标 `reference_sql` 就会把尾部的 `rules` 和 `tables`（水位线）全部切光。现行做法：卷宗 2 拆为 `rules(4k) / tables(3k) / metrics(5.5k) / value_anchors(1.5k)` 独立合法 JSON 预算且当前轮优先；卷宗 3 优先喂翻译与单位换算后的 **`display_rows`**（防码值误判为实体张冠李戴），按需补齐暂停前与 `parent_obj_ids` 历史父对象，并在 `18,000` 字符上限内按 `40 -> 20 -> 10 -> 5 -> 2 -> 0` 逐档收缩预览行数保证合法 JSON。
+  - **三层对象优先排序**：在 [judge.py](../src/datapilot/agent/judge.py) 中固定按 **① 报告/图表直接引用的 `obj_id` 排最前 → ② 它们的上游父对象（`parent_obj_ids`，保证 DuckDB 成品表背后的原始数仓 SQL 不丢）排第二 → ③ 其余探索对象按最新倒序排**，彻底防止早期探索表挤掉最终成品表。
+
+### Q37：裁判的审稿记录（`agent_turns.judge_review`）有必要落库存储吗？存什么、不存什么？
+
+- **结论：只存几百字节的“最终审稿体检单 JSON”很有必要，但绝不存几万字的送审卷宗原文和思考草稿。**
+  - 我们在现有 `agent_turns` 表上只加了 1 个可空 JSONB 列 `judge_review`（极速模式为 `NULL`，深度模式只存 `status / model / revised / revision_steps / summary / error_message / issues`，约 300~600 字节），不建新表，跟着每轮原本就要做的落库一起写入、零额外 DB 往返。
+- **为什么要存（2 个刚需）**：
+  1. **防“刷新就变脸”，保住历史报告的风险提示**：若深度报告生成时顶部挂着黄色提示「近 7 天 D29 归因未成熟，勿当真实崩盘」，不落库的话第二天从「历史报告」打开该黄色警告凭空消失，极易导致业务同学把未成熟数据当真下滑发出去；
+  2. **线上可观测与后续演进（Evolution）数据源**：不用另建重型审计表，直接对 `agent_turns.judge_review` 查一条 SQL 就能统计线上深度分析的降级率（`status='degraded'`）、拦截返工率（`revised=true`）与高频错因分布（如哪类公式/过滤最常出错）。
+- **唯一不需落库的例外**：只有当审稿完全作为隐形后台工序、前端压根不展示任何审稿状态/风险提示，且后期不关心降级率与命中统计时，才可省略落库。
+
 
 
 

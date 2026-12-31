@@ -17,6 +17,14 @@ RiskTier = Literal["red", "yellow", "green"]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RULES_PATH = REPO_ROOT / ".github" / "risk-rules.json"
+MIN_COVERAGE_PERCENT = 80
+PG_SENSITIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^src/datapilot/db/"),
+    re.compile(r"^src/datapilot/memory/"),
+    re.compile(r"^src/datapilot/api/"),
+    re.compile(r"^src/datapilot/semantic/(?:.*store.*|retriever|embeddings|cli)\.py$"),
+    re.compile(r"^tests/conftest\.py$"),
+)
 DEFAULT_CHECKS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("ruff check", ("uv", "run", "ruff", "check", ".")),
     ("ruff format", ("uv", "run", "ruff", "format", "--check", ".")),
@@ -34,7 +42,23 @@ DEFAULT_CHECKS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
 )
-COVERAGE_RE = re.compile(r"^TOTAL\s+.*?\s+(\d+%)\s*$", re.MULTILINE)
+COVERAGE_RE = re.compile(r"^TOTAL\s+.*?\s+(\d+)%\s*$", re.MULTILINE)
+PYTEST_COUNT_RE = re.compile(r"\b(\d+)\s+(passed|skipped|failed|error|errors|deselected)\b")
+PLAYWRIGHT_MISSING_BROWSER_RE = re.compile(
+    r"Executable doesn't exist|playwright install|Failed to launch chromium",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class PytestSummary:
+    """Parsed pytest execution counts and total coverage percentage."""
+
+    passed: int = 0
+    skipped: int = 0
+    failed: int = 0
+    deselected: int = 0
+    coverage_pct: int | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +92,7 @@ class CheckResult:
     passed: bool
     elapsed_seconds: float
     detail: str = ""
+    warning: str = ""
 
 
 def load_risk_rules(path: Path = RULES_PATH) -> RiskRules:
@@ -163,30 +188,99 @@ def collect_changes(repo_root: Path = REPO_ROOT, base_ref: str | None = None) ->
 def extract_coverage_total(output: str) -> str:
     """Extract the TOTAL coverage percentage from pytest-cov terminal output."""
     match = COVERAGE_RE.search(output)
-    return match.group(1) if match else ""
+    return f"{match.group(1)}%" if match else ""
+
+
+def parse_pytest_summary(output: str) -> PytestSummary:
+    """Parse passed/skipped/failed/deselected counts and total coverage from pytest output."""
+    cov_match = COVERAGE_RE.search(output)
+    coverage_pct = int(cov_match.group(1)) if cov_match else None
+
+    counts = {"passed": 0, "skipped": 0, "failed": 0, "deselected": 0}
+    summary_line = ""
+    for line in reversed(output.splitlines()):
+        stripped = line.strip()
+        if " in " in stripped and PYTEST_COUNT_RE.search(stripped):
+            summary_line = stripped
+            break
+    for num_raw, label in PYTEST_COUNT_RE.findall(summary_line):
+        num = int(num_raw)
+        if label in ("error", "errors"):
+            counts["failed"] += num
+        elif label in counts:
+            counts[label] += num
+
+    return PytestSummary(
+        passed=counts["passed"],
+        skipped=counts["skipped"],
+        failed=counts["failed"],
+        deselected=counts["deselected"],
+        coverage_pct=coverage_pct,
+    )
+
+
+def format_pytest_detail(summary: PytestSummary) -> str:
+    """Format compact pytest outcome detail for the evidence card."""
+    parts: list[str] = []
+    if summary.passed or summary.skipped or summary.failed:
+        parts.append(f"{summary.passed} passed")
+        if summary.skipped:
+            parts.append(f"{summary.skipped} skipped")
+        if summary.failed:
+            parts.append(f"{summary.failed} failed")
+    if summary.coverage_pct is not None:
+        parts.append(f"coverage {summary.coverage_pct}%")
+    return ", ".join(parts)
+
+
+def has_pg_sensitive_changes(changes: Sequence[FileChange]) -> bool:
+    """Return True when any changed path touches PostgreSQL-backed code or fixtures."""
+    for item in changes:
+        normalized = item.path.replace("\\", "/")
+        if any(pattern.search(normalized) for pattern in PG_SENSITIVE_PATTERNS):
+            return True
+    return False
 
 
 def build_checks(
     changes: Sequence[FileChange],
     repo_root: Path = REPO_ROOT,
+    *,
+    require_pg: bool = False,
+    include_e2e: bool = False,
 ) -> list[tuple[str, tuple[str, ...]]]:
-    """Return offline Python checks plus conditional web checks when web/ is touched."""
-    checks: list[tuple[str, tuple[str, ...]]] = list(DEFAULT_CHECKS)
+    """Return offline Python checks plus conditional web checks and optional E2E smoke."""
+    checks: list[tuple[str, tuple[str, ...]]] = []
+    for name, cmd in DEFAULT_CHECKS:
+        if name == "pytest (offline)" and require_pg:
+            checks.append((name, (*cmd, f"--cov-fail-under={MIN_COVERAGE_PERCENT}")))
+        else:
+            checks.append((name, cmd))
+
     has_web_changes = any(item.path.startswith("web/") for item in changes)
-    if has_web_changes and (repo_root / "web" / "package.json").is_file():
+    has_web_pkg = (repo_root / "web" / "package.json").is_file()
+    if has_web_pkg and (has_web_changes or include_e2e):
         pnpm_bin = shutil.which("pnpm") or "pnpm"
-        checks.append(("web typecheck", (pnpm_bin, "--dir", "web", "typecheck")))
-        checks.append(("web test", (pnpm_bin, "--dir", "web", "test")))
-        checks.append(("web build", (pnpm_bin, "--dir", "web", "build")))
+        if has_web_changes:
+            checks.append(("web lint", (pnpm_bin, "--dir", "web", "lint")))
+            checks.append(("web typecheck", (pnpm_bin, "--dir", "web", "typecheck")))
+            checks.append(("web test", (pnpm_bin, "--dir", "web", "test")))
+            checks.append(("web build", (pnpm_bin, "--dir", "web", "build")))
+        if include_e2e:
+            checks.append(("web e2e", (pnpm_bin, "--dir", "web", "test:e2e")))
     return checks
 
 
 def run_checks(
     repo_root: Path = REPO_ROOT,
     checks: Sequence[tuple[str, tuple[str, ...]]] | None = None,
+    *,
+    changes: Sequence[FileChange] = (),
+    require_pg: bool = False,
 ) -> list[CheckResult]:
-    """Run all offline quality checks and capture pass/fail status and timings."""
+    """Run all offline quality checks and capture pass/fail status, warnings, and timings."""
     selected_checks = DEFAULT_CHECKS if checks is None else checks
+    pg_sensitive = has_pg_sensitive_changes(changes)
     results: list[CheckResult] = []
     for name, cmd in selected_checks:
         start = time.monotonic()
@@ -200,19 +294,58 @@ def run_checks(
         )
         elapsed = time.monotonic() - start
         combined = f"{proc.stdout}\n{proc.stderr}".strip()
+        passed = proc.returncode == 0
         detail = ""
+        warning = ""
+
         if name == "pytest (offline)":
-            cov = extract_coverage_total(combined)
-            detail = f"coverage {cov}" if cov else ""
-        if proc.returncode != 0:
+            summary = parse_pytest_summary(combined)
+            detail = format_pytest_detail(summary)
+            if summary.skipped > 0:
+                if require_pg or pg_sensitive:
+                    passed = False
+                    reason = "--require-pg" if require_pg else "PG-sensitive files changed"
+                    warning = (
+                        f"{summary.skipped} PostgreSQL test(s) skipped while {reason}; "
+                        "set DATAPILOT_TEST_DATABASE_URL (e.g. in .env.test) and start "
+                        "PostgreSQL before committing."
+                    )
+                else:
+                    warning = (
+                        f"{summary.skipped} PostgreSQL test(s) skipped locally "
+                        "(configure DATAPILOT_TEST_DATABASE_URL in .env.test to run full suite)."
+                    )
+            elif (
+                passed
+                and summary.coverage_pct is not None
+                and summary.coverage_pct < MIN_COVERAGE_PERCENT
+            ):
+                passed = False
+                warning = (
+                    f"Offline pytest coverage {summary.coverage_pct}% is below "
+                    f"the {MIN_COVERAGE_PERCENT}% threshold."
+                )
+
+        if not passed:
             tail = "\n".join(combined.splitlines()[-25:])
-            print(f"\n--- FAILED: {name} ---\n{tail}\n", flush=True)
+            print(f"\n--- FAILED: {name} ---\n{tail}", flush=True)
+            if warning:
+                print(f"Reason: {warning}", flush=True)
+            if name == "web e2e" and PLAYWRIGHT_MISSING_BROWSER_RE.search(combined):
+                print(
+                    "Hint: install Playwright Chromium once via: "
+                    "pnpm --dir web exec playwright install chromium",
+                    flush=True,
+                )
+            print("", flush=True)
+
         results.append(
             CheckResult(
                 name=name,
-                passed=proc.returncode == 0,
+                passed=passed,
                 elapsed_seconds=elapsed,
                 detail=detail,
+                warning=warning,
             )
         )
     return results
@@ -242,6 +375,9 @@ def render_evidence_card(
             f"- WARNING: Counted churn ({counted_lines} lines) exceeds "
             f"{rules.size_warning_threshold}; consider splitting this PR."
         )
+    for res in results:
+        if res.warning:
+            lines.append(f"- WARNING: {res.warning}")
     if results:
         lines.append("- Checks:")
         for res in results:
@@ -265,10 +401,28 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Only output risk triage summary without running quality checks.",
     )
+    parser.add_argument(
+        "--require-pg",
+        action="store_true",
+        help="Fail verification if PostgreSQL storage tests are skipped or coverage < 80%%.",
+    )
+    parser.add_argument(
+        "--e2e",
+        action="store_true",
+        help="Run Playwright headless Chromium E2E smoke tests in web/.",
+    )
     args = parser.parse_args(argv)
     rules = load_risk_rules()
     changes = collect_changes(base_ref=args.base)
-    results = [] if args.skip_checks else run_checks(checks=build_checks(changes))
+    results = (
+        []
+        if args.skip_checks
+        else run_checks(
+            checks=build_checks(changes, require_pg=args.require_pg, include_e2e=args.e2e),
+            changes=changes,
+            require_pg=args.require_pg,
+        )
+    )
     print(render_evidence_card(changes, results, rules))
     return 0 if all(item.passed for item in results) else 1
 

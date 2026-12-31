@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -12,14 +12,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from datapilot.core.contracts import (
-    Additivity,
     ChatMessage,
     ChatRole,
     ChatToolCall,
-    ColumnDisplayMeta,
-    ColumnSemanticRole,
-    ColumnSourceKind,
-    ColumnValueType,
     DataObjectMeta,
     DataObjectSourceKind,
     GuardrailLane,
@@ -27,12 +22,19 @@ from datapilot.core.contracts import (
     SessionState,
     SessionStatus,
     SessionTurnRecord,
+    deserialize_column_display_meta,
+    deserialize_judge_review,
+    deserialize_pending_ask,
+    extract_frozen_at,
+    serialize_column_display_meta,
+    serialize_judge_review,
+    serialize_pending_ask,
+    truncate_session_title,
 )
 from datapilot.core.errors import ConflictError, ForbiddenError, NotFoundError
 from datapilot.db.tables import agent_data_objects, agent_sessions, agent_turns
-from datapilot.semantic.retriever import compute_access_scope_hash
 
-__all__ = ["PgSessionStore", "compute_access_scope_hash"]
+__all__ = ["PgSessionStore"]
 
 
 def _serialize_message(msg: ChatMessage) -> dict[str, Any]:
@@ -88,100 +90,32 @@ def _deserialize_message(raw: Mapping[str, Any]) -> ChatMessage:
     )
 
 
-def _serialize_column_meta(col: ColumnDisplayMeta) -> dict[str, Any]:
-    return {
-        "key": col.key,
-        "display_name": col.display_name,
-        "source_kind": col.source_kind,
-        "lane": col.lane,
-        "unit": col.unit,
-        "metric_code": col.metric_code,
-        "table_ref": col.table_ref,
-        "column_name": col.column_name,
-        "is_masked": col.is_masked,
-        "has_value_anchors": col.has_value_anchors,
-        "additivity": col.additivity,
-        "value_type": col.value_type,
-        "semantic_role": col.semantic_role,
-    }
-
-
-def _deserialize_column_meta(raw: Mapping[str, Any]) -> ColumnDisplayMeta:
-    return ColumnDisplayMeta(
-        key=str(raw["key"]),
-        display_name=str(raw["display_name"]),
-        source_kind=cast(ColumnSourceKind, str(raw.get("source_kind", "column"))),
-        lane=cast(GuardrailLane, str(raw.get("lane", "green"))),
-        unit=None if raw.get("unit") is None else str(raw["unit"]),
-        metric_code=None if raw.get("metric_code") is None else str(raw["metric_code"]),
-        table_ref=None if raw.get("table_ref") is None else str(raw["table_ref"]),
-        column_name=None if raw.get("column_name") is None else str(raw["column_name"]),
-        is_masked=bool(raw.get("is_masked", False)),
-        has_value_anchors=bool(raw.get("has_value_anchors", False)),
-        additivity=(
-            None if raw.get("additivity") is None else cast(Additivity, str(raw["additivity"]))
-        ),
-        value_type=(
-            None if raw.get("value_type") is None else cast(ColumnValueType, str(raw["value_type"]))
-        ),
-        semantic_role=(
-            None
-            if raw.get("semantic_role") is None
-            else cast(ColumnSemanticRole, str(raw["semantic_role"]))
-        ),
-    )
-
-
-def _truncate_title(text: str, max_len: int = 60) -> str:
-    cleaned = " ".join(text.split())
-    if not cleaned:
-        return "新对话"
-    if len(cleaned) <= max_len:
-        return cleaned
-    return cleaned[: max_len - 3].rstrip() + "..."
-
-
-def _extract_frozen_at(
-    frozen_objects: Mapping[str, Any] | None,
-    fallback_dt: datetime | None,
-) -> str | None:
-    if isinstance(frozen_objects, Mapping):
-        for snap in frozen_objects.values():
-            if isinstance(snap, Mapping):
-                val = snap.get("frozen_at")
-                if isinstance(val, str) and val.strip():
-                    return val
-    return fallback_dt.isoformat() if fallback_dt is not None else None
-
-
 def _row_to_data_object_meta(row: Mapping[Any, Any]) -> DataObjectMeta:
-    raw_cols = row.get("columns_meta") or ()
-    cols = tuple(_deserialize_column_meta(c) for c in raw_cols if isinstance(c, Mapping))
-    raw_wm = row.get("watermark_snapshot") or {}
+    raw_cols = row["columns_meta"] or ()
+    cols = tuple(deserialize_column_display_meta(c) for c in raw_cols if isinstance(c, Mapping))
+    raw_wm = row["watermark_snapshot"] or {}
     wm = {str(k): str(v) for k, v in raw_wm.items()} if isinstance(raw_wm, Mapping) else {}
     return DataObjectMeta(
         obj_id=str(row["obj_id"]),
         sql=str(row["sql"]),
         columns=cols,
         row_count=int(row["row_count"]),
-        lane=cast(GuardrailLane, str(row.get("lane", "green"))),
-        yellow_reasons=tuple(str(x) for x in (row.get("yellow_reasons") or ())),
-        parquet_uri=None if row.get("parquet_uri") is None else str(row["parquet_uri"]),
-        parent_obj_ids=tuple(str(x) for x in (row.get("parent_obj_ids") or ())),
-        referenced_tables=tuple(str(x) for x in (row.get("referenced_tables") or ())),
-        domain_code=None if row.get("domain_code") is None else str(row["domain_code"]),
-        source_kind=cast(DataObjectSourceKind, str(row.get("source_kind", "warehouse"))),
-        is_truncated=bool(row.get("is_truncated", False)),
-        datasource_code=(
-            None if row.get("datasource_code") is None else str(row["datasource_code"])
-        ),
+        lane=cast(GuardrailLane, str(row["lane"])),
+        yellow_reasons=tuple(str(x) for x in (row["yellow_reasons"] or ())),
+        parquet_uri=None if row["parquet_uri"] is None else str(row["parquet_uri"]),
+        parent_obj_ids=tuple(str(x) for x in (row["parent_obj_ids"] or ())),
+        referenced_tables=tuple(str(x) for x in (row["referenced_tables"] or ())),
+        domain_code=None if row["domain_code"] is None else str(row["domain_code"]),
+        source_kind=cast(DataObjectSourceKind, str(row["source_kind"])),
+        is_truncated=bool(row["is_truncated"]),
+        datasource_code=None if row["datasource_code"] is None else str(row["datasource_code"]),
         watermark_snapshot=wm,
         access_scope_hash=(
-            None if row.get("access_scope_hash") is None else str(row["access_scope_hash"])
+            None if row["access_scope_hash"] is None else str(row["access_scope_hash"])
         ),
-        created_at=row.get("created_at"),
-        expires_at=row.get("expires_at"),
-        invalidated_at=row.get("invalidated_at"),
+        created_at=row["created_at"],
+        expires_at=row["expires_at"],
+        invalidated_at=row["invalidated_at"],
     )
 
 
@@ -239,13 +173,14 @@ class PgSessionStore:
         ]
         objects = sorted((_row_to_data_object_meta(r) for r in obj_rows), key=_obj_seq_key)
         visible_refs = [str(ref) for ref in (sess_row["visible_table_refs"] or ())]
+        pending_ask = deserialize_pending_ask(sess_row["pending_ask"])
 
         return SessionState(
             session_id=str(sess_row["session_id"]),
             messages=messages,
             data_objects=objects,
             status=cast(SessionStatus, str(sess_row["status"])),
-            pending_tool_call_id=None,
+            pending_ask=pending_ask,
             actor=str(sess_row["actor"]),
             domain_code=(None if sess_row["domain_code"] is None else str(sess_row["domain_code"])),
             version=int(sess_row["version"]),
@@ -267,6 +202,7 @@ class PgSessionStore:
     async def save(self, state: SessionState) -> None:
         """Atomically persist session state, optimistic version bump, new turn, and objects."""
         serialized_msgs = [_serialize_message(m) for m in state.messages]
+        serialized_pending_ask = serialize_pending_ask(state.pending_ask)
         visible_refs = sorted(set(state.visible_table_refs))
         now = datetime.now(UTC)
 
@@ -284,6 +220,7 @@ class PgSessionStore:
                             visible_table_refs=visible_refs,
                             working_messages=serialized_msgs,
                             compression_summary=state.compression_summary,
+                            pending_ask=serialized_pending_ask,
                             created_at=now,
                             updated_at=now,
                         )
@@ -308,6 +245,7 @@ class PgSessionStore:
                         visible_table_refs=visible_refs,
                         working_messages=serialized_msgs,
                         compression_summary=state.compression_summary,
+                        pending_ask=serialized_pending_ask,
                         updated_at=now,
                     )
                 )
@@ -333,6 +271,7 @@ class PgSessionStore:
                         token_usage={str(k): int(v) for k, v in pt.token_usage.items()},
                         report_blocks=[dict(b) for b in pt.report_blocks],
                         frozen_objects={str(k): dict(v) for k, v in pt.frozen_objects.items()},
+                        judge_review=serialize_judge_review(pt.judge_review),
                         created_at=pt.created_at or now,
                     )
                 )
@@ -346,7 +285,7 @@ class PgSessionStore:
                     domain_code=obj.domain_code,
                     datasource_code=obj.datasource_code,
                     sql=obj.sql,
-                    columns_meta=[_serialize_column_meta(c) for c in obj.columns],
+                    columns_meta=[serialize_column_display_meta(c) for c in obj.columns],
                     row_count=obj.row_count,
                     is_truncated=obj.is_truncated,
                     lane=obj.lane,
@@ -431,9 +370,7 @@ class PgSessionStore:
                 ),
                 created_at=r["created_at"],
                 report_blocks=tuple(
-                    dict(item)
-                    for item in (r.get("report_blocks") or ())
-                    if isinstance(item, Mapping)
+                    dict(item) for item in (r["report_blocks"] or ()) if isinstance(item, Mapping)
                 ),
                 frozen_objects=(
                     {
@@ -441,13 +378,15 @@ class PgSessionStore:
                         for k, v in r["frozen_objects"].items()
                         if isinstance(v, Mapping)
                     }
-                    if isinstance(r.get("frozen_objects"), Mapping)
+                    if isinstance(r["frozen_objects"], Mapping)
                     else {}
                 ),
+                judge_review=deserialize_judge_review(r["judge_review"]),
             )
             for r in turn_rows
         )
         objects = tuple(sorted((_row_to_data_object_meta(r) for r in obj_rows), key=_obj_seq_key))
+        pending_ask = deserialize_pending_ask(sess_row["pending_ask"])
 
         return SessionDetail(
             session_id=str(sess_row["session_id"]),
@@ -470,6 +409,7 @@ class PgSessionStore:
             updated_at=sess_row["updated_at"],
             turns=turns,
             data_objects=objects,
+            pending_ask=pending_ask,
         )
 
     async def list_sessions(
@@ -499,6 +439,8 @@ class PgSessionStore:
                         select(
                             agent_sessions.c.session_id,
                             agent_sessions.c.domain_code,
+                            agent_sessions.c.status,
+                            agent_sessions.c.pending_ask,
                             agent_sessions.c.created_at,
                             agent_sessions.c.updated_at,
                         )
@@ -552,7 +494,7 @@ class PgSessionStore:
                 .all()
             )
             title_by_sid = {
-                str(r["session_id"]): _truncate_title(str(r["user_question"]))
+                str(r["session_id"]): truncate_session_title(str(r["user_question"]))
                 for r in first_turn_rows
             }
 
@@ -560,13 +502,18 @@ class PgSessionStore:
         for r in sess_rows:
             sid = str(r["session_id"])
             turn_count, has_reports = agg_by_sid.get(sid, (0, False))
+            fallback_title = "新对话"
+            raw_pa = r["pending_ask"]
+            if isinstance(raw_pa, Mapping) and isinstance(raw_pa.get("turn_question"), str):
+                fallback_title = truncate_session_title(raw_pa["turn_question"])
             items.append(
                 {
                     "session_id": sid,
-                    "title": title_by_sid.get(sid, "新对话"),
+                    "title": title_by_sid.get(sid, fallback_title),
                     "domain_code": None if r["domain_code"] is None else str(r["domain_code"]),
                     "turn_count": turn_count,
                     "has_reports": has_reports,
+                    "status": str(r["status"]),
                     "created_at": r["created_at"].isoformat() if r["created_at"] else None,
                     "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None,
                 }
@@ -651,7 +598,7 @@ class PgSessionStore:
             title = (
                 str(first_title).strip()
                 if isinstance(first_title, str) and first_title.strip()
-                else _truncate_title(str(r["user_question"]))
+                else truncate_session_title(str(r["user_question"]))
             )
             created_dt = r["created_at"]
             items.append(
@@ -662,7 +609,7 @@ class PgSessionStore:
                     "title": title,
                     "block_count": len(blocks),
                     "block_kinds": [str(b.get("kind", "")) for b in blocks],
-                    "frozen_at": _extract_frozen_at(r["frozen_objects"], created_dt),
+                    "frozen_at": extract_frozen_at(r["frozen_objects"], created_dt),
                     "created_at": created_dt.isoformat() if created_dt else None,
                 }
             )
@@ -714,48 +661,3 @@ class PgSessionStore:
         if isinstance(frozen_map, Mapping) and isinstance(frozen_map.get(obj_id), Mapping):
             return dict(frozen_map[obj_id])
         return None
-
-    async def mark_objects_invalidated(
-        self,
-        session_id: str,
-        obj_ids: Sequence[str],
-        *,
-        invalidated_at: datetime | None = None,
-    ) -> int:
-        """Mark the given session objects invalidated in PostgreSQL."""
-        if not obj_ids:
-            return 0
-        ts = invalidated_at if invalidated_at is not None else datetime.now(UTC)
-        async with self._engine.begin() as conn:
-            res = await conn.execute(
-                update(agent_data_objects)
-                .where(
-                    agent_data_objects.c.session_id == session_id,
-                    agent_data_objects.c.obj_id.in_(list(obj_ids)),
-                    agent_data_objects.c.invalidated_at.is_(None),
-                )
-                .values(invalidated_at=ts)
-            )
-            return int(res.rowcount or 0)
-
-    async def list_expired_objects(
-        self,
-        *,
-        now_utc: datetime | None = None,
-        limit: int = 1000,
-    ) -> list[tuple[str, str]]:
-        """List active (session_id, obj_id) pairs whose expires_at has passed."""
-        now = now_utc if now_utc is not None else datetime.now(UTC)
-        async with self._engine.connect() as conn:
-            rows = (
-                await conn.execute(
-                    select(agent_data_objects.c.session_id, agent_data_objects.c.obj_id)
-                    .where(
-                        agent_data_objects.c.invalidated_at.is_(None),
-                        agent_data_objects.c.expires_at.is_not(None),
-                        agent_data_objects.c.expires_at <= now,
-                    )
-                    .limit(limit)
-                )
-            ).all()
-        return [(str(r[0]), str(r[1])) for r in rows]

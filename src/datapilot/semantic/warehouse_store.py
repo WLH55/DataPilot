@@ -70,7 +70,6 @@ from datapilot.semantic.probes import (
     evaluate_uniqueness_join_probe,
     extract_baseline_type_from_detail,
     find_drifted_release_assets,
-    is_schema_drift_db_error,
     is_type_change_breaking,
     select_changed_metrics,
     select_changed_routes,
@@ -1518,45 +1517,6 @@ class WarehouseSyncStore:
             checked_tables=len(target_refs),
             changed_tables=tuple(sorted(changed_tables)),
             missing_tables=tuple(sorted(missing_tables)),
-            opened_issues=tuple(opened),
-            resolved_count=resolved_count,
-        )
-
-    async def recheck_table_on_error(
-        self,
-        table_ref: str,
-        *,
-        error_code: int | None = None,
-        error_message: str | None = None,
-    ) -> DriftPatrolReport:
-        """Immediately re-inspect one physical table upon a 1054/1146 warehouse error."""
-        if not is_schema_drift_db_error(error_code=error_code, error_message=error_message):
-            return DriftPatrolReport(checked_tables=0)
-
-        ds_code, db_name, tbl_name = split_table_ref_parts(table_ref)
-        if db_name is None:
-            raise ValueError(f"物理表 table_ref 必须为 'datasource:db.table' 格式: {table_ref!r}")
-
-        prev_state = await self.get_table_state(table_ref)
-        prev_cols = prev_state.columns_snapshot if prev_state is not None else ()
-        adapter, _ = await self._build_adapter(ds_code)
-        schemas = await adapter.inspect_tables(database=db_name, tables=[tbl_name])
-        live_schema = schemas[0] if schemas else None
-
-        async with self._engine.begin() as conn:
-            opened, resolved_count = await self._apply_table_drift_updates_in_tx(
-                conn, {table_ref: (prev_cols, live_schema)}, update_states=True
-            )
-
-        schema_changed = live_schema is not None and (
-            prev_state is None
-            or prev_state.schema_fingerprint in ("missing", "uninitialized")
-            or _columns_signature(live_schema.columns) != _columns_signature(prev_cols)
-        )
-        return DriftPatrolReport(
-            checked_tables=1,
-            changed_tables=(table_ref,) if schema_changed else (),
-            missing_tables=(table_ref,) if live_schema is None else (),
             opened_issues=tuple(opened),
             resolved_count=resolved_count,
         )

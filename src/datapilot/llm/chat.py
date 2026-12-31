@@ -7,7 +7,7 @@ import json
 import math
 import os
 import random
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, Self, runtime_checkable
 from urllib.parse import quote, quote_plus
@@ -18,6 +18,7 @@ from datapilot.core.contracts import ChatMessage, ChatToolCall
 from datapilot.core.errors import ConfigurationError, DataPilotError
 
 LlmRole = Literal["reasoning", "fast", "judge"]
+ToolChoice = Literal["auto", "none", "required"] | Mapping[str, Any]
 
 DEFAULT_LLM_TIMEOUT_SEC = 120.0
 DEFAULT_LLM_MAX_RETRIES = 3
@@ -25,31 +26,17 @@ DEFAULT_LLM_CONTEXT_WINDOW = 128_000
 DEFAULT_RETRY_BASE_DELAY_SEC = 0.5
 MAX_RETRY_DELAY_SEC = 10.0
 
-LLM_BASE_URL_ENV = "DATAPILOT_LLM_BASE_URL"
-LLM_API_KEY_ENV = "DATAPILOT_LLM_API_KEY"
-LLM_MODEL_ENV = "DATAPILOT_LLM_MODEL"
-LLM_TIMEOUT_ENV = "DATAPILOT_LLM_TIMEOUT_SEC"
-LLM_MAX_RETRIES_ENV = "DATAPILOT_LLM_MAX_RETRIES"
-LLM_CONTEXT_WINDOW_ENV = "DATAPILOT_LLM_CONTEXT_WINDOW"
-
 LLM_FAST_PREFIX = "DATAPILOT_LLM_FAST_"
 LLM_JUDGE_PREFIX = "DATAPILOT_LLM_JUDGE_"
 
 __all__ = [
     "ChatClient",
     "ChatResponse",
-    "ChatStreamChunk",
     "DEFAULT_LLM_CONTEXT_WINDOW",
     "DEFAULT_LLM_MAX_RETRIES",
     "DEFAULT_LLM_TIMEOUT_SEC",
-    "LLM_API_KEY_ENV",
-    "LLM_BASE_URL_ENV",
-    "LLM_CONTEXT_WINDOW_ENV",
     "LLM_FAST_PREFIX",
     "LLM_JUDGE_PREFIX",
-    "LLM_MAX_RETRIES_ENV",
-    "LLM_MODEL_ENV",
-    "LLM_TIMEOUT_ENV",
     "LlmConfig",
     "LlmError",
     "LlmRole",
@@ -57,6 +44,7 @@ __all__ = [
     "ModelRouter",
     "OpenAIChatClient",
     "TokenUsage",
+    "ToolChoice",
     "ToolDefinition",
 ]
 
@@ -263,16 +251,6 @@ class ChatResponse:
     finish_reason: str | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class ChatStreamChunk:
-    """Reserved incremental chunk shape for Spec C SSE streaming."""
-
-    delta_content: str = ""
-    delta_reasoning: str = ""
-    finish_reason: str | None = None
-    usage: TokenUsage | None = None
-
-
 @runtime_checkable
 class ChatClient(Protocol):
     """Minimal async chat model client protocol."""
@@ -290,21 +268,12 @@ class ChatClient(Protocol):
         messages: Sequence[ChatMessage],
         *,
         tools: Sequence[ToolDefinition] = (),
+        tool_choice: ToolChoice | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
         step_hint: int = 0,
     ) -> ChatResponse:
         """Execute one chat completion request and return a normalized response."""
-
-    def stream(
-        self,
-        messages: Sequence[ChatMessage],
-        *,
-        tools: Sequence[ToolDefinition] = (),
-        temperature: float | None = None,
-        max_tokens: int | None = None,
-    ) -> AsyncIterator[ChatStreamChunk]:
-        """Reserved streaming completion interface (implemented in Spec C)."""
 
     async def aclose(self) -> None:
         """Release underlying HTTP resources."""
@@ -512,6 +481,7 @@ class OpenAIChatClient:
         messages: Sequence[ChatMessage],
         *,
         tools: Sequence[ToolDefinition] = (),
+        tool_choice: ToolChoice | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
         step_hint: int = 0,
@@ -523,7 +493,16 @@ class OpenAIChatClient:
         }
         if tools:
             kwargs["tools"] = [tool.to_openai_tool() for tool in tools]
-            kwargs["tool_choice"] = "auto"
+            if tool_choice is None:
+                kwargs["tool_choice"] = "auto"
+            elif isinstance(tool_choice, Mapping):
+                kwargs["tool_choice"] = dict(tool_choice)
+            else:
+                kwargs["tool_choice"] = tool_choice
+        elif tool_choice is not None:
+            kwargs["tool_choice"] = (
+                dict(tool_choice) if isinstance(tool_choice, Mapping) else tool_choice
+            )
         if temperature is not None:
             kwargs["temperature"] = temperature
         if max_tokens is not None:
@@ -593,20 +572,6 @@ class OpenAIChatClient:
             finish_reason=str(finish_reason) if finish_reason is not None else None,
         )
 
-    async def stream(
-        self,
-        messages: Sequence[ChatMessage],
-        *,
-        tools: Sequence[ToolDefinition] = (),
-        temperature: float | None = None,
-        max_tokens: int | None = None,
-    ) -> AsyncIterator[ChatStreamChunk]:
-        """Reserved streaming completion hook (implemented in Spec C)."""
-        del messages, tools, temperature, max_tokens
-        raise NotImplementedError("OpenAIChatClient.stream() 将在 Spec C 实现")
-        if False:  # pragma: no cover - keeps method typed as AsyncIterator
-            yield ChatStreamChunk()
-
     async def aclose(self) -> None:
         """Close the internally owned AsyncOpenAI client."""
         if self.__owns_client:
@@ -669,6 +634,7 @@ class ModelRouter:
         messages: Sequence[ChatMessage],
         *,
         tools: Sequence[ToolDefinition] = (),
+        tool_choice: ToolChoice | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
         step_hint: int = 0,
@@ -677,26 +643,10 @@ class ModelRouter:
         return await self.client_for(role).complete(
             messages,
             tools=tools,
+            tool_choice=tool_choice,
             temperature=temperature,
             max_tokens=max_tokens,
             step_hint=step_hint,
-        )
-
-    def stream(
-        self,
-        role: LlmRole,
-        messages: Sequence[ChatMessage],
-        *,
-        tools: Sequence[ToolDefinition] = (),
-        temperature: float | None = None,
-        max_tokens: int | None = None,
-    ) -> AsyncIterator[ChatStreamChunk]:
-        """Route a streaming completion call to the client assigned to role."""
-        return self.client_for(role).stream(
-            messages,
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
         )
 
     async def aclose(self) -> None:

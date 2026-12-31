@@ -23,6 +23,7 @@ from datapilot.core import (
     ReportBlock,
     SessionTurnRecord,
     TableReportBlock,
+    deserialize_column_display_meta,
     validate_chart_eligibility,
     validate_report_blocks,
 )
@@ -113,14 +114,14 @@ def _sample_meta(
 def test_core_contract_extensions_and_backward_defaults() -> None:
     assert issubclass(DataObjectExpiredError, DataPilotError)
 
-    legacy_col = ColumnDisplayMeta(
-        key="cost",
-        display_name="花费",
-        source_kind="metric",
+    default_col = ColumnDisplayMeta(
+        key="country",
+        display_name="国家",
+        source_kind="column",
         lane="green",
     )
-    assert legacy_col.value_type is None
-    assert legacy_col.semantic_role is None
+    assert default_col.value_type == "categorical"
+    assert default_col.semantic_role == "dimension"
 
     legacy_turn = SessionTurnRecord(
         turn_index=1,
@@ -416,3 +417,26 @@ def test_chart_eligibility_structural_prerequisites_and_report_blocks_batch() ->
     assert any("missing_delta" in e for e in batch_errs)
     assert any("obj_999" in e for e in batch_errs)
     assert any("ghost_col" in e for e in batch_errs)
+
+
+def test_deserialize_column_display_meta_handles_null_and_rejects_invalid() -> None:
+    meta = deserialize_column_display_meta(
+        {
+            "key": "country",
+            "display_name": "国家",
+            "value_type": None,
+            "semantic_role": None,
+        }
+    )
+    assert meta.value_type == "categorical"
+    assert meta.semantic_role == "dimension"
+
+    with pytest.raises(ValueError, match="value_type"):
+        deserialize_column_display_meta(
+            {"key": "country", "display_name": "国家", "value_type": "bogus"}
+        )
+
+    with pytest.raises(ValueError, match="semantic_role"):
+        deserialize_column_display_meta(
+            {"key": "country", "display_name": "国家", "semantic_role": "bogus"}
+        )

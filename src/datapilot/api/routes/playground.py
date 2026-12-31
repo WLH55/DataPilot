@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
-from datapilot.api.deps import ServicesDep, require_admin_auth
+from datapilot.api.deps import ServicesDep, require_admin_auth, resolve_domain_datasource_code
 from datapilot.api.responses import ApiResponse, ok
 from datapilot.api.schemas import (
     PlaygroundExpandTableRequest,
@@ -16,8 +16,9 @@ from datapilot.api.schemas import (
     serialize_value,
 )
 from datapilot.core.errors import NotFoundError
+from datapilot.data.executor import load_release_guardrail_context
 from datapilot.data.guardrails.models import GuardrailContext
-from datapilot.semantic.retriever import AccessScope, BlockedAssetNotice
+from datapilot.semantic.retriever import AccessScope
 
 router = APIRouter(
     prefix="/api/v1/semantic/playground",
@@ -73,54 +74,14 @@ async def _load_guardrail_context(
         rls_filters=_normalize_rls_filters(body.rls_filters),
         rls_bypass=body.rls_bypass,
     )
-    table_refs = [tbl.table_ref for tbl in snap.package.tables]
-    states = await services.warehouse_store.list_table_states(table_refs=table_refs)
-    watermarks = {s.table_ref: s.watermark_date for s in states if s.watermark_date}
-    drifts = await services.warehouse_store.list_drift_issues(
-        domain_code=body.domain_code,
-        include_resolved=False,
-    )
-    blocked = [
-        BlockedAssetNotice(
-            asset_type=d.asset_type,
-            asset_key=d.asset_key,
-            table_ref=d.table_ref,
-            column_name=d.column_name,
-            drift_kind=d.drift_kind,
-            detail=d.detail,
-        )
-        for d in drifts
-    ]
-    ctx = GuardrailContext.from_release_package(
-        snap.package,
+    ctx, _ = await load_release_guardrail_context(
+        services.asset_store,
+        services.warehouse_store,
+        body.domain_code,
         access_scope=scope,
         visible_table_refs=visible_refs,
-        watermarks=watermarks,
-        blocked_assets=blocked,
     )
     return ctx, domain_datasources
-
-
-def _resolve_datasource_code(
-    explicit_code: str | None,
-    domain_datasources: list[str],
-    domain_code: str,
-) -> str:
-    if not domain_datasources:
-        raise ValueError(f"模块 '{domain_code}' 下未绑定任何数据表，无法定位数据源")
-    if explicit_code:
-        if explicit_code not in domain_datasources:
-            raise ValueError(
-                f"数据源 '{explicit_code}' 不属于模块 '{domain_code}' 已发布数据源 "
-                f"({', '.join(domain_datasources)})，已拒绝跨数据源执行"
-            )
-        return explicit_code
-    if len(domain_datasources) == 1:
-        return domain_datasources[0]
-    raise ValueError(
-        f"模块 '{domain_code}' 包含多个数据源 ({', '.join(domain_datasources)})，"
-        "请显式指定 datasource_code"
-    )
 
 
 @router.post("/retrieve")
@@ -209,7 +170,9 @@ async def playground_run_sql(
     if snap is None:
         raise NotFoundError(f"模块 '{body.domain_code}' 尚未发布生效版本")
     domain_datasources = sorted({tbl.datasource for tbl in snap.package.tables})
-    ds_code = _resolve_datasource_code(body.datasource_code, domain_datasources, body.domain_code)
+    ds_code = resolve_domain_datasource_code(
+        body.datasource_code, domain_datasources, body.domain_code
+    )
     ctx, _ = await _load_guardrail_context(services, body, restrict_to_datasource=ds_code)
     adapter, default_db = await services.warehouse_store.open_adapter(ds_code)
     result = await services.executor.execute(

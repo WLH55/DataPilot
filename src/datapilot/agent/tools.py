@@ -1,4 +1,4 @@
-"""Five read-only atomic Agent tools, port protocols, and incremental GuardrailContext."""
+"""Read-only atomic Agent tools, visualization/HITL helpers, and incremental GuardrailContext."""
 
 from __future__ import annotations
 
@@ -31,8 +31,10 @@ from datapilot.semantic.assets import (
     MetricAsset,
     RuleAsset,
     SingleMetricAsset,
+    ValueAnchorAsset,
     VerifiedQueryAsset,
 )
+from datapilot.semantic.bm25 import MatchedValueAnchor
 from datapilot.semantic.join_graph import JoinPathsResult
 from datapilot.semantic.retriever import (
     AccessScope,
@@ -42,6 +44,7 @@ from datapilot.semantic.retriever import (
 )
 
 __all__ = [
+    "ASK_USER_TOOL_DEFINITION",
     "AgentPorts",
     "AgentToolExecutor",
     "RENDER_REPORT_BLOCK_TOOL_DEFINITION",
@@ -49,6 +52,7 @@ __all__ = [
     "ToolArgumentError",
     "ToolExecutionOutcome",
     "compress_columns_for_llm",
+    "parse_ask_user_arguments",
 ]
 
 _REPORT_BLOCKS_ADAPTER: TypeAdapter[list[ReportBlock]] = TypeAdapter(list[ReportBlock])
@@ -285,6 +289,66 @@ RENDER_REPORT_BLOCK_TOOL_DEFINITION = ToolDefinition(
         "required": ["blocks"],
     },
 )
+
+ASK_USER_TOOL_DEFINITION = ToolDefinition(
+    name="ask_user",
+    description=(
+        "在深度分析遇到开放式大问题或关键口径歧义时暂停会话，向用户展示分析大纲要点与"
+        "快捷选项并等待用户确认后原位续跑；若需求已明确则直接查数分析，单轮最多调用 1 次。"
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "question": {
+                "type": "string",
+                "description": "向用户提出的简明中文确认问题或大纲引导语",
+            },
+            "outline": {
+                "type": "array",
+                "items": {"type": "string"},
+                "maxItems": 8,
+                "description": "可选，拟执行的 3~4 条结构化分析大纲步骤",
+            },
+            "options": {
+                "type": "array",
+                "items": {"type": "string"},
+                "maxItems": 6,
+                "description": "可选，供用户一键点击确认或偏好的 2~4 个快捷回复选项",
+            },
+        },
+        "required": ["question"],
+    },
+)
+
+
+def parse_ask_user_arguments(
+    args: Mapping[str, Any],
+) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+    """Validate and normalize ask_user tool arguments."""
+    raw_q = args.get("question")
+    if not isinstance(raw_q, str) or not raw_q.strip():
+        raise ToolArgumentError("参数 'question' 必须为非空字符串")
+    question = raw_q.strip()
+
+    raw_outline = args.get("outline")
+    outline_items: list[str] = []
+    if raw_outline is not None:
+        if not isinstance(raw_outline, list):
+            raise ToolArgumentError("参数 'outline' 必须为字符串数组")
+        for item in raw_outline[:8]:
+            if isinstance(item, str) and item.strip():
+                outline_items.append(item.strip())
+
+    raw_options = args.get("options")
+    option_items: list[str] = []
+    if raw_options is not None:
+        if not isinstance(raw_options, list):
+            raise ToolArgumentError("参数 'options' 必须为字符串数组")
+        for item in raw_options[:6]:
+            if isinstance(item, str) and item.strip():
+                option_items.append(item.strip())
+
+    return question, tuple(outline_items), tuple(option_items)
 
 
 class ToolArgumentError(ValueError):
@@ -646,6 +710,15 @@ def _serialize_vq(vq: VerifiedQueryAsset) -> dict[str, Any]:
     return {"code": vq.code, "q": vq.question, "sql": _compress_sql_for_llm(vq.sql)}
 
 
+def _serialize_value_anchor(anchor: MatchedValueAnchor | ValueAnchorAsset) -> dict[str, Any]:
+    return {
+        "table_ref": anchor.table_ref,
+        "col": anchor.column_name,
+        "raw": anchor.raw_value,
+        "label": anchor.label,
+    }
+
+
 def _collect_retrieval_constant_texts(result: RetrievalResult) -> list[str]:
     texts: list[str] = []
     for rule in result.rules:
@@ -729,7 +802,7 @@ def _parse_obj_seq(obj_id: str) -> int:
 
 
 class AgentToolExecutor:
-    """Stateful per-turn executor for the 5 read-only Spec B atomic tools."""
+    """Stateful per-turn executor for read-only warehouse/DuckDB, semantic, and report tools."""
 
     def __init__(
         self,
@@ -762,18 +835,41 @@ class AgentToolExecutor:
         self._session_objects: dict[str, DataObjectMeta] = {m.obj_id: m for m in existing_objects}
         self._materialized_objects: list[MaterializedDataObject] = []
         self._report_blocks: list[ReportBlock] = []
+        self._pre_revision_blocks: list[ReportBlock] = []
+        self._replace_blocks_on_next_submit = False
         self._retrieved_constant_texts: list[str] = []
         self._executed_sqls: list[dict[str, Any]] = []
+
+    def begin_judge_revision(self) -> None:
+        """Snapshot pre-revision blocks and replace them cleanly if resubmitted."""
+        self._pre_revision_blocks = list(self._report_blocks)
+        self._replace_blocks_on_next_submit = True
+
+    def rollback_judge_revision(self) -> None:
+        """Restore pre-revision report blocks when a judge revision is aborted."""
+        self._report_blocks = list(self._pre_revision_blocks)
+        self._pre_revision_blocks = []
+        self._replace_blocks_on_next_submit = False
+
+    @property
+    def has_pending_block_replacement(self) -> bool:
+        """Return True if revision started without a subsequent successful block submission."""
+        return self._replace_blocks_on_next_submit
+
+    def clear_stale_pre_revision_blocks(self) -> bool:
+        """Drop stale pre-revision blocks when revision changed data without re-charting."""
+        if not self._replace_blocks_on_next_submit:
+            return False
+        had_stale = bool(self._report_blocks)
+        self._report_blocks = []
+        self._pre_revision_blocks = []
+        self._replace_blocks_on_next_submit = False
+        return had_stale
 
     @property
     def guardrail_context(self) -> GuardrailContext:
         """Current incrementally merged Gate-1/Gate-2 GuardrailContext."""
         return self._guardrail_context
-
-    @property
-    def session_objects(self) -> dict[str, DataObjectMeta]:
-        """All historical and newly materialized DataObjectMeta entries in this session."""
-        return dict(self._session_objects)
 
     @property
     def materialized_objects(self) -> tuple[MaterializedDataObject, ...]:
@@ -889,15 +985,7 @@ class AgentToolExecutor:
                 for group in res.fallback_join_paths
             ]
         if res.value_anchors:
-            payload["value_anchors"] = [
-                {
-                    "table_ref": a.table_ref,
-                    "col": a.column_name,
-                    "raw": a.raw_value,
-                    "label": a.label,
-                }
-                for a in res.value_anchors
-            ]
+            payload["value_anchors"] = [_serialize_value_anchor(a) for a in res.value_anchors]
         if res.verified_queries:
             payload["verified_queries"] = [_serialize_vq(vq) for vq in res.verified_queries]
         if res.blocked_assets:
@@ -973,10 +1061,7 @@ class AgentToolExecutor:
             "table": _serialize_table_view(expanded.table_view),
             "joins": [_serialize_join(j) for j in expanded.direct_joins],
             "rules": [_serialize_rule(r) for r in expanded.rules],
-            "value_anchors": [
-                {"col": a.column_name, "raw": a.raw_value, "label": a.label}
-                for a in expanded.value_anchors
-            ],
+            "value_anchors": [_serialize_value_anchor(a) for a in expanded.value_anchors],
         }
         if expanded.blocked_assets:
             payload["blocked_assets"] = [
@@ -1471,7 +1556,11 @@ class AgentToolExecutor:
                     rows_by_id[oid] = hist_mat.rows
 
         violations = validate_report_blocks(parsed_blocks, objects_by_id, rows_by_id)
-        existing_block_ids = {b.block_id for b in self._report_blocks}
+        existing_block_ids = (
+            set()
+            if self._replace_blocks_on_next_submit
+            else {b.block_id for b in self._report_blocks}
+        )
         for idx, block in enumerate(parsed_blocks, start=1):
             if block.block_id in existing_block_ids:
                 violations.append(f"第 {idx} 个块 ({block.block_id}): block_id 与本轮已提交块重复")
@@ -1495,12 +1584,18 @@ class AgentToolExecutor:
                 },
             )
 
-        self._report_blocks.extend(parsed_blocks)
+        replaced_previous = self._replace_blocks_on_next_submit and bool(self._report_blocks)
+        if self._replace_blocks_on_next_submit:
+            self._report_blocks = list(parsed_blocks)
+            self._replace_blocks_on_next_submit = False
+        else:
+            self._report_blocks.extend(parsed_blocks)
         dumped_blocks = [b.model_dump(mode="json") for b in parsed_blocks]
         ok_payload = {
             "status": "ok",
             "accepted_count": len(dumped_blocks),
             "block_ids": [b["block_id"] for b in dumped_blocks],
+            "replaced_previous": replaced_previous,
         }
         return ToolExecutionOutcome(
             content=truncate_tool_payload(ok_payload, max_chars=MAX_TOOL_OUTPUT_CHARS),
@@ -1512,5 +1607,6 @@ class AgentToolExecutor:
                 "status": "ok",
                 "block_count": len(dumped_blocks),
                 "blocks": dumped_blocks,
+                "replaced_previous": replaced_previous,
             },
         )

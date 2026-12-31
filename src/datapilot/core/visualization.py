@@ -154,17 +154,11 @@ def _is_temporal(col: ColumnDisplayMeta) -> bool:
 
 
 def _is_numeric(col: ColumnDisplayMeta) -> bool:
-    if col.value_type is not None:
-        return col.value_type == "numeric"
-    return col.semantic_role == "measure" or col.additivity is not None
+    return col.value_type == "numeric"
 
 
 def _is_measure(col: ColumnDisplayMeta) -> bool:
-    if col.semantic_role is not None:
-        return col.semantic_role == "measure"
-    if col.additivity is not None or col.source_kind == "metric":
-        return True
-    return col.value_type == "numeric"
+    return col.semantic_role == "measure"
 
 
 def _is_negative_number(value: Any) -> bool:

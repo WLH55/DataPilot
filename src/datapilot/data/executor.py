@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Sequence
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
 
 import pymysql
 
+from datapilot.core.errors import NotFoundError
 from datapilot.data.adapters.base import CostCheckConfig, WarehouseAdapter
 from datapilot.data.guardrails.models import (
     CostCheckSummary,
@@ -16,8 +19,18 @@ from datapilot.data.guardrails.models import (
 from datapilot.data.guardrails.sql_guardrail import SqlGuardrail
 from datapilot.data.guardrails.translator import ResultTranslator
 from datapilot.semantic.probes import is_schema_drift_db_error
+from datapilot.semantic.retriever import AccessScope, BlockedAssetNotice
 
-__all__ = ["DEFAULT_MAX_QUERY_ROWS", "MAX_QUERY_ROWS_HARD_CAP", "SafeQueryExecutor"]
+if TYPE_CHECKING:
+    from datapilot.semantic.store import ReleaseSnapshot, SemanticAssetStore
+    from datapilot.semantic.warehouse_store import WarehouseSyncStore
+
+__all__ = [
+    "DEFAULT_MAX_QUERY_ROWS",
+    "MAX_QUERY_ROWS_HARD_CAP",
+    "SafeQueryExecutor",
+    "load_release_guardrail_context",
+]
 
 DEFAULT_MAX_QUERY_ROWS = 10_000
 MAX_QUERY_ROWS_HARD_CAP = 100_000
@@ -36,14 +49,12 @@ class SafeQueryExecutor:
     def __init__(
         self,
         *,
-        guardrail: SqlGuardrail | None = None,
-        translator: ResultTranslator | None = None,
         guardrail_config: GuardrailConfig | None = None,
         cost_config: CostCheckConfig | None = None,
     ) -> None:
-        cfg = guardrail_config or (guardrail.config if guardrail is not None else GuardrailConfig())
-        self._guardrail = guardrail or SqlGuardrail(cfg)
-        self._translator = translator or ResultTranslator(cfg)
+        cfg = guardrail_config or GuardrailConfig()
+        self._guardrail = SqlGuardrail(cfg)
+        self._translator = ResultTranslator(cfg)
         self._cost_config = cost_config or CostCheckConfig(
             max_partitions=cfg.max_partition_span_days
         )
@@ -161,3 +172,45 @@ class SafeQueryExecutor:
             cost_check=cost_summary,
             is_truncated=is_truncated,
         )
+
+
+async def load_release_guardrail_context(
+    asset_store: SemanticAssetStore,
+    warehouse_store: WarehouseSyncStore,
+    domain_code: str,
+    *,
+    access_scope: AccessScope,
+    visible_table_refs: Sequence[str] | None = None,
+    reference_now: datetime | None = None,
+) -> tuple[GuardrailContext, ReleaseSnapshot]:
+    """Load the active release package, watermarks, and open drifts into a GuardrailContext."""
+    snap = await asset_store.get_active_release(domain_code)
+    if snap is None:
+        raise NotFoundError(f"模块 '{domain_code}' 尚未发布生效版本")
+    table_refs = [tbl.table_ref for tbl in snap.package.tables]
+    states = await warehouse_store.list_table_states(table_refs=table_refs)
+    watermarks = {s.table_ref: s.watermark_date for s in states if s.watermark_date}
+    drifts = await warehouse_store.list_drift_issues(
+        domain_code=domain_code,
+        include_resolved=False,
+    )
+    blocked = [
+        BlockedAssetNotice(
+            asset_type=d.asset_type,
+            asset_key=d.asset_key,
+            table_ref=d.table_ref,
+            column_name=d.column_name,
+            drift_kind=d.drift_kind,
+            detail=d.detail,
+        )
+        for d in drifts
+    ]
+    ctx = GuardrailContext.from_release_package(
+        snap.package,
+        access_scope=access_scope,
+        visible_table_refs=visible_table_refs,
+        watermarks=watermarks,
+        blocked_assets=blocked,
+        reference_now=reference_now,
+    )
+    return ctx, snap

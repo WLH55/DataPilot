@@ -13,14 +13,13 @@ import pyarrow.parquet as pq
 import pytest
 
 from datapilot.api import cli as agent_cli
-from datapilot.core.contracts import ColumnDisplayMeta, DataObjectMeta
-from datapilot.data.parquet_store import (
+from datapilot.core.contracts import (
     SHANGHAI_TZ,
-    LocalParquetStore,
+    ColumnDisplayMeta,
+    DataObjectMeta,
     check_object_invalidation_reason,
-    invalidate_and_cleanup_objects,
-    validate_parquet_ids,
 )
+from datapilot.data.parquet_store import LocalParquetStore, validate_parquet_ids
 
 
 def _sample_cols() -> tuple[ColumnDisplayMeta, ...]:
@@ -226,19 +225,3 @@ def test_deterministic_direct_invalidation_ttl_day_rollover_and_watermark(
         )
         is None
     )
-
-    updated, newly_inv, reasons = invalidate_and_cleanup_objects(
-        "s1",
-        [obj_ttl, obj_rollover, obj_wm, obj_valid],
-        parquet_store=store,
-        current_watermarks={t_ref: "2026-06-15"},
-        now_utc=t_after_midnight,
-    )
-    assert newly_inv == ["obj_1", "obj_2", "obj_3"]
-    assert set(reasons.keys()) == {"obj_1", "obj_2", "obj_3"}
-    assert not store.exists("s1", "obj_1")
-    assert not store.exists("s1", "obj_2")
-    assert not store.exists("s1", "obj_3")
-    assert store.exists("s1", "obj_4")
-    assert updated[3].invalidated_at is None
-    assert all(m.invalidated_at == t_after_midnight for m in updated[:3])

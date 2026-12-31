@@ -33,6 +33,7 @@ import type {
   ColumnDisplayMeta,
   DataObjectMeta,
   FrozenObjectSnapshot,
+  JudgeReview,
   KpiReportBlock,
   ObjectRowsResponse,
   ReportBlock,
@@ -42,6 +43,7 @@ import { cn, formatDateTime } from "@/lib/utils";
 import { Badge, Button } from "@/components/ui/primitives";
 import { DataTableView } from "./DataTableView";
 import { EChartCanvas, type EChartCanvasHandle } from "./EChartCanvas";
+import { JudgeReviewBanner } from "./JudgeReviewBanner";
 
 interface ResolvedObjectData {
   objId: string;
@@ -64,6 +66,7 @@ interface ReportCanvasProps {
   blocks: ReportBlock[];
   frozenObjects?: Record<string, FrozenObjectSnapshot>;
   dataObjects?: DataObjectMeta[];
+  judgeReview?: JudgeReview | null;
   isStreaming?: boolean;
   onClose: () => void;
 }
@@ -230,7 +233,7 @@ function ChartOrTableBlockCard({
             <div>
               <div className="font-semibold">该对象缓存已过期（DATA_OBJECT_EXPIRED）</div>
               <div className="mt-0.5 text-amber-800">
-                本地临时结果已超 24 小时或跨自然日失效，请重新发起查询并开启可视化报告以永久定格。
+                本地临时结果已超 24 小时或跨自然日失效，请重新发起提问以获取最新结果并定格可视化报告。
               </div>
             </div>
           </div>
@@ -393,6 +396,7 @@ export function ReportCanvas({
   blocks,
   frozenObjects,
   dataObjects,
+  judgeReview,
   isStreaming = false,
   onClose,
 }: ReportCanvasProps) {
@@ -615,6 +619,7 @@ export function ReportCanvas({
 
       {/* Report Blocks Feed */}
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        {judgeReview && <JudgeReviewBanner review={judgeReview} />}
         {blocks.map((block) => {
           const entry = resolvedMap.get(block.obj_id);
           if (block.kind === "kpi") {

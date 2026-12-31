@@ -12,16 +12,16 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from datapilot.agent.grounding import GroundingSeverity
+from datapilot.core.contracts import SESSION_ID_PATTERN
 from datapilot.core.env import AppEnv
 from datapilot.data.adapters.base import DatasourceOptions, WarehouseEngine
 from datapilot.semantic.assets import (
-    AssetStatus,
     AssetType,
     CodeStr,
     NonEmptyStr,
     TablePartStr,
 )
-from datapilot.semantic.proposal_store import ProposalStatus, ProposalType
+from datapilot.semantic.proposal_store import ProposalType
 from datapilot.semantic.store import StoredAsset
 
 
@@ -201,21 +201,23 @@ class PlaygroundSqlRequest(_StrictRequest):
 
 
 # ---------------------------------------------------------------------------
-# Agent Ask (Spec A synchronous debug endpoint)
+# Agent Ask & Session/Report Contracts
 # ---------------------------------------------------------------------------
 
 
 class AgentAskRequest(_StrictRequest):
     question: NonEmptyStr
     domain_code: CodeStr | None = None
-    session_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    session_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
     allowed_table_refs: list[str] | None = None
     rls_filters: dict[str, list[str]] = Field(default_factory=dict)
     rls_bypass: bool = False
     can_view_masked: bool = True
     can_view_confidential: bool = False
     reference_date: date | None = None
-    enable_visualization: bool = False
+    mode: Literal["fast", "deep"] = "fast"
+    enable_visualization: bool = True
+    force_visualization: bool = False
 
 
 class AgentAskResponse(BaseModel):
@@ -223,6 +225,9 @@ class AgentAskResponse(BaseModel):
     answer: str
     model: str
     steps: int
+    status: str = "completed"
+    pending_ask: dict[str, Any] | None = None
+    judge_review: dict[str, Any] | None = None
     grounding_passed: bool
     grounding_severity: GroundingSeverity = "pass"
     grounding_retries: int
@@ -257,6 +262,7 @@ class SessionListItem(BaseModel):
     domain_code: str | None = None
     turn_count: int = 0
     has_reports: bool = False
+    status: str = "completed"
     created_at: str | None = None
     updated_at: str | None = None
 
@@ -299,6 +305,7 @@ class AgentSessionDetailResponse(BaseModel):
     updated_at: str | None = None
     turns: list[dict[str, Any]] = Field(default_factory=list)
     data_objects: list[dict[str, Any]] = Field(default_factory=list)
+    pending_ask: dict[str, Any] | None = None
 
 
 class HealthResponse(BaseModel):
@@ -306,7 +313,3 @@ class HealthResponse(BaseModel):
     env: AppEnv = "dev"
     auth_mode: Literal["token", "dev_anonymous", "unconfigured"]
     patrol_interval_minutes: int
-
-
-class AssetStatusSummary(BaseModel):
-    status: AssetStatus | ProposalStatus

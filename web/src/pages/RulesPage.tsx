@@ -52,19 +52,19 @@ export function RulesPage() {
   const [vqNote, setVqNote] = useState("");
 
   const rulesQuery = useQuery({
-    queryKey: ["assets", "rule", selectedDomainCode],
+    queryKey: ["assets", "rule", selectedDomainCode, { includeDisabled: true }],
     queryFn: () =>
       api.listAssets({ asset_type: "rule", domain_code: selectedDomainCode, include_disabled: true }),
     enabled: Boolean(selectedDomainCode),
   });
 
   const anchorsQuery = useQuery({
-    queryKey: ["assets", "value_anchor"],
+    queryKey: ["assets", "value_anchor", { includeDisabled: true }],
     queryFn: () => api.listAssets({ asset_type: "value_anchor", include_disabled: true }),
   });
 
   const vqQuery = useQuery({
-    queryKey: ["assets", "verified_query", selectedDomainCode],
+    queryKey: ["assets", "verified_query", selectedDomainCode, { includeDisabled: true }],
     queryFn: () =>
       api.listAssets({
         asset_type: "verified_query",
@@ -75,12 +75,12 @@ export function RulesPage() {
   });
 
   const tablesQuery = useQuery({
-    queryKey: ["assets", "table"],
+    queryKey: ["assets", "table", { includeDisabled: false }],
     queryFn: () => api.listAssets({ asset_type: "table", include_disabled: false }),
   });
 
   const vaColsQuery = useQuery({
-    queryKey: ["assets", "column", vaTable],
+    queryKey: ["assets", "column", vaTable, { includeDisabled: false }],
     queryFn: () => api.listAssets({ asset_type: "column", table_ref: vaTable, include_disabled: false }),
     enabled: Boolean(vaTable),
   });

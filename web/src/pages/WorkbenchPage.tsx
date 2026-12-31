@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Compass,
   Database,
   FileBarChart2,
   KeyRound,
@@ -21,28 +22,32 @@ import {
   Square,
   Trash2,
   UserCheck,
+  XCircle,
+  Zap,
 } from "lucide-react";
 import {
   api,
   ApiError,
   getStoredActor,
-  getStoredToken,
   setStoredActor,
-  setStoredToken,
   setUnauthorizedHandler,
 } from "@/lib/api";
 import { streamAgentAsk } from "@/lib/sse";
 import type {
   AgentStreamEvent,
   DataObjectMeta,
+  ExecutionMode,
   FrozenObjectSnapshot,
+  JudgeReview,
+  PendingAsk,
   ReportBlock,
   ReportListItem,
   SessionDetail,
   SessionTurnRecord,
 } from "@/lib/types";
-import { cn, formatDateTime } from "@/lib/utils";
-import { AlertBanner, Badge, Button, Input, Modal } from "@/components/ui/primitives";
+import { cn, formatDateTime, parseRlsText } from "@/lib/utils";
+import { AdminTokenModal } from "@/components/AdminTokenModal";
+import { AlertBanner, Badge, Button } from "@/components/ui/primitives";
 import { ChatMessageBubble } from "@/components/workbench/ChatMessageBubble";
 import { ReportCanvas } from "@/components/workbench/ReportCanvas";
 
@@ -51,6 +56,7 @@ interface ActiveReportFocus {
   title: string;
   blocks: ReportBlock[];
   frozenObjects?: Record<string, FrozenObjectSnapshot>;
+  judgeReview?: JudgeReview | null;
 }
 
 interface LiveStepItem {
@@ -66,31 +72,11 @@ const SAMPLE_PROMPTS = [
   "按国家拆解本月消耗 Top 10 并给出结论",
 ];
 
-function parseRlsText(raw: string): Record<string, string[]> {
-  const result: Record<string, string[]> = {};
-  for (const segment of raw.split(/[;\n]+/)) {
-    const trimmed = segment.trim();
-    if (!trimmed) continue;
-    const eqIdx = trimmed.indexOf("=");
-    if (eqIdx <= 0) continue;
-    const key = trimmed.slice(0, eqIdx).trim();
-    const values = trimmed
-      .slice(eqIdx + 1)
-      .split(/[,，]/)
-      .map((v) => v.trim())
-      .filter(Boolean);
-    if (key && values.length > 0) {
-      result[key] = values;
-    }
-  }
-  return result;
-}
-
 function extractReportBlock(data: Record<string, unknown>): ReportBlock | null {
-  const candidate =
-    typeof data.block === "object" && data.block !== null
-      ? (data.block as Record<string, unknown>)
-      : data;
+  if (typeof data.block !== "object" || data.block === null) {
+    return null;
+  }
+  const candidate = data.block as Record<string, unknown>;
   if (
     typeof candidate.block_id === "string" &&
     typeof candidate.kind === "string" &&
@@ -116,16 +102,17 @@ export function WorkbenchPage() {
   const [referenceDate, setReferenceDate] = useState<string>("");
   const [actor, setActorState] = useState<string>(() => getStoredActor());
   const [tokenModalOpen, setTokenModalOpen] = useState(false);
-  const [tokenInput, setTokenInput] = useState(() => getStoredToken());
 
-  // Composer & visualization toggle (explicitly default OFF)
+  // Composer & dual-mode switcher (fast default | deep analysis; AI decides visuals autonomously)
   const [question, setQuestion] = useState("");
-  const [enableVisualization, setEnableVisualization] = useState(false);
+  const [mode, setMode] = useState<ExecutionMode>("fast");
 
-  // Active session & report canvas focus
+  // Active session, HITL pause state & report canvas focus
   const [activeSessionId, setActiveSessionId] = useState<string | null>(routeSessionId ?? null);
   const [localTurns, setLocalTurns] = useState<SessionTurnRecord[]>([]);
   const [localDataObjects, setLocalDataObjects] = useState<DataObjectMeta[]>([]);
+  const [pendingAsk, setPendingAsk] = useState<PendingAsk | null>(null);
+  const [cancellingAsk, setCancellingAsk] = useState(false);
   const [activeReport, setActiveReport] = useState<ActiveReportFocus | null>(null);
   const [pendingFocusTurnIndex, setPendingFocusTurnIndex] = useState<number | null>(null);
 
@@ -149,6 +136,7 @@ export function WorkbenchPage() {
     if (!routeSessionId) {
       setLocalTurns([]);
       setLocalDataObjects([]);
+      setPendingAsk(null);
       setActiveReport(null);
     }
   }, [routeSessionId]);
@@ -190,6 +178,7 @@ export function WorkbenchPage() {
     if (!detail) return;
     setLocalTurns(detail.turns ?? []);
     setLocalDataObjects(detail.data_objects ?? []);
+    setPendingAsk(detail.status === "waiting_user" ? (detail.pending_ask ?? null) : null);
 
     if (pendingFocusTurnIndex !== null) {
       const targetTurn = detail.turns.find((t) => t.turn_index === pendingFocusTurnIndex);
@@ -199,25 +188,31 @@ export function WorkbenchPage() {
           title: targetTurn.report_blocks[0]?.title || targetTurn.user_question,
           blocks: targetTurn.report_blocks,
           frozenObjects: targetTurn.frozen_objects,
+          judgeReview: targetTurn.judge_review ?? null,
         });
       }
       setPendingFocusTurnIndex(null);
     } else if (activeReport) {
       const updatedTurn = detail.turns.find((t) => t.turn_index === activeReport.turnIndex);
-      if (updatedTurn && updatedTurn.report_blocks && updatedTurn.report_blocks.length > 0) {
-        setActiveReport({
-          turnIndex: updatedTurn.turn_index,
-          title: updatedTurn.report_blocks[0]?.title || updatedTurn.user_question,
-          blocks: updatedTurn.report_blocks,
-          frozenObjects: updatedTurn.frozen_objects,
-        });
+      if (updatedTurn) {
+        if (updatedTurn.report_blocks && updatedTurn.report_blocks.length > 0) {
+          setActiveReport({
+            turnIndex: updatedTurn.turn_index,
+            title: updatedTurn.report_blocks[0]?.title || updatedTurn.user_question,
+            blocks: updatedTurn.report_blocks,
+            frozenObjects: updatedTurn.frozen_objects,
+            judgeReview: updatedTurn.judge_review ?? null,
+          });
+        } else {
+          setActiveReport(null);
+        }
       }
     }
   }, [sessionDetailQuery.data, pendingFocusTurnIndex]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [localTurns.length, liveSteps.length, pendingQuestion]);
+  }, [localTurns.length, liveSteps.length, pendingQuestion, pendingAsk]);
 
   const publishedDomains = useMemo(
     () => (domainsQuery.data ?? []).filter((d) => d.active_version !== null),
@@ -234,12 +229,6 @@ export function WorkbenchPage() {
     void queryClient.invalidateQueries({ queryKey: ["agent-reports"] });
   };
 
-  const handleSaveToken = () => {
-    setStoredToken(tokenInput);
-    setTokenModalOpen(false);
-    void queryClient.invalidateQueries();
-  };
-
   const handleNewChat = () => {
     if (isStreaming) {
       abortControllerRef.current?.abort();
@@ -247,6 +236,7 @@ export function WorkbenchPage() {
     setActiveSessionId(null);
     setLocalTurns([]);
     setLocalDataObjects([]);
+    setPendingAsk(null);
     setActiveReport(null);
     setStreamNotice(null);
     setLiveSteps([]);
@@ -257,9 +247,35 @@ export function WorkbenchPage() {
   const handleSelectSession = (sid: string) => {
     setStreamNotice(null);
     setActiveReport(null);
+    setPendingAsk(null);
     setPendingFocusTurnIndex(null);
     setActiveSessionId(sid);
     navigate(`/workbench/${encodeURIComponent(sid)}`);
+  };
+
+  const handleCancelPendingAsk = async () => {
+    if (!activeSessionId || cancellingAsk || isStreaming) return;
+    setCancellingAsk(true);
+    setStreamNotice(null);
+    try {
+      await api.cancelAgentPendingAsk(activeSessionId);
+      setPendingAsk(null);
+      setStreamNotice({
+        tone: "indigo",
+        text: "已取消本次深度分析大纲确认，你可以直接发起新的提问。",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["agent-sessions"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["agent-session-detail", activeSessionId],
+      });
+    } catch (err) {
+      setStreamNotice({
+        tone: "rose",
+        text: err instanceof Error ? err.message : "取消待确认状态失败",
+      });
+    } finally {
+      setCancellingAsk(false);
+    }
   };
 
   const handleDeleteSession = async (sid: string) => {
@@ -291,6 +307,7 @@ export function WorkbenchPage() {
           title: targetTurn.report_blocks[0]?.title || item.title,
           blocks: targetTurn.report_blocks,
           frozenObjects: targetTurn.frozen_objects,
+          judgeReview: targetTurn.judge_review ?? null,
         });
         setPendingFocusTurnIndex(null);
         return;
@@ -305,18 +322,31 @@ export function WorkbenchPage() {
   };
 
   const runAskStream = useCallback(
-    async (promptText: string, forceViz?: boolean) => {
+    async (promptText: string, options?: { forceVisualization?: boolean; overrideMode?: ExecutionMode }) => {
       const trimmed = promptText.trim();
       if (!trimmed || isStreaming) return;
 
-      const useViz = forceViz !== undefined ? forceViz : enableVisualization;
+      const resumingAsk = pendingAsk;
+      const effectiveMode: ExecutionMode =
+        options?.overrideMode ?? (resumingAsk ? resumingAsk.mode : mode);
+      const forceViz = Boolean(options?.forceVisualization);
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
       setIsStreaming(true);
-      setPendingQuestion(trimmed);
+      setPendingAsk(null);
+      setPendingQuestion(resumingAsk ? `${resumingAsk.turn_question}\n（补充确认：${trimmed}）` : trimmed);
       setStreamNotice(null);
-      setLiveSteps([{ id: "init", kind: "thinking", label: "正在连接智能分析引擎..." }]);
+      setLiveSteps([
+        {
+          id: "init",
+          kind: "thinking",
+          label:
+            effectiveMode === "deep"
+              ? "正在启动深度分析引擎..."
+              : "正在连接极速问数引擎...",
+        },
+      ]);
 
       const streamedBlocks: ReportBlock[] = [];
       let resolvedSessionId = activeSessionId;
@@ -332,7 +362,9 @@ export function WorkbenchPage() {
             rls_filters: parsedRls,
             rls_bypass: rlsBypass,
             reference_date: referenceDate || null,
-            enable_visualization: useViz,
+            mode: effectiveMode,
+            enable_visualization: true,
+            force_visualization: forceViz,
           },
           {
             signal: controller.signal,
@@ -367,14 +399,51 @@ export function WorkbenchPage() {
                     label: ev.message || `工具 ${ev.tool_name || ""} 执行完成`,
                   },
                 ]);
+              } else if (ev.event === "judge_start") {
+                setLiveSteps((prev) => [
+                  ...prev,
+                  {
+                    id: `js-${prev.length}`,
+                    kind: "judge_start",
+                    step: ev.step,
+                    label: ev.message || "正在由独立裁判核查报告口径与证据链...",
+                  },
+                ]);
+              } else if (ev.event === "judge_result") {
+                setLiveSteps((prev) => [
+                  ...prev,
+                  {
+                    id: `jr-${prev.length}`,
+                    kind: "judge_result",
+                    step: ev.step,
+                    label: `独立审稿：${ev.message || "审稿完成"}`,
+                  },
+                ]);
+              } else if (ev.event === "waiting_user") {
+                const paSid =
+                  typeof ev.data.session_id === "string" && ev.data.session_id
+                    ? ev.data.session_id
+                    : resolvedSessionId;
+                resolvedSessionId = paSid;
+                const rawPa = ev.data.pending_ask as PendingAsk | undefined;
+                if (rawPa && typeof rawPa.question === "string") {
+                  setPendingAsk(rawPa);
+                }
+                if (paSid && paSid !== activeSessionId) {
+                  setActiveSessionId(paSid);
+                  navigate(`/workbench/${encodeURIComponent(paSid)}`, { replace: true });
+                }
               } else if (ev.event === "report_block") {
                 const block = extractReportBlock(ev.data);
                 if (block) {
+                  if (ev.data.replace_previous === true) {
+                    streamedBlocks.length = 0;
+                  }
                   streamedBlocks.push(block);
                   setLiveSteps((prev) => [
                     ...prev,
                     {
-                      id: `rb-${block.block_id}`,
+                      id: `rb-${block.block_id}-${prev.length}`,
                       kind: "report_block",
                       step: ev.step,
                       label: `已生成可视化模块：${block.title}`,
@@ -397,10 +466,7 @@ export function WorkbenchPage() {
                   text: errCode ? `[${errCode}] ${errMsg}` : errMsg,
                 });
               } else if (ev.event === "final") {
-                const payload =
-                  typeof ev.data.answer === "string"
-                    ? ev.data
-                    : ((ev.data.data as Record<string, unknown> | undefined) ?? ev.data);
+                const payload = ev.data;
 
                 const finalSid =
                   typeof payload.session_id === "string" && payload.session_id
@@ -413,14 +479,17 @@ export function WorkbenchPage() {
                 const finalObjects = Array.isArray(payload.data_objects)
                   ? (payload.data_objects as DataObjectMeta[])
                   : [];
-                const finalBlocks =
-                  Array.isArray(payload.report_blocks) && payload.report_blocks.length > 0
-                    ? (payload.report_blocks as ReportBlock[])
-                    : streamedBlocks;
+                const finalBlocks = Array.isArray(payload.report_blocks)
+                  ? (payload.report_blocks as ReportBlock[])
+                  : streamedBlocks;
+                const finalJudge =
+                  typeof payload.judge_review === "object" && payload.judge_review !== null
+                    ? (payload.judge_review as JudgeReview)
+                    : null;
 
                 const newTurn: SessionTurnRecord = {
                   turn_index: nextTurnIndex,
-                  user_question: trimmed,
+                  user_question: resumingAsk ? resumingAsk.turn_question : trimmed,
                   assistant_answer: finalAnswer,
                   grounding_severity:
                     typeof payload.grounding_severity === "string"
@@ -428,9 +497,11 @@ export function WorkbenchPage() {
                       : "pass",
                   produced_obj_ids: finalObjects.map((o) => o.obj_id),
                   report_blocks: finalBlocks,
+                  judge_review: finalJudge,
                   created_at: new Date().toISOString(),
                 };
 
+                setPendingAsk(null);
                 setLocalTurns((prev) => [...prev, newTurn]);
                 if (finalObjects.length > 0) {
                   setLocalDataObjects((prev) => {
@@ -443,9 +514,12 @@ export function WorkbenchPage() {
                 if (finalBlocks.length > 0) {
                   setActiveReport({
                     turnIndex: nextTurnIndex,
-                    title: finalBlocks[0]?.title || trimmed,
+                    title: finalBlocks[0]?.title || newTurn.user_question,
                     blocks: finalBlocks,
+                    judgeReview: finalJudge,
                   });
+                } else {
+                  setActiveReport((prev) => (prev?.turnIndex === nextTurnIndex ? null : prev));
                 }
 
                 if (finalSid && finalSid !== activeSessionId) {
@@ -489,7 +563,8 @@ export function WorkbenchPage() {
     },
     [
       isStreaming,
-      enableVisualization,
+      mode,
+      pendingAsk,
       activeSessionId,
       localTurns.length,
       domainCode,
@@ -511,7 +586,7 @@ export function WorkbenchPage() {
   const handleConvertToReport = (objIds: string[]) => {
     const targetList = objIds.join("、");
     const convertPrompt = `请直接基于当前会话已有的数据对象（${targetList}），无需重复查询数仓，调用 render_report_block 为上述结果生成一套完整的可视化分析报告（包含核心 KPI 指标卡、合规图表与明细表）。`;
-    void runAskStream(convertPrompt, true);
+    void runAskStream(convertPrompt, { forceVisualization: true, overrideMode: "fast" });
   };
 
   const lastReportTurn = useMemo(
@@ -592,6 +667,7 @@ export function WorkbenchPage() {
                       lastReportTurn.report_blocks?.[0]?.title || lastReportTurn.user_question,
                     blocks: lastReportTurn.report_blocks ?? [],
                     frozenObjects: lastReportTurn.frozen_objects,
+                    judgeReview: lastReportTurn.judge_review ?? null,
                   })
                 }
               >
@@ -774,6 +850,11 @@ export function WorkbenchPage() {
                           </div>
                           <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-400">
                             <span>{item.turn_count} 轮</span>
+                            {item.status === "waiting_user" && (
+                              <span className="inline-flex items-center rounded bg-amber-100 px-1 text-amber-800">
+                                待确认
+                              </span>
+                            )}
                             {item.has_reports && (
                               <span className="inline-flex items-center gap-0.5 rounded bg-indigo-100 px-1 text-indigo-700">
                                 <BarChart3 className="h-2.5 w-2.5" />
@@ -805,7 +886,7 @@ export function WorkbenchPage() {
               </div>
             ) : reports.length === 0 ? (
               <div className="px-3 py-8 text-center text-xs text-slate-400">
-                暂无定格可视化报告。开启底部「生成可视化报告」即可永久沉淀报告快照。
+                暂无定格可视化报告。AI 自主生成图表或点击「一键转可视化报告」后将永久沉淀于此。
               </div>
             ) : (
               <div className="space-y-1.5">
@@ -863,7 +944,7 @@ export function WorkbenchPage() {
 
               {streamNotice && <AlertBanner tone={streamNotice.tone} title={streamNotice.text} />}
 
-              {localTurns.length === 0 && !pendingQuestion && (
+              {localTurns.length === 0 && !pendingQuestion && !pendingAsk && (
                 <div className="py-12 text-center">
                   <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-sm">
                     <Sparkles className="h-6 w-6" />
@@ -872,7 +953,7 @@ export function WorkbenchPage() {
                     DataPilot 智能问数工作台
                   </h1>
                   <p className="mx-auto mt-1.5 max-w-lg text-sm text-slate-500">
-                    默认极速文字问数，受 SQL 护栏与 0-Token 数字核查保护；需要图表时可开启「生成可视化报告」或一键将查数结果转为永久定格报告。
+                    支持「极速问数」与「深度分析」双模式，全程受 SQL 护栏与 0-Token 数字核查保护；AI 会按需自主生成交互式可视化报告，深度模式支持大纲确认与独立卷宗审稿。
                   </p>
                   <div className="mt-6 flex flex-wrap justify-center gap-2">
                     {SAMPLE_PROMPTS.map((sample) => (
@@ -902,11 +983,77 @@ export function WorkbenchPage() {
                       title: blocks[0]?.title || turn.user_question,
                       blocks,
                       frozenObjects: turn.frozen_objects,
+                      judgeReview: turn.judge_review ?? null,
                     })
                   }
                   onConvertToReport={handleConvertToReport}
                 />
               ))}
+
+              {/* Inline waiting_user Outline Confirmation Card (survives page reload & restart) */}
+              {pendingAsk && !isStreaming && (
+                <div className="space-y-4">
+                  <div className="flex justify-end">
+                    <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-indigo-600 px-4 py-2.5 text-sm text-white shadow-2xs">
+                      <div className="whitespace-pre-wrap">{pendingAsk.turn_question}</div>
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 shadow-2xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-amber-900">
+                        <Compass className="h-4 w-4 text-amber-600" />
+                        <span>深度分析大纲确认（等待你的回复，刷新或重启后仍可续跑）</span>
+                      </div>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={cancellingAsk}
+                        onClick={() => void handleCancelPendingAsk()}
+                      >
+                        {cancellingAsk ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <XCircle className="h-3.5 w-3.5" />
+                        )}
+                        <span>取消本次分析</span>
+                      </Button>
+                    </div>
+
+                    <p className="mt-2.5 text-sm font-medium text-slate-900">
+                      {pendingAsk.question}
+                    </p>
+
+                    {pendingAsk.outline.length > 0 && (
+                      <ol className="mt-2.5 space-y-1.5 rounded-xl border border-amber-200/80 bg-white/90 px-3.5 py-2.5 text-xs text-slate-700">
+                        {pendingAsk.outline.map((item, idx) => (
+                          <li key={idx} className="leading-relaxed">
+                            {item}
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+
+                    {pendingAsk.options.length > 0 && (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {pendingAsk.options.map((opt) => (
+                          <Button
+                            key={opt}
+                            variant="primary"
+                            size="sm"
+                            onClick={() => void runAskStream(opt)}
+                          >
+                            <span>{opt}</span>
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+
+                    <p className="mt-2.5 text-[11px] text-amber-800/80">
+                      也可以直接在下方输入框输入补充条件（如“排除项目 6，继续分析”）并按 Enter 原位续跑。
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {/* Live Streaming Turn & Step Timeline */}
               {pendingQuestion && (
@@ -946,7 +1093,7 @@ export function WorkbenchPage() {
             </div>
           </div>
 
-          {/* Bottom Composer with Explicit Default-OFF Visualization Toggle */}
+          {/* Bottom Composer with Dual-Mode Switcher (Fast | Deep) */}
           <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3">
             <div className={cn("mx-auto w-full space-y-2", isCanvasOpen ? "max-w-none" : "max-w-3xl")}>
               <div className="flex items-end gap-2 rounded-xl border border-slate-300 bg-white p-2 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-100">
@@ -960,7 +1107,11 @@ export function WorkbenchPage() {
                       handleSubmit();
                     }
                   }}
-                  placeholder="输入业务分析问题（Enter 发送，Shift + Enter 换行）..."
+                  placeholder={
+                    pendingAsk
+                      ? "输入大纲确认或补充要求以继续本次深度分析（Enter 继续，Shift + Enter 换行）..."
+                      : "输入业务分析问题（Enter 发送，Shift + Enter 换行）..."
+                  }
                   className="max-h-36 flex-1 resize-none bg-transparent px-2 py-1 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
                 />
                 {isStreaming ? (
@@ -982,27 +1133,47 @@ export function WorkbenchPage() {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <label className="inline-flex cursor-pointer items-center gap-2 select-none">
-                  <input
-                    type="checkbox"
-                    checked={enableVisualization}
-                    onChange={(e) => setEnableVisualization(e.target.checked)}
-                    className="h-4 w-4 rounded accent-indigo-600"
-                  />
-                  <span
-                    className={cn(
-                      "font-medium",
-                      enableVisualization ? "text-indigo-700" : "text-slate-600",
-                    )}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div
+                    role="group"
+                    aria-label="分析模式切换"
+                    className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5"
                   >
-                    生成可视化报告
-                  </span>
+                    <button
+                      type="button"
+                      disabled={isStreaming}
+                      onClick={() => setMode("fast")}
+                      className={cn(
+                        "inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                        mode === "fast"
+                          ? "bg-white text-indigo-700 shadow-2xs"
+                          : "text-slate-600 hover:text-slate-900",
+                      )}
+                    >
+                      <Zap className="h-3.5 w-3.5" />
+                      <span>极速问数</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isStreaming}
+                      onClick={() => setMode("deep")}
+                      className={cn(
+                        "inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                        mode === "deep"
+                          ? "bg-indigo-600 text-white shadow-2xs"
+                          : "text-slate-600 hover:text-slate-900",
+                      )}
+                    >
+                      <Compass className="h-3.5 w-3.5" />
+                      <span>深度分析</span>
+                    </button>
+                  </div>
                   <span className="text-[11px] text-slate-400">
-                    {enableVisualization
-                      ? "已开启：将输出 KPI/图表/明细表并永久定格至历史报告"
-                      : "默认关闭：极速纯文字问数（查数后仍可一键转报告）"}
+                    {mode === "deep"
+                      ? "深度模式：最多 25 步多维归因 · 支持大纲暂停确认与独立卷宗审稿 · AI 自主画图"
+                      : "极速模式：快速查数 · AI 按需自主画图（单值查数不弹右栏）"}
                   </span>
-                </label>
+                </div>
 
                 {activeSessionId && (
                   <span className="font-mono text-[11px] text-slate-400">
@@ -1024,6 +1195,7 @@ export function WorkbenchPage() {
               blocks={activeReport.blocks}
               frozenObjects={activeReport.frozenObjects}
               dataObjects={localDataObjects}
+              judgeReview={activeReport.judgeReview}
               isStreaming={isStreaming}
               onClose={() => setActiveReport(null)}
             />
@@ -1032,31 +1204,13 @@ export function WorkbenchPage() {
       </div>
 
       {/* Shared Access Token Modal */}
-      <Modal
+      <AdminTokenModal
         open={tokenModalOpen}
-        title="访问令牌配置"
         onClose={() => setTokenModalOpen(false)}
-        maxWidth="max-w-md"
-      >
-        <div className="space-y-4">
-          <p className="text-xs text-slate-600">
-            请输入后端配置的 <code className="rounded bg-slate-100 px-1">DATAPILOT_ADMIN_TOKEN</code>
-            。令牌仅保存在当前浏览器会话（sessionStorage）中，关闭标签页自动清除。
-          </p>
-          <Input
-            type="password"
-            value={tokenInput}
-            onChange={(e) => setTokenInput(e.target.value)}
-            placeholder="输入 Bearer Token"
-          />
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setTokenModalOpen(false)}>
-              取消
-            </Button>
-            <Button onClick={handleSaveToken}>保存并解锁</Button>
-          </div>
-        </div>
-      </Modal>
+        onSaved={() => {
+          void queryClient.invalidateQueries();
+        }}
+      />
     </div>
   );
 }

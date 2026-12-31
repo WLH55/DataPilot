@@ -62,7 +62,7 @@ jobs:
       - name: Run offline pytest suite with coverage
         env:
           DATAPILOT_TEST_DATABASE_URL: postgresql+psycopg://postgres@127.0.0.1:5432/datapilot_test
-        run: uv run pytest -m "not eval and not integration" --cov --cov-report=term-missing
+        run: uv run pytest -m "not eval and not integration" --cov --cov-report=term-missing --cov-fail-under=80
 
   web-quality:
     name: web-quality
@@ -86,6 +86,9 @@ jobs:
       - name: Install locked frontend dependencies
         run: pnpm --dir web install --frozen-lockfile
 
+      - name: Run frontend ESLint
+        run: pnpm --dir web lint
+
       - name: Run frontend TypeScript typecheck
         run: pnpm --dir web typecheck
 
@@ -94,6 +97,40 @@ jobs:
 
       - name: Run frontend production build
         run: pnpm --dir web build
+
+  web-e2e:
+    name: web-e2e
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Enable Corepack and activate pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.9.0 --activate
+
+      - name: Install locked frontend dependencies
+        run: pnpm --dir web install --frozen-lockfile
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-linux-${{ hashFiles('web/pnpm-lock.yaml') }}
+
+      - name: Install Playwright Chromium browser
+        run: pnpm --dir web exec playwright install --with-deps chromium
+
+      - name: Run headless Chromium E2E smoke tests
+        run: pnpm --dir web test:e2e
 
   secret-scan:
     name: secret-scan

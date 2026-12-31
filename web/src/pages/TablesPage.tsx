@@ -79,7 +79,7 @@ export function TablesPage() {
 
   const datasourcesQuery = useQuery({ queryKey: ["datasources"], queryFn: api.listDatasources });
   const tablesQuery = useQuery({
-    queryKey: ["assets", "table"],
+    queryKey: ["assets", "table", { includeDisabled: true }],
     queryFn: () => api.listAssets({ asset_type: "table", include_disabled: true }),
   });
   const statesQuery = useQuery({ queryKey: ["table-states"], queryFn: api.listTableStates });
@@ -88,7 +88,7 @@ export function TablesPage() {
   const activeTableRef = selectedTableRef || tables[0]?.asset_key || "";
 
   const columnsQuery = useQuery({
-    queryKey: ["assets", "column", activeTableRef],
+    queryKey: ["assets", "column", activeTableRef, { includeDisabled: true }],
     queryFn: () =>
       api.listAssets({ asset_type: "column", table_ref: activeTableRef, include_disabled: true }),
     enabled: Boolean(activeTableRef),
@@ -645,7 +645,7 @@ export function TablesPage() {
                 value={tFqn}
                 onChange={(e) => setTFqn(e.target.value)}
                 disabled={tEditing}
-                placeholder="tianji_bi.ads_daily"
+                placeholder="analytics_dw.ads_daily"
               />
             </FieldLabel>
             <FieldLabel label="中文业务名 *">

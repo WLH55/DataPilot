@@ -520,7 +520,7 @@ async def test_run_eval_suite_gold_cache_repeat_persistence_and_invalid_run(
     monkeypatch.setattr("datapilot.evals.runner._execute_direct_sql", _fake_direct_sql)
     monkeypatch.setattr(
         "datapilot.evals.runner.build_agent_runner",
-        lambda _s: _StubRunner(raise_infra=False),
+        lambda _s, **_kw: _StubRunner(raise_infra=False),
     )
 
     out_dir = tmp_path / ".eval_runs"
@@ -544,7 +544,7 @@ async def test_run_eval_suite_gold_cache_repeat_persistence_and_invalid_run(
     # High API infra error rate (>5%) marks INVALID_RUN and baseline diff detects BROKE
     monkeypatch.setattr(
         "datapilot.evals.runner.build_agent_runner",
-        lambda _s: _StubRunner(raise_infra=True),
+        lambda _s, **_kw: _StubRunner(raise_infra=True),
     )
     bad_report, _ = await run_eval_suite(
         split="dev_tuning",

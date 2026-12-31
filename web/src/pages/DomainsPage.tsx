@@ -46,10 +46,10 @@ export function DomainsPage() {
   const [dsCode, setDsCode] = useState("");
   const [dsName, setDsName] = useState("");
   const [dsEngine, setDsEngine] = useState<WarehouseEngine>("doris");
-  const [dsHost, setDsHost] = useState("127.0.0.1");
-  const [dsPort, setDsPort] = useState("19030");
-  const [dsDb, setDsDb] = useState("tianji_bi");
-  const [dsUser, setDsUser] = useState("root");
+  const [dsHost, setDsHost] = useState("");
+  const [dsPort, setDsPort] = useState("9030");
+  const [dsDb, setDsDb] = useState("");
+  const [dsUser, setDsUser] = useState("");
   const [dsPassword, setDsPassword] = useState("");
   const [dsTimeout, setDsTimeout] = useState("30");
   const [dsTestResults, setDsTestResults] = useState<Record<string, DatasourceTestResult>>({});
@@ -175,10 +175,10 @@ export function DomainsPage() {
     setDsCode("");
     setDsName("");
     setDsEngine("doris");
-    setDsHost("127.0.0.1");
-    setDsPort("19030");
-    setDsDb("tianji_bi");
-    setDsUser("root");
+    setDsHost("");
+    setDsPort("9030");
+    setDsDb("");
+    setDsUser("");
     setDsPassword("");
     setDsTimeout("30");
     setDsModalOpen(true);
@@ -526,23 +526,46 @@ export function DomainsPage() {
             <FieldLabel label="引擎类型">
               <Select
                 value={dsEngine}
-                onChange={(e) => setDsEngine(e.target.value as WarehouseEngine)}
+                onChange={(e) => {
+                  const nextEngine = e.target.value as WarehouseEngine;
+                  setDsEngine(nextEngine);
+                  if (!editingDs && (dsPort === "9030" || dsPort === "3306" || dsPort === "")) {
+                    setDsPort(nextEngine === "doris" ? "9030" : "3306");
+                  }
+                }}
               >
                 <option value="doris">Apache Doris</option>
                 <option value="mysql">MySQL</option>
               </Select>
             </FieldLabel>
             <FieldLabel label="默认库名 *">
-              <Input value={dsDb} onChange={(e) => setDsDb(e.target.value)} placeholder="tianji_bi" />
+              <Input
+                value={dsDb}
+                onChange={(e) => setDsDb(e.target.value)}
+                placeholder="如：analytics_dw"
+              />
             </FieldLabel>
             <FieldLabel label="Host *">
-              <Input value={dsHost} onChange={(e) => setDsHost(e.target.value)} />
+              <Input
+                value={dsHost}
+                onChange={(e) => setDsHost(e.target.value)}
+                placeholder="如：127.0.0.1"
+              />
             </FieldLabel>
             <FieldLabel label="Port *">
-              <Input type="number" value={dsPort} onChange={(e) => setDsPort(e.target.value)} />
+              <Input
+                type="number"
+                value={dsPort}
+                onChange={(e) => setDsPort(e.target.value)}
+                placeholder={dsEngine === "doris" ? "9030" : "3306"}
+              />
             </FieldLabel>
             <FieldLabel label="只读账号 *">
-              <Input value={dsUser} onChange={(e) => setDsUser(e.target.value)} />
+              <Input
+                value={dsUser}
+                onChange={(e) => setDsUser(e.target.value)}
+                placeholder="如：readonly_user"
+              />
             </FieldLabel>
             <FieldLabel
               label="只读密码"
@@ -565,7 +588,14 @@ export function DomainsPage() {
             </Button>
             <Button
               onClick={() => saveDsMut.mutate()}
-              disabled={!dsCode.trim() || !dsName.trim() || saveDsMut.isPending}
+              disabled={
+                !dsCode.trim() ||
+                !dsName.trim() ||
+                !dsHost.trim() ||
+                !dsDb.trim() ||
+                !dsUser.trim() ||
+                saveDsMut.isPending
+              }
             >
               {saveDsMut.isPending ? "保存中..." : "加密并保存"}
             </Button>

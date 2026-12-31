@@ -385,6 +385,7 @@ def test_validate_readonly_view_sql_rejects_unsafe_queries() -> None:
         "SELECT 1--1 /*!50000 + SLEEP(5) */ FROM db.t",
         "SELECT IS_FREE_LOCK('x') FROM db.t",
         "SELECT dt FROM db.t WHERE dt = ?",
+        "WITH RECURSIVE cte AS (SELECT 1 UNION ALL SELECT 1 FROM cte) SELECT * FROM cte",
     ):
         with pytest.raises(ValueError):
             validate_readonly_view_sql(bad, forbid_external_catalog=True)
